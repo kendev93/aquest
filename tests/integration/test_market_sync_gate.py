@@ -94,7 +94,12 @@ class _FakeSyncService:
         timeout: float = 30.0,
     ) -> tuple[tuple[date, float], ...]:
         del start_date, end_date, timeout
-        return ((date(2015, 1, 5), 3.1), (date(2015, 1, 6), 3.2), (_PREVIOUS, 4.0))
+        return (
+            (date(2015, 1, 5), 3.1),
+            (date(2015, 1, 6), 3.2),
+            (_PREVIOUS, 4.0),
+            (_TODAY, 4.1),
+        )
 
 
 @contextmanager
@@ -227,11 +232,12 @@ def test_sync_refreshes_the_simulation_benchmark(tmp_path: Path) -> None:
         _settle(client, job_id)
 
         state = client.get(f"/api/v1/market-data/jobs/{job_id}").json()["data"]
-        assert state["result"]["benchmark"] == {"status": "ok", "bars": 3}
+        assert state["result"]["benchmark"] == {"status": "ok", "bars": 4}
         assert store.read_benchmark_bars(BENCHMARK_SYMBOL) == [
             (date(2015, 1, 5), 3.1),
             (date(2015, 1, 6), 3.2),
             (_PREVIOUS, 4.0),
+            (_TODAY, 4.1),
         ]
 
 

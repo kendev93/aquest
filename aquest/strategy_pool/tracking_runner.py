@@ -451,6 +451,7 @@ class PoolTrackingRunner:
         selected_versions = [
             v for v in versions if selected_ids is None or v["version_id"] in selected_ids
         ]
+        selected_objectives = {str(v["objective"]) for v in selected_versions}
         total = len(selected_versions)
         target_data_date = str(payload.get("as_of_date") or "")
         revisions = self._data_revisions(
@@ -703,10 +704,14 @@ class PoolTrackingRunner:
                     if t["date"] == summary["as_of_date"] and t.get("risk_trigger")
                 )
 
+        # 只跟踪某一个目标时，另一目标的榜单用各自当前版本的缓存摘要补全（结果始终
+        # 带两套面板）；同一个目标内不再投影未选中的标的——单只任务的结果保持
+        # 目标标的自身，页面按「单只增量」合并时才不会把整块榜单重复追加。
         if selected_ids is not None:
             for v in versions:
                 if (
                     v["version_id"] not in selected_ids
+                    and str(v["objective"]) not in selected_objectives
                     and v["summary"]
                     and applied.get((v["market"], v["code"], v["objective"]), {}).get("version_id")
                     == v["version_id"]

@@ -24,6 +24,7 @@ import {
 } from '../api/strategyPool'
 import { describeError } from '../api/client'
 import { runSignalBackfill } from '../utils/signalBackfill'
+import { mergeSignalResult } from '../utils/strategyPoolMerge'
 import { useStrategyPoolFocus } from '../composables/useStrategyPoolFocus'
 import {
   useStrategyPoolSignalView,
@@ -754,7 +755,7 @@ async function restoreLatestSignalResult(jobs: StrategyPoolJobSummary[]): Promis
     restored = mergeSignalResult(restored, update, {
       market: job.market as 'SH' | 'SZ',
       code: job.code ?? '',
-    })
+    }, objective.value ?? 'annual_return')
   }
   liveSignalResult.value = restored
   if (!signalDate.value) signalDate.value = restored.as_of_date ?? latestSignalDay.value
@@ -814,78 +815,6 @@ async function readCompletedSignalResult(
   } catch {
     // Older task results may have been pruned.
     return null
-  }
-}
-
-function mergeSignalResult(
-  previous: StrategyPoolJobResult,
-  update: StrategyPoolJobResult,
-  target: { market: 'SH' | 'SZ'; code: string },
-): StrategyPoolJobResult {
-  const targetSymbol = `${target.market}${target.code}`
-  const mergeRows = (before: StrategyPoolSignal[] | undefined, after: StrategyPoolSignal[] | undefined) =>
-    [...(before ?? []).filter((item) => item.symbol !== targetSymbol), ...(after ?? [])]
-      .sort((left, right) => {
-        const primary = objective.value ?? 'annual_return'
-        const leftScore = left[primary] ?? Number.NEGATIVE_INFINITY
-        const rightScore = right[primary] ?? Number.NEGATIVE_INFINITY
-        return rightScore - leftScore || left.symbol.localeCompare(right.symbol)
-      })
-  const mergePositions = (
-    before: StrategyPoolHolding[] | undefined,
-    after: StrategyPoolHolding[] | undefined,
-  ) => [
-    ...(before ?? []).filter((item) => `${item.market}${item.code}` !== targetSymbol),
-    ...(after ?? []),
-  ]
-  const mergeRiskExits = (
-    before: Array<Record<string, unknown>> | undefined,
-    after: Array<Record<string, unknown>> | undefined,
-  ) => [
-    ...(before ?? []).filter(
-      (item) => `${String(item.market ?? '')}${String(item.code ?? '')}` !== targetSymbol,
-    ),
-    ...(after ?? []),
-  ]
-  const previousPortfolio = previous.model_portfolio ?? {}
-  const updatedPortfolio = update.model_portfolio ?? {}
-  const canMergeCompleteHoldings = previous.holding_scope === 'per_stock_strategy'
-    && previous.holding_snapshot_complete === true
-    && updatedPortfolio.holding_scope === 'per_stock_strategy'
-  const targetReplayAvailable = updatedPortfolio.available !== false
-  const holdings = canMergeCompleteHoldings
-    ? targetReplayAvailable
-      ? mergePositions(previousPortfolio.holdings, updatedPortfolio.holdings)
-      : previousPortfolio.holdings ?? []
-    : updatedPortfolio.holding_scope === 'per_stock_strategy'
-      ? updatedPortfolio.holdings ?? []
-      : []
-  const riskExitSignals = mergeRiskExits(
-    canMergeCompleteHoldings && targetReplayAvailable ? previousPortfolio.risk_exit_signals : [],
-    targetReplayAvailable ? updatedPortfolio.risk_exit_signals : [],
-  )
-  const previousCurrentState = previousPortfolio.current_state ?? {}
-  const updatedCurrentState = updatedPortfolio.current_state ?? {}
-  return {
-    ...previous,
-    ...update,
-    holding_scope: 'per_stock_strategy',
-    holding_snapshot_complete: canMergeCompleteHoldings,
-    buy_signals: mergeRows(previous.buy_signals, update.buy_signals),
-    sell_signals: mergeRows(previous.sell_signals, update.sell_signals),
-    states: mergeRows(previous.states, update.states),
-    model_portfolio: {
-      ...previousPortfolio,
-      ...updatedPortfolio,
-      available: Boolean(previousPortfolio.available || updatedPortfolio.available),
-      holdings,
-      risk_exit_signals: riskExitSignals,
-      current_state: {
-        ...previousCurrentState,
-        ...updatedCurrentState,
-        holdings,
-      },
-    },
   }
 }
 
@@ -1291,7 +1220,7 @@ async function finishJob(
       if (result?.objective === objective.value) {
         const previous = liveSignalResult.value
         liveSignalResult.value = requestedTarget && previous?.objective === result.objective
-          ? mergeSignalResult(previous, result, requestedTarget)
+          ? mergeSignalResult(previous, result, requestedTarget, objective.value ?? 'annual_return')
           : result
         page.value = 1
         // 新的一天要出现在日期下拉里；用户钉在更早的交易日时不抢他的显示。

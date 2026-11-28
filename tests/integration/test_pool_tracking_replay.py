@@ -1678,6 +1678,58 @@ def test_tracking_group_accounts_each_version_when_one_writer_call_fails(tmp_pat
     assert "无法记录策略追踪失败状态" in caplog.text
 
 
+def test_selected_versions_only_project_their_own_rows(tmp_path):
+    """单只信号任务只返回自己那一只；不能把其他标的的缓存摘要整块塞回来。"""
+
+    from aquest.strategy_discovery.evaluation_budget import EvaluationWorkerBudget
+    from aquest.strategy_pool.tracking_runner import PoolTrackingRunner
+
+    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store.replace_local_bars("SH", "600000", "stock", bars(4))
+    store.replace_local_bars("SZ", "000001", "stock", bars(4))
+    pool = DuckDbStrategyPoolStore(store)
+    for market, code in (("SH", "600000"), ("SZ", "000001")):
+        item = candidate()
+        item["candidate_id"] = code
+        pool.upsert_automatic(
+            market=market,
+            code=code,
+            name=code,
+            annual_candidate=item,
+            sharpe_candidate=None,
+            data_fingerprint="a",
+            config_fingerprint="b",
+            source_job_id="job",
+        )
+    tracks = PoolTrackingStore(store)
+
+    def write(item):
+        return {
+            "saved": tracks.save_snapshot(
+                item["version_id"], item["signature"], item["snapshot_blob"], item["summary"]
+            )
+        }
+
+    runner = PoolTrackingRunner(store, EvaluationWorkerBudget(1))
+    # 先跑一轮，让两只都留下缓存摘要；下一轮单只任务才有“别人的摘要”可带。
+    runner.run({}, progress=lambda *args: None, abort_check=lambda: False, writer=write)
+    selected = next(v for v in tracks.current_versions() if v["market"] == "SH")
+    result = runner.run(
+        {"objective": "annual_return", "version_ids": [selected["version_id"]]},
+        progress=lambda *args: None,
+        abort_check=lambda: False,
+        writer=write,
+    )
+
+    board = result["results_by_objective"]["annual_return"]
+    assert {row["symbol"] for row in board["states"]} == {"SH600000"}
+    assert {row["symbol"] for row in board["buy_signals"]} <= {"SH600000"}
+    assert {
+        f"{row['market']}{row['code']}"
+        for row in (board.get("model_portfolio") or {}).get("holdings") or []
+    } <= {"SH600000"}
+
+
 def test_tracking_empty_selection_does_not_lease_worker(tmp_path):
     from aquest.strategy_discovery.evaluation_budget import EvaluationWorkerBudget
     from aquest.strategy_pool.tracking_runner import PoolTrackingRunner
