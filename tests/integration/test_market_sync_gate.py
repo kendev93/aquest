@@ -25,10 +25,16 @@ from fastapi.testclient import TestClient
 from aquest.adapters.market_sync import MarketSyncConfig
 from aquest.market_data.benchmark import BENCHMARK_SYMBOL
 from aquest.market_data.store import DuckDbMarketDataStore
-from aquest.market_data.sync_session import record_synced_session, sync_scope_fingerprint
+from aquest.market_data.sync_session import (
+    record_synced_session,
+    shanghai_now,
+    sync_scope_fingerprint,
+)
 from aquest.web.app import create_app
 
-_TODAY = date.today()
+# 判据按上海时区算；测试数据也必须用上海日期，否则容器/CI 跑在 UTC 时会差一天，
+# 已覆盖的会话会被误判成「基准还没到最新交易日」。
+_TODAY = shanghai_now().date()
 _PREVIOUS = _TODAY - timedelta(days=1)
 _JOB_TIMEOUT_SECONDS = 20.0
 
