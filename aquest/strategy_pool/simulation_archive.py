@@ -206,6 +206,13 @@ def archive_simulation_signals(
                     {
                         "buys": entries,
                         "exits": exits,
+                        # 当日收盘持仓快照：持仓等权基准直接从归档取锚点，
+                        # 不用回头扫 strategy_jobs 里几 MB 的结果 JSON。
+                        "holdings": [
+                            {"market": row.get("market"), "code": row.get("code")}
+                            for row in holdings
+                            if isinstance(row, Mapping) and row.get("market") and row.get("code")
+                        ],
                         "rank_version": archive_version,
                         "reconstructed": reconstructed,
                         "replayed": bool(payload.get("replayed")),

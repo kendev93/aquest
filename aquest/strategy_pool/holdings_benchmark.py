@@ -1,8 +1,8 @@
 """榜单模拟盘的第二条参考线：策略池「持仓中」全集的等权净值。
 
 成员口径：与模拟盘同一 objective 的持仓中名单，按**当日快照**变化，不用最新
-名单回填历史。历史名单没有整表落盘，这里以最近一次完整信号结果里的持仓快照
-为锚点，用每日归档的买入 / 离场名单逐日反推：成员变化只发生在买卖次日开盘，
+名单回填历史。新归档随信号一起存了当日收盘持仓，直接按日取用；早于该字段的
+旧归档用每日买入 / 离场名单逐日反推：成员变化只发生在买卖次日开盘，
 所以 当日收盘持仓 = 次日收盘持仓 − 次日买入 + 次日离场。
 
 收益口径与股票组一致（``stock_groups.performance``）：复权收盘、等权、每日
@@ -109,12 +109,66 @@ def _latest_holdings(
     store: DuckDbMarketDataStore,
     objective: str,
 ) -> tuple[date, set[str]] | None:
-    """最近一次完整信号扫描里的持仓中名单；只保留最近若干天，够当反推锚点。"""
+    """最近一日的持仓快照：优先用归档里随信号一起存下的名单。
+
+    早期归档没有 ``holdings`` 字段，才退回最近一次完整扫描的
+    ``model_portfolio``；扫描结果有几 MB，放在列表读取路径上太慢。
+    """
 
     with store.state_read_session() as connection:
         row = connection.execute(
             """
-            SELECT result_json FROM strategy_jobs
+            SELECT trade_date, entries_json, source_job FROM pool_simulation_signals
+            WHERE objective = ?
+            ORDER BY trade_date DESC LIMIT 1
+            """,
+            [objective],
+        ).fetchone()
+    if row is not None:
+        try:
+            day = row[0] if isinstance(row[0], date) else date.fromisoformat(str(row[0])[:10])
+            entries = json.loads(row[1]) if row[1] else None
+        except (TypeError, ValueError):
+            day, entries = None, None
+        members = _stored_members(entries) if isinstance(entries, Mapping) else None
+        if members is not None and day is not None:
+            return day, members
+        if isinstance(row[2], str):
+            # 旧归档没有持仓字段，但记着产生它的任务：按主键取结果，别再扫全表。
+            found = _holdings_from_job(store, row[2], objective)
+            if found is not None:
+                return found
+    return _latest_job_holdings(store, objective)
+
+
+def _holdings_from_job(
+    store: DuckDbMarketDataStore,
+    job_id: str,
+    objective: str,
+) -> tuple[date, set[str]] | None:
+    with store.state_read_session() as connection:
+        row = connection.execute(
+            "SELECT result_json FROM strategy_jobs WHERE job_id = ?", [job_id]
+        ).fetchone()
+    if row is None or row[0] is None:
+        return None
+    try:
+        result = json.loads(row[0])
+    except (TypeError, ValueError):
+        return None
+    return _holdings_from_result(result, objective)
+
+
+def _latest_job_holdings(
+    store: DuckDbMarketDataStore,
+    objective: str,
+) -> tuple[date, set[str]] | None:
+    """旧口径兜底：最近一次完整信号扫描里的持仓中名单。"""
+
+    with store.state_read_session() as connection:
+        found = connection.execute(
+            """
+            SELECT job_id FROM strategy_jobs
             WHERE operation = 'market_strategy_pool_tracking'
               AND status = 'completed' AND result_json IS NOT NULL
               AND json_extract_string(request_json, '$.payload.mode') = 'signals'
@@ -122,11 +176,25 @@ def _latest_holdings(
             ORDER BY updated_at DESC LIMIT 1
             """
         ).fetchone()
+        if found is None:
+            return None
+        row = connection.execute(
+            "SELECT result_json FROM strategy_jobs WHERE job_id = ?", [found[0]]
+        ).fetchone()
     if row is None or row[0] is None:
         return None
     try:
         result = json.loads(row[0])
     except (TypeError, ValueError):
+        return None
+    return _holdings_from_result(result, objective)
+
+
+def _holdings_from_result(
+    result: object,
+    objective: str,
+) -> tuple[date, set[str]] | None:
+    if not isinstance(result, Mapping):
         return None
     boards = result.get("results_by_objective")
     board = boards.get(objective) if isinstance(boards, Mapping) else None
@@ -171,26 +239,36 @@ def _membership_history(
     anchored = False
     for raw_day, entries_json in rows:
         day = raw_day if isinstance(raw_day, date) else date.fromisoformat(str(raw_day)[:10])
-        if not anchored:
+        try:
+            data = json.loads(entries_json) if entries_json else None
+        except (TypeError, ValueError):
+            data = None
+        stored = _stored_members(data) if isinstance(data, Mapping) else None
+        if stored is not None:
+            # 归档自带当日收盘名单时直接用，反推只在补旧数据时才需要。
+            current = stored
+            anchored = True
+        elif not anchored:
             # 锚点日（或锚点之前最近一份归档）的收盘成员就是当前持仓快照；
             # 中间缺归档的交易无法反推，按没有变化处理。
-            history[day.isoformat()] = set(current)
             anchored = True
-            continue
-        try:
-            data = json.loads(entries_json)
-        except (TypeError, ValueError):
-            history[day.isoformat()] = set(current)
-            continue
-        buys = {key for row in _rows(data.get("buys")) if (key := _member_key(row))}
-        exits = {key for row in _rows(data.get("exits")) if (key := _member_key(row))}
-        current = (current - buys) | exits
+        elif data is not None:
+            buys = {key for row in _rows(data.get("buys")) if (key := _member_key(row))}
+            exits = {key for row in _rows(data.get("exits")) if (key := _member_key(row))}
+            current = (current - buys) | exits
         history[day.isoformat()] = set(current)
     return history
 
 
 def _rows(value: object) -> list[Mapping[str, Any]]:
     return [row for row in value if isinstance(row, Mapping)] if isinstance(value, list) else []
+
+
+def _stored_members(entries: Mapping[str, Any]) -> set[str] | None:
+    value = entries.get("holdings")
+    if not isinstance(value, list):
+        return None
+    return {key for row in _rows(value) if (key := _member_key(row))}
 
 
 def _member_key(row: Mapping[str, Any]) -> str | None:
