@@ -694,7 +694,10 @@ describe('PortfolioBacktestPage', () => {
       take_profit_pct: 0.2,
       take_profit_cooldown_days: 5,
     }))
-    expect(wrapper.get('[data-testid="portfolio-replay-comparison"]').text()).toContain('绩效摘要：一致')
+    // 复现比对要等 Web Crypto 算完成交指纹才写面板，flushPromises 不保证已经完成。
+    await vi.waitFor(() => {
+      expect(wrapper.get('[data-testid="portfolio-replay-comparison"]').text()).toContain('绩效摘要：一致')
+    })
     expect(sessionStorage.getItem('aquest.strategy-discovery.apply')).toBeNull()
   })
 
