@@ -401,4 +401,343 @@ export const TERMS: Record<string, TermDefinition> = {
       '不计佣金、印花税、滑点——它是观察标尺不是可交易策略，加摩擦只会让两边口径不一致。' +
       '起点当天没有收盘价的票（新股、停牌）不计入。',
   },
+  totalAssets: {
+    name: '总资产',
+    english: 'Total assets',
+    intro: '现金加上全部持仓按最新收盘价估值的合计，是模拟盘当前的净值。',
+  },
+  availableCash: {
+    name: '现金',
+    english: 'Cash',
+    intro: '还没买入股票的资金，不含持仓市值；满仓时通常接近 0。',
+  },
+  holdingSlots: {
+    name: '持仓',
+    english: 'Positions',
+    intro: '当前持有的标的只数，后面的数字是创建时设置的持仓上限。',
+  },
+  annualReturn: {
+    name: '年化收益',
+    english: 'Annualized return',
+    intro:
+      '把成立以来的累计收益按 250 个交易日机械折算成一年的收益。' +
+      '样本很短时会被放大，要结合后面的对齐样本天数一起看。',
+  },
+  maxDrawdown: {
+    name: '最大回撤',
+    english: 'Maximum drawdown',
+    intro: '净值从任意一个历史高点到之后最低点的最大跌幅，回答「最差的时候回撤多深」。',
+  },
+  maxDrawdownDays: {
+    name: '最长回撤持续',
+    english: 'Longest drawdown',
+    intro:
+      '净值从高点跌下去到再次创出新高之间持续的自然日数，取最长的一段；' +
+      '还在坑里时算到最新一天。',
+  },
+  currentDrawdown: {
+    name: '当前回撤',
+    english: 'Current drawdown',
+    intro: '最新净值相对此前历史最高净值的跌幅；0 表示现在就在新高。',
+  },
+  avgDrawdown: {
+    name: '平均回撤',
+    english: 'Average drawdown',
+    intro: '每个净值日相对此前高点的回撤幅度的平均值，反映平时离高点有多远。',
+  },
+  underwaterRatio: {
+    name: '水下时间占比',
+    english: 'Underwater ratio',
+    intro: '净值低于此前历史高点的净值日占比；越高说明大部分时间都在回本路上。',
+  },
+  maxDailyGain: {
+    name: '单日最大涨幅',
+    english: 'Max daily gain',
+    intro: '单个净值日涨幅的最大值；首个净值日按相对初始资金计算。',
+  },
+  maxDailyLoss: {
+    name: '单日最大跌幅',
+    english: 'Max daily loss',
+    intro: '单个净值日跌幅的最大值；没有任何下跌日时显示 —。',
+  },
+  dailyWinRate: {
+    name: '日胜率',
+    english: 'Daily win rate',
+    intro: '上涨净值日占全部净值日的比例；平盘日算在分母里，不算赢。',
+  },
+  avgDailyReturn: {
+    name: '日均收益',
+    english: 'Average daily return',
+    intro: '所有净值日收益的算术平均，未做年化。',
+  },
+  maxUpStreak: {
+    name: '最大连涨',
+    english: 'Max winning streak',
+    intro: '连续上涨的最长净值日天数。',
+  },
+  maxDownStreak: {
+    name: '最大连亏',
+    english: 'Max losing streak',
+    intro: '连续下跌的最长净值日天数。',
+  },
+  recoveryFactor: {
+    name: '恢复因子',
+    english: 'Recovery factor',
+    intro:
+      '累计收益 ÷ 最大回撤，衡量每承受 1 个单位的最大回撤换来多少累计收益；' +
+      '没有回撤时显示 —。',
+  },
+  ulcer: {
+    name: '溃疡指数',
+    english: 'Ulcer Index',
+    intro:
+      '把每天的「离高点还差多少」平方后平均再开方，同时惩罚回撤深度和持续时间；' +
+      '越大说明持有体验越难受。',
+  },
+  skew: {
+    name: '日收益偏度',
+    english: 'Skewness',
+    intro: '日收益分布的不对称程度；负值表示大跌比大涨更多（左尾更长）。',
+  },
+  kurtosis: {
+    name: '日收益峰度',
+    english: 'Excess kurtosis',
+    intro: '日收益分布的尾部厚度（超额峰度，正态分布为 0）；越大说明极端日越多。',
+  },
+  volatility: {
+    name: '年化波动',
+    english: 'Annualized volatility',
+    intro: '日收益的标准差按 250 个交易日年化；至少 20 个净值日才计算。',
+  },
+  downsideVolatility: {
+    name: '下行波动',
+    english: 'Downside deviation',
+    intro: '只把下跌日的收益计入波动并按年化，不惩罚上涨；至少 20 个净值日才计算。',
+  },
+  sharpe: {
+    name: '夏普比率',
+    english: 'Sharpe ratio',
+    intro:
+      '平均日收益除以日收益标准差再年化（无风险利率按 0）。' +
+      '越高说明每承担一份波动换来的收益越多；至少 20 个净值日才计算。',
+  },
+  sortino: {
+    name: '索提诺比率',
+    english: 'Sortino ratio',
+    intro:
+      '平均日收益除以下行波动再年化，只惩罚下跌；比夏普更宽容上涨带来的波动。' +
+      '至少 20 个净值日才计算。',
+  },
+  calmar: {
+    name: '卡玛比率',
+    english: 'Calmar ratio',
+    intro: '年化收益 ÷ 最大回撤，衡量回撤修复效率；有回撤且满 20 个净值日才计算。',
+  },
+  omega: {
+    name: '欧米伽比率',
+    english: 'Omega ratio',
+    intro:
+      '正收益之和 ÷ 负收益绝对值之和；大于 1 表示这段时间赚的比亏的多。' +
+      '至少 20 个净值日才计算。',
+  },
+  gainToPain: {
+    name: '收益痛苦比',
+    english: 'Gain-to-Pain ratio',
+    intro:
+      '净收益 ÷ 负收益绝对值之和；和欧米伽相似，但分子用净收益而不是正收益总和。' +
+      '至少 20 个净值日才计算。',
+  },
+  martin: {
+    name: '马丁比率',
+    english: 'Martin ratio',
+    intro: '年化收益 ÷ 溃疡指数，把回撤深度和持续时间一起作为风险惩罚；至少 20 个净值日才计算。',
+  },
+  tailRatio: {
+    name: '尾部比',
+    english: 'Tail ratio',
+    intro:
+      '95 分位的日收益 ÷ 5% 分位日收益的绝对值，衡量右尾相对左尾有多厚；' +
+      '左尾不亏时显示 —。至少 20 个净值日才计算。',
+  },
+  var95: {
+    name: '在险价值（95%）',
+    english: 'Value at Risk（VaR，95%）',
+    intro:
+      '把历史日收益从小到大排，取 5% 分位数的值：95% 的交易日单日亏损不会超过它。' +
+      '至少 20 个净值日才计算。',
+  },
+  cvar95: {
+    name: '条件在险价值（95%）',
+    english: 'Conditional VaR（CVaR，95%）',
+    intro:
+      '最差 5% 净值日的平均收益，回答「真碰上极端日平均亏多少」，比 VaR 更保守。' +
+      '至少 20 个净值日才计算。',
+  },
+  alignedDays: {
+    name: '对齐样本',
+    english: 'Aligned samples',
+    intro: '策略净值日和沪深300都有当日收益的共同交易日数；少于 20 天时，下面的比率类指标显示 —。',
+  },
+  beta: {
+    name: '贝塔系数',
+    english: 'Beta',
+    intro:
+      '策略日收益对沪深300日收益的敏感度：1 表示同涨同跌，大于 1 表示涨跌都被放大。' +
+      '至少 20 个对齐交易日才计算。',
+  },
+  correlation: {
+    name: '相关系数',
+    english: 'Correlation',
+    intro: '策略与沪深300日收益的相关系数，取值 −1 到 1；越高说明走势越贴近大盘。至少 20 个对齐交易日才计算。',
+  },
+  trackingError: {
+    name: '跟踪误差',
+    english: 'Tracking error',
+    intro: '每日超额收益（策略 − 沪深300）的标准差按年化，衡量跑赢跑输的波动有多大。至少 20 个对齐交易日才计算。',
+  },
+  informationRatio: {
+    name: '信息比率',
+    english: 'Information ratio',
+    intro: '平均每日超额收益 ÷ 超额收益的标准差再年化；越高说明相对大盘赢得越稳定。至少 20 个对齐交易日才计算。',
+  },
+  alpha: {
+    name: '詹森阿尔法',
+    english: "Jensen's Alpha",
+    intro: '用贝塔剔除沪深300带来的那部分收益后，剩下的年化超额收益。至少 20 个对齐交易日才计算。',
+  },
+  treynor: {
+    name: '特雷诺比率',
+    english: 'Treynor ratio',
+    intro: '年化收益 ÷ 贝塔，衡量每承担一单位大盘系统性风险换来多少收益；贝塔为 0 时显示 —。至少 20 个对齐交易日才计算。',
+  },
+  upCapture: {
+    name: '上行捕获',
+    english: 'Upside capture',
+    intro: '只取沪深300上涨的日子，策略累计收益 ÷ 沪深300累计涨幅；大于 100% 说明涨得比大盘多。至少 20 个对齐交易日才计算。',
+  },
+  downCapture: {
+    name: '下行捕获',
+    english: 'Downside capture',
+    intro: '只取沪深300下跌的日子，策略累计收益 ÷ 沪深300累计跌幅；小于 100% 说明跌得比大盘少。至少 20 个对齐交易日才计算。',
+  },
+  excessDrawdown: {
+    name: '相对回撤',
+    english: 'Excess drawdown',
+    intro: '把每日超额收益连成一条曲线后的最大回撤，衡量相对大盘跑输最狠的一段；只有一天对齐也能算。',
+  },
+  closedTrades: {
+    name: '已平仓',
+    english: 'Closed trades',
+    intro: '已卖出的成交笔数；交易类指标只统计已卖出的部分，持仓中的浮动盈亏另算。',
+  },
+  winRate: {
+    name: '胜率',
+    english: 'Win rate',
+    intro: '卖出盈利的笔数 ÷ 已平仓笔数。',
+  },
+  payoffRatio: {
+    name: '盈亏比',
+    english: 'Payoff ratio',
+    intro: '平均每笔盈利金额 ÷ 平均每笔亏损金额；大于 1 说明赚的时候比亏的时候多。',
+  },
+  profitFactor: {
+    name: '盈亏因子',
+    english: 'Profit factor',
+    intro: '所有盈利卖出合计 ÷ 所有亏损卖出合计的绝对值；大于 1 才是整体赚钱。',
+  },
+  avgHoldingDays: {
+    name: '平均持仓',
+    english: 'Average holding days',
+    intro: '按先进先出把每笔卖出匹配到买入批次，再按股数加权计算的平均自然日持仓天数。',
+  },
+  avgTradeReturn: {
+    name: '平均每笔收益',
+    english: 'Average trade return',
+    intro: '每笔卖出的收益率（盈亏 ÷ 该笔买入成本）的平均值，与仓位大小无关。',
+  },
+  bestTradeReturn: {
+    name: '单笔最佳收益',
+    english: 'Best trade return',
+    intro: '单笔卖出收益率里的最高值。',
+  },
+  worstTradeReturn: {
+    name: '单笔最差收益',
+    english: 'Worst trade return',
+    intro: '单笔卖出收益率里的最低值。',
+  },
+  maxWinStreak: {
+    name: '最大连盈',
+    english: 'Max win streak',
+    intro: '连续盈利的卖出笔数最长纪录；平局会中断计数。',
+  },
+  maxLossStreak: {
+    name: '最大连亏',
+    english: 'Max loss streak',
+    intro: '连续亏损的卖出笔数最长纪录；平局会中断计数。',
+  },
+  avgWin: {
+    name: '平均盈利',
+    english: 'Average win',
+    intro: '所有盈利卖出笔的平均盈利金额。',
+  },
+  avgLoss: {
+    name: '平均亏损',
+    english: 'Average loss',
+    intro: '所有亏损卖出笔的平均亏损金额，按正数显示。',
+  },
+  bestTrade: {
+    name: '单笔最佳金额',
+    english: 'Best trade',
+    intro: '单笔卖出的最大盈利金额。',
+  },
+  worstTrade: {
+    name: '单笔最差金额',
+    english: 'Worst trade',
+    intro: '单笔卖出的最大亏损金额，按负数显示。',
+  },
+  expectancy: {
+    name: '每笔期望',
+    english: 'Expectancy',
+    intro: '所有卖出笔的平均盈亏金额；为正才说明这套规则长期能重复盈利。',
+  },
+  realizedPnl: {
+    name: '已实现盈亏',
+    english: 'Realized P&L',
+    intro: '所有已卖出成交的盈亏合计，已经落袋。',
+  },
+  unrealizedPnl: {
+    name: '浮动盈亏',
+    english: 'Unrealized P&L',
+    intro: '当前持仓按最新收盘价估值相对成本价的盈亏，还没卖出。',
+  },
+  avgEntryRank: {
+    name: '平均买入名次',
+    english: 'Average entry rank',
+    intro: '买入成交在当日信号榜单里的平均名次；数字越小说明买得越靠前。',
+  },
+  turnover: {
+    name: '换手倍数',
+    english: 'Turnover',
+    intro: '累计买卖成交金额 ÷ 初始资金，衡量这段时间一共换了多少倍本金。',
+  },
+  maxWeight: {
+    name: '最大单只权重',
+    english: 'Max weight',
+    intro: '市值最大的单只持仓占总资产的比例，衡量个股集中风险。',
+  },
+  top3Weight: {
+    name: '前三大权重',
+    english: 'Top-3 weight',
+    intro: '前三大持仓合计占总资产的比例。',
+  },
+  hhi: {
+    name: '赫芬达尔指数',
+    english: 'Herfindahl-Hirschman Index（HHI）',
+    intro: '各持仓权重的平方和：越接近 1 越集中，越接近 0 越分散。',
+  },
+  cashRatio: {
+    name: '现金占比',
+    english: 'Cash ratio',
+    intro: '现金占总资产的比例；满仓时接近 0。',
+  },
 }

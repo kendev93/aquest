@@ -3,6 +3,7 @@ import { computed, onActivated, onDeactivated, ref, watch } from 'vue'
 import AppTopbar from '../components/AppTopbar.vue'
 import IndividualResearchBacktestDetail from '../components/IndividualResearchBacktestDetail.vue'
 import PageGuide from '../components/PageGuide.vue'
+import TermHint from '../components/TermHint.vue'
 import { createRequestClient, ApiError } from '../api/client'
 import { formatNumber, formatPercent, formatSignedPercent } from '../utils/format'
 import type { IndividualResearchFullBacktest } from '../types'
@@ -415,9 +416,9 @@ const detailCurve = computed<IndividualResearchFullBacktest | null>(() => {
       <section v-if="detail" class="panel-card">
         <h2>{{ detail.name }} · 持仓与成交</h2>
         <dl class="simulation-metrics">
-          <div><dt>总资产</dt><dd>{{ formatNumber(detail.value) }}</dd></div>
-          <div><dt>现金</dt><dd>{{ formatNumber(detail.cash) }}</dd></div>
-          <div><dt>持仓</dt><dd>{{ detail.holding_count }} / {{ detail.max_positions ?? 5 }}</dd></div>
+          <div><dt>总资产</dt><dd>{{ formatNumber(detail.value) }}</dd><TermHint class="metric-hint" term="totalAssets" /></div>
+          <div><dt>现金</dt><dd>{{ formatNumber(detail.cash) }}</dd><TermHint class="metric-hint" term="availableCash" /></div>
+          <div><dt>持仓</dt><dd>{{ detail.holding_count }} / {{ detail.max_positions ?? 5 }}</dd><TermHint class="metric-hint" term="holdingSlots" /></div>
         </dl>
         <div class="simulation-curve-heading">
           <h3>收益曲线</h3>
@@ -460,77 +461,77 @@ const detailCurve = computed<IndividualResearchFullBacktest | null>(() => {
           </div>
           <h3>收益与回撤</h3>
           <dl class="simulation-metrics">
-            <div><dt>年化收益</dt><dd>{{ formatPercent(detail.metrics.risk.annual_return) }}</dd></div>
-            <div><dt>最大回撤</dt><dd>{{ formatPercent(detail.metrics.risk.max_drawdown) }}</dd></div>
-            <div><dt>最长回撤持续</dt><dd>{{ detail.metrics.risk.max_drawdown_days }} 天</dd></div>
-            <div><dt>当前回撤</dt><dd>{{ formatPercent(detail.metrics.risk.current_drawdown) }}</dd></div>
-            <div><dt>平均回撤</dt><dd>{{ formatPercent(detail.metrics.risk.avg_drawdown) }}</dd></div>
-            <div><dt>水下时间占比</dt><dd>{{ formatPercent(detail.metrics.risk.underwater_ratio) }}</dd></div>
-            <div><dt>单日最大涨幅</dt><dd>{{ formatSignedPercent(detail.metrics.risk.max_daily_gain) }}</dd></div>
-            <div><dt>单日最大跌幅</dt><dd>{{ formatSignedPercent(detail.metrics.risk.max_daily_loss) }}</dd></div>
-            <div><dt>日胜率</dt><dd>{{ formatPercent(detail.metrics.risk.daily_win_rate) }}</dd></div>
-            <div><dt>日均收益</dt><dd>{{ formatSignedPercent(detail.metrics.risk.avg_daily_return) }}</dd></div>
-            <div><dt>最大连涨</dt><dd>{{ detail.metrics.risk.max_up_streak }} 日</dd></div>
-            <div><dt>最大连亏</dt><dd>{{ detail.metrics.risk.max_down_streak }} 日</dd></div>
-            <div><dt>恢复因子</dt><dd>{{ formatNumber(detail.metrics.risk.recovery_factor) }}</dd></div>
-            <div><dt>Ulcer 指数</dt><dd>{{ formatPercent(detail.metrics.risk.ulcer) }}</dd></div>
-            <div><dt>日收益偏度</dt><dd>{{ formatNumber(detail.metrics.risk.skew) }}</dd></div>
-            <div><dt>日收益峰度</dt><dd>{{ formatNumber(detail.metrics.risk.kurtosis) }}</dd></div>
+            <div><dt>年化收益</dt><dd>{{ formatPercent(detail.metrics.risk.annual_return) }}</dd><TermHint class="metric-hint" term="annualReturn" /></div>
+            <div><dt>最大回撤</dt><dd>{{ formatPercent(detail.metrics.risk.max_drawdown) }}</dd><TermHint class="metric-hint" term="maxDrawdown" /></div>
+            <div><dt>最长回撤持续</dt><dd>{{ detail.metrics.risk.max_drawdown_days }} 天</dd><TermHint class="metric-hint" term="maxDrawdownDays" /></div>
+            <div><dt>当前回撤</dt><dd>{{ formatPercent(detail.metrics.risk.current_drawdown) }}</dd><TermHint class="metric-hint" term="currentDrawdown" /></div>
+            <div><dt>平均回撤</dt><dd>{{ formatPercent(detail.metrics.risk.avg_drawdown) }}</dd><TermHint class="metric-hint" term="avgDrawdown" /></div>
+            <div><dt>水下时间占比</dt><dd>{{ formatPercent(detail.metrics.risk.underwater_ratio) }}</dd><TermHint class="metric-hint" term="underwaterRatio" /></div>
+            <div><dt>单日最大涨幅</dt><dd>{{ formatSignedPercent(detail.metrics.risk.max_daily_gain) }}</dd><TermHint class="metric-hint" term="maxDailyGain" /></div>
+            <div><dt>单日最大跌幅</dt><dd>{{ formatSignedPercent(detail.metrics.risk.max_daily_loss) }}</dd><TermHint class="metric-hint" term="maxDailyLoss" /></div>
+            <div><dt>日胜率</dt><dd>{{ formatPercent(detail.metrics.risk.daily_win_rate) }}</dd><TermHint class="metric-hint" term="dailyWinRate" /></div>
+            <div><dt>日均收益</dt><dd>{{ formatSignedPercent(detail.metrics.risk.avg_daily_return) }}</dd><TermHint class="metric-hint" term="avgDailyReturn" /></div>
+            <div><dt>最大连涨</dt><dd>{{ detail.metrics.risk.max_up_streak }} 日</dd><TermHint class="metric-hint" term="maxUpStreak" /></div>
+            <div><dt>最大连亏</dt><dd>{{ detail.metrics.risk.max_down_streak }} 日</dd><TermHint class="metric-hint" term="maxDownStreak" /></div>
+            <div><dt>恢复因子</dt><dd>{{ formatNumber(detail.metrics.risk.recovery_factor) }}</dd><TermHint class="metric-hint" term="recoveryFactor" /></div>
+            <div><dt>溃疡指数</dt><dd>{{ formatPercent(detail.metrics.risk.ulcer) }}</dd><TermHint class="metric-hint" term="ulcer" /></div>
+            <div><dt>日收益偏度</dt><dd>{{ formatNumber(detail.metrics.risk.skew) }}</dd><TermHint class="metric-hint" term="skew" /></div>
+            <div><dt>日收益峰度</dt><dd>{{ formatNumber(detail.metrics.risk.kurtosis) }}</dd><TermHint class="metric-hint" term="kurtosis" /></div>
           </dl>
           <h3>风险调整</h3>
           <dl class="simulation-metrics">
-            <div><dt>年化波动</dt><dd>{{ formatPercent(detail.metrics.risk.volatility) }}</dd></div>
-            <div><dt>下行波动</dt><dd>{{ formatPercent(detail.metrics.risk.downside_volatility) }}</dd></div>
-            <div><dt>夏普</dt><dd>{{ formatNumber(detail.metrics.risk.sharpe) }}</dd></div>
-            <div><dt>Sortino</dt><dd>{{ formatNumber(detail.metrics.risk.sortino) }}</dd></div>
-            <div><dt>Calmar</dt><dd>{{ formatNumber(detail.metrics.risk.calmar) }}</dd></div>
-            <div><dt>Omega</dt><dd>{{ formatNumber(detail.metrics.risk.omega) }}</dd></div>
-            <div><dt>Gain-to-Pain</dt><dd>{{ formatNumber(detail.metrics.risk.gain_to_pain) }}</dd></div>
-            <div><dt>Martin 比率</dt><dd>{{ formatNumber(detail.metrics.risk.martin) }}</dd></div>
-            <div><dt>尾部比</dt><dd>{{ formatNumber(detail.metrics.risk.tail_ratio) }}</dd></div>
-            <div><dt>VaR 95%（单日）</dt><dd>{{ formatSignedPercent(detail.metrics.risk.var95) }}</dd></div>
-            <div><dt>CVaR 95%（单日）</dt><dd>{{ formatSignedPercent(detail.metrics.risk.cvar95) }}</dd></div>
+            <div><dt>年化波动</dt><dd>{{ formatPercent(detail.metrics.risk.volatility) }}</dd><TermHint class="metric-hint" term="volatility" /></div>
+            <div><dt>下行波动</dt><dd>{{ formatPercent(detail.metrics.risk.downside_volatility) }}</dd><TermHint class="metric-hint" term="downsideVolatility" /></div>
+            <div><dt>夏普比率</dt><dd>{{ formatNumber(detail.metrics.risk.sharpe) }}</dd><TermHint class="metric-hint" term="sharpe" /></div>
+            <div><dt>索提诺比率</dt><dd>{{ formatNumber(detail.metrics.risk.sortino) }}</dd><TermHint class="metric-hint" term="sortino" /></div>
+            <div><dt>卡玛比率</dt><dd>{{ formatNumber(detail.metrics.risk.calmar) }}</dd><TermHint class="metric-hint" term="calmar" /></div>
+            <div><dt>欧米伽比率</dt><dd>{{ formatNumber(detail.metrics.risk.omega) }}</dd><TermHint class="metric-hint" term="omega" /></div>
+            <div><dt>收益痛苦比</dt><dd>{{ formatNumber(detail.metrics.risk.gain_to_pain) }}</dd><TermHint class="metric-hint" term="gainToPain" /></div>
+            <div><dt>马丁比率</dt><dd>{{ formatNumber(detail.metrics.risk.martin) }}</dd><TermHint class="metric-hint" term="martin" /></div>
+            <div><dt>尾部比</dt><dd>{{ formatNumber(detail.metrics.risk.tail_ratio) }}</dd><TermHint class="metric-hint" term="tailRatio" /></div>
+            <div><dt>在险价值（95%）</dt><dd>{{ formatSignedPercent(detail.metrics.risk.var95) }}</dd><TermHint class="metric-hint" term="var95" /></div>
+            <div><dt>条件在险价值（95%）</dt><dd>{{ formatSignedPercent(detail.metrics.risk.cvar95) }}</dd><TermHint class="metric-hint" term="cvar95" /></div>
           </dl>
           <h3>相对沪深300</h3>
           <dl class="simulation-metrics">
-            <div><dt>对齐样本</dt><dd>{{ detail.metrics.relative.days }} 日</dd></div>
-            <div><dt>Beta</dt><dd>{{ formatNumber(detail.metrics.relative.beta) }}</dd></div>
-            <div><dt>相关系数</dt><dd>{{ formatNumber(detail.metrics.relative.correlation) }}</dd></div>
-            <div><dt>跟踪误差</dt><dd>{{ formatPercent(detail.metrics.relative.tracking_error) }}</dd></div>
-            <div><dt>信息比率</dt><dd>{{ formatNumber(detail.metrics.relative.information_ratio) }}</dd></div>
-            <div><dt>Jensen Alpha</dt><dd>{{ formatPercent(detail.metrics.relative.alpha) }}</dd></div>
-            <div><dt>Treynor</dt><dd>{{ formatNumber(detail.metrics.relative.treynor) }}</dd></div>
-            <div><dt>上行捕获</dt><dd>{{ formatPercent(detail.metrics.relative.up_capture) }}</dd></div>
-            <div><dt>下行捕获</dt><dd>{{ formatPercent(detail.metrics.relative.down_capture) }}</dd></div>
-            <div><dt>相对回撤</dt><dd>{{ formatPercent(detail.metrics.relative.excess_max_drawdown) }}</dd></div>
+            <div><dt>对齐样本</dt><dd>{{ detail.metrics.relative.days }} 日</dd><TermHint class="metric-hint" term="alignedDays" /></div>
+            <div><dt>贝塔系数</dt><dd>{{ formatNumber(detail.metrics.relative.beta) }}</dd><TermHint class="metric-hint" term="beta" /></div>
+            <div><dt>相关系数</dt><dd>{{ formatNumber(detail.metrics.relative.correlation) }}</dd><TermHint class="metric-hint" term="correlation" /></div>
+            <div><dt>跟踪误差</dt><dd>{{ formatPercent(detail.metrics.relative.tracking_error) }}</dd><TermHint class="metric-hint" term="trackingError" /></div>
+            <div><dt>信息比率</dt><dd>{{ formatNumber(detail.metrics.relative.information_ratio) }}</dd><TermHint class="metric-hint" term="informationRatio" /></div>
+            <div><dt>詹森阿尔法</dt><dd>{{ formatPercent(detail.metrics.relative.alpha) }}</dd><TermHint class="metric-hint" term="alpha" /></div>
+            <div><dt>特雷诺比率</dt><dd>{{ formatNumber(detail.metrics.relative.treynor) }}</dd><TermHint class="metric-hint" term="treynor" /></div>
+            <div><dt>上行捕获</dt><dd>{{ formatPercent(detail.metrics.relative.up_capture) }}</dd><TermHint class="metric-hint" term="upCapture" /></div>
+            <div><dt>下行捕获</dt><dd>{{ formatPercent(detail.metrics.relative.down_capture) }}</dd><TermHint class="metric-hint" term="downCapture" /></div>
+            <div><dt>相对回撤</dt><dd>{{ formatPercent(detail.metrics.relative.excess_max_drawdown) }}</dd><TermHint class="metric-hint" term="excessDrawdown" /></div>
           </dl>
           <h3>交易与集中度</h3>
           <dl class="simulation-metrics">
-            <div><dt>已平仓</dt><dd>{{ detail.metrics.trading.closed }} 笔</dd></div>
-            <div><dt>胜率</dt><dd>{{ formatPercent(detail.metrics.trading.win_rate) }}</dd></div>
-            <div><dt>盈亏比</dt><dd>{{ formatNumber(detail.metrics.trading.payoff_ratio) }}</dd></div>
-            <div><dt>盈亏因子</dt><dd>{{ formatNumber(detail.metrics.trading.profit_factor) }}</dd></div>
-            <div><dt>平均持仓</dt><dd>{{ formatNumber(detail.metrics.trading.avg_holding_days, 1) }} 天</dd></div>
-            <div><dt>平均每笔收益</dt><dd>{{ formatPercent(detail.metrics.trading.avg_trade_return) }}</dd></div>
-            <div><dt>单笔最佳收益</dt><dd>{{ formatPercent(detail.metrics.trading.best_trade_return) }}</dd></div>
-            <div><dt>单笔最差收益</dt><dd>{{ formatPercent(detail.metrics.trading.worst_trade_return) }}</dd></div>
-            <div><dt>最大连盈</dt><dd>{{ detail.metrics.trading.max_win_streak }} 笔</dd></div>
-            <div><dt>最大连亏</dt><dd>{{ detail.metrics.trading.max_loss_streak }} 笔</dd></div>
-            <div><dt>平均盈利</dt><dd>{{ formatNumber(detail.metrics.trading.avg_win) }}</dd></div>
-            <div><dt>平均亏损</dt><dd>{{ formatNumber(detail.metrics.trading.avg_loss) }}</dd></div>
-            <div><dt>单笔最佳金额</dt><dd>{{ formatNumber(detail.metrics.trading.best_trade) }}</dd></div>
-            <div><dt>单笔最差金额</dt><dd>{{ formatNumber(detail.metrics.trading.worst_trade) }}</dd></div>
-            <div><dt>每笔期望</dt><dd>{{ formatNumber(detail.metrics.trading.expectancy) }}</dd></div>
-            <div><dt>已实现盈亏</dt><dd>{{ formatNumber(detail.metrics.trading.realized_pnl) }}</dd></div>
-            <div><dt>浮动盈亏</dt><dd>{{ formatNumber(detail.metrics.trading.unrealized_pnl) }}</dd></div>
-            <div><dt>平均买入名次</dt><dd>{{ formatNumber(detail.metrics.trading.avg_rank, 1) }}</dd></div>
-            <div><dt>换手倍数</dt><dd>{{ formatNumber(detail.turnover) }} 倍</dd></div>
-            <div><dt>最大单只权重</dt><dd>{{ formatPercent(detail.metrics.concentration.max_weight) }}</dd></div>
-            <div><dt>前三大权重</dt><dd>{{ formatPercent(detail.metrics.concentration.top3_weight) }}</dd></div>
-            <div><dt>集中度 HHI</dt><dd>{{ formatNumber(detail.metrics.concentration.hhi, 3) }}</dd></div>
-            <div><dt>现金占比</dt><dd>{{ formatPercent(detail.metrics.concentration.cash_ratio) }}</dd></div>
+            <div><dt>已平仓</dt><dd>{{ detail.metrics.trading.closed }} 笔</dd><TermHint class="metric-hint" term="closedTrades" /></div>
+            <div><dt>胜率</dt><dd>{{ formatPercent(detail.metrics.trading.win_rate) }}</dd><TermHint class="metric-hint" term="winRate" /></div>
+            <div><dt>盈亏比</dt><dd>{{ formatNumber(detail.metrics.trading.payoff_ratio) }}</dd><TermHint class="metric-hint" term="payoffRatio" /></div>
+            <div><dt>盈亏因子</dt><dd>{{ formatNumber(detail.metrics.trading.profit_factor) }}</dd><TermHint class="metric-hint" term="profitFactor" /></div>
+            <div><dt>平均持仓</dt><dd>{{ formatNumber(detail.metrics.trading.avg_holding_days, 1) }} 天</dd><TermHint class="metric-hint" term="avgHoldingDays" /></div>
+            <div><dt>平均每笔收益</dt><dd>{{ formatPercent(detail.metrics.trading.avg_trade_return) }}</dd><TermHint class="metric-hint" term="avgTradeReturn" /></div>
+            <div><dt>单笔最佳收益</dt><dd>{{ formatPercent(detail.metrics.trading.best_trade_return) }}</dd><TermHint class="metric-hint" term="bestTradeReturn" /></div>
+            <div><dt>单笔最差收益</dt><dd>{{ formatPercent(detail.metrics.trading.worst_trade_return) }}</dd><TermHint class="metric-hint" term="worstTradeReturn" /></div>
+            <div><dt>最大连盈</dt><dd>{{ detail.metrics.trading.max_win_streak }} 笔</dd><TermHint class="metric-hint" term="maxWinStreak" /></div>
+            <div><dt>最大连亏</dt><dd>{{ detail.metrics.trading.max_loss_streak }} 笔</dd><TermHint class="metric-hint" term="maxLossStreak" /></div>
+            <div><dt>平均盈利</dt><dd>{{ formatNumber(detail.metrics.trading.avg_win) }}</dd><TermHint class="metric-hint" term="avgWin" /></div>
+            <div><dt>平均亏损</dt><dd>{{ formatNumber(detail.metrics.trading.avg_loss) }}</dd><TermHint class="metric-hint" term="avgLoss" /></div>
+            <div><dt>单笔最佳金额</dt><dd>{{ formatNumber(detail.metrics.trading.best_trade) }}</dd><TermHint class="metric-hint" term="bestTrade" /></div>
+            <div><dt>单笔最差金额</dt><dd>{{ formatNumber(detail.metrics.trading.worst_trade) }}</dd><TermHint class="metric-hint" term="worstTrade" /></div>
+            <div><dt>每笔期望</dt><dd>{{ formatNumber(detail.metrics.trading.expectancy) }}</dd><TermHint class="metric-hint" term="expectancy" /></div>
+            <div><dt>已实现盈亏</dt><dd>{{ formatNumber(detail.metrics.trading.realized_pnl) }}</dd><TermHint class="metric-hint" term="realizedPnl" /></div>
+            <div><dt>浮动盈亏</dt><dd>{{ formatNumber(detail.metrics.trading.unrealized_pnl) }}</dd><TermHint class="metric-hint" term="unrealizedPnl" /></div>
+            <div><dt>平均买入名次</dt><dd>{{ formatNumber(detail.metrics.trading.avg_rank, 1) }}</dd><TermHint class="metric-hint" term="avgEntryRank" /></div>
+            <div><dt>换手倍数</dt><dd>{{ formatNumber(detail.turnover) }} 倍</dd><TermHint class="metric-hint" term="turnover" /></div>
+            <div><dt>最大单只权重</dt><dd>{{ formatPercent(detail.metrics.concentration.max_weight) }}</dd><TermHint class="metric-hint" term="maxWeight" /></div>
+            <div><dt>前三大权重</dt><dd>{{ formatPercent(detail.metrics.concentration.top3_weight) }}</dd><TermHint class="metric-hint" term="top3Weight" /></div>
+            <div><dt>赫芬达尔指数</dt><dd>{{ formatNumber(detail.metrics.concentration.hhi, 3) }}</dd><TermHint class="metric-hint" term="hhi" /></div>
+            <div><dt>现金占比</dt><dd>{{ formatPercent(detail.metrics.concentration.cash_ratio) }}</dd><TermHint class="metric-hint" term="cashRatio" /></div>
           </dl>
-          <p class="simulation-copy">年化收益按当前样本机械折算（当前 {{ detail.metrics.risk.sample_days }} 个净值日），样本很短时数值会很大；波动、夏普、Sortino、Calmar、Omega、Gain-to-Pain、Martin、偏度、峰度、尾部比、VaR/CVaR、Beta、跟踪误差、信息比率、Jensen Alpha、Treynor、捕获率要求至少 20 个净值日样本，不足时显示 —（沪深300 对齐 {{ detail.metrics.relative.days }} 日）。</p>
+          <p class="simulation-copy">年化收益按当前样本机械折算（当前 {{ detail.metrics.risk.sample_days }} 个净值日），样本很短时数值会很大；波动、夏普、索提诺、卡玛、欧米伽、收益痛苦比、马丁、偏度、峰度、尾部比、在险价值、贝塔、跟踪误差、信息比率、詹森阿尔法、特雷诺、捕获率要求至少 20 个净值日样本，不足时显示 —（沪深300 对齐 {{ detail.metrics.relative.days }} 日）。</p>
         </template>
         <h3>当前持仓</h3>
         <div class="table-wrap">
@@ -616,9 +617,11 @@ td small { display: block; margin-top: 5px; color: var(--warning); white-space: 
 .simulation-negative { color: #f87171; }
 .simulation-delete { margin-left: 6px; border-color: var(--danger); background: transparent; color: var(--danger); }
 .simulation-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 125px), 1fr)); gap: 10px; margin: 14px 0 18px; }
-.simulation-metrics > div { padding: 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-raised); }
-.simulation-metrics dt { color: var(--muted); font-size: 12px; }
+.simulation-metrics > div { position: relative; padding: 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-raised); }
+.simulation-metrics dt { padding-right: 16px; color: var(--muted); font-size: 12px; }
 .simulation-metrics dd { margin: 6px 0 0; font-weight: 700; font-variant-numeric: tabular-nums; }
+.metric-hint { position: absolute; top: 8px; right: 8px; margin-left: 0; }
+.simulation-metrics :deep(.term-hint-pop) { right: -2px; left: auto; transform: none; }
 .simulation-curve-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; margin: 18px 0 10px; }
 .simulation-curve-heading h3 { margin: 0; }
 .simulation-trades-title { margin-top: 18px; }
