@@ -258,10 +258,15 @@ const chart = computed(() => {
         anchor: index === 0 ? 'start' : index === 4 ? 'end' : 'middle',
       }
     })
-    : [
-      { x: x(start), label: new Date(start).toISOString().slice(0, 10), anchor: 'start' },
-      { x: x(end), label: new Date(end).toISOString().slice(0, 10), anchor: 'end' },
-    ]
+    : Array.from({ length: 5 }, (_, index) => {
+      const position = Math.round((axisTimes.length - 1) * index / 4)
+      const time = axisTimes[position]!
+      return {
+        x: x(time),
+        label: new Date(time).toISOString().slice(0, 10),
+        anchor: position === 0 ? 'start' : position === axisTimes.length - 1 ? 'end' : 'middle',
+      }
+    }).filter((tick, index, all) => index === 0 || tick.label !== all[index - 1]!.label)
   return {
     low, high, xTicks,
     lines: items.value.map((item, index) => {

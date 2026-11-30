@@ -190,6 +190,11 @@ it('spaces the comparison chart on trading days, not calendar days', async () =>
     // 11-27 到 11-30 隔着周末：中间点仍落在两端正中，不按自然日偏向左侧。
     expect(xs).toHaveLength(3)
     expect(xs[1]).toBeCloseTo((xs[0]! + xs[2]!) / 2, 0)
+    const labels = wrapper.findAll('.simulation-chart text')
+      .map(node => node.text())
+      .filter(text => /^\d{4}-\d{2}-\d{2}$/.test(text))
+    // 交易日的刻度要写全：不能只剩首尾，中间那个交易日被吞掉。
+    expect(labels).toEqual(['2026-11-26', '2026-11-27', '2026-11-30'])
   } finally {
     wrapper.unmount()
     vi.unstubAllGlobals()
