@@ -889,6 +889,62 @@ def test_re_research_accepts_new_candidate_when_it_is_better() -> None:
     assert merged["annual_candidate"]["candidate_id"] == "new"
 
 
+def test_re_research_keeps_old_candidate_when_new_sample_is_insufficient() -> None:
+    """新候选带「样本不足」徽章时不替换样本充分的老候选。"""
+
+    old = _automatic_candidate("old", 0.20, 1.2, 0.08)
+    old["quality"] = {"badges": ["样本较充分"], "sample_adequate": True}
+    new = _automatic_candidate("new", 0.30, 1.6, 0.15)
+    new["quality"] = {"badges": ["样本不足"], "sample_adequate": False}
+    previous = {"automatic_candidates": {"annual_return": old, "sharpe": None}}
+    merged = pool_service._keep_better_automatic_candidates(
+        {"annual_candidate": new, "sharpe_candidate": None, "benchmark": {}},
+        previous,
+    )
+    assert merged["annual_candidate"]["candidate_id"] == "old"
+
+    # 老策略自己也样本不足时不能锁死：新候选照常替换，等它后续重跑补样本。
+    old["quality"] = {"badges": ["样本不足"], "sample_adequate": False}
+    merged = pool_service._keep_better_automatic_candidates(
+        {"annual_candidate": new, "sharpe_candidate": None, "benchmark": {}},
+        previous,
+    )
+    assert merged["annual_candidate"]["candidate_id"] == "new"
+
+
+def test_re_research_sample_gate_falls_back_to_trade_counts() -> None:
+    """没有徽章的老数据：验证段或留出段笔数不够同样算样本不足。"""
+
+    def candidate(
+        candidate_id: str, validation_trades: int, holdout_trades: int, score: float
+    ) -> dict[str, object]:
+        return {
+            "candidate_id": candidate_id,
+            "candidate_hash": candidate_id,
+            "replayable": True,
+            "metrics": {
+                "validation": {"annual_return": score, "closed_trades": validation_trades},
+                "holdout": {"total_return": 0.1, "closed_trades": holdout_trades},
+            },
+        }
+
+    previous = {
+        "automatic_candidates": {
+            "annual_return": candidate("old", 20, 8, 0.2),
+            "sharpe": None,
+        }
+    }
+    merged = pool_service._keep_better_automatic_candidates(
+        {
+            "annual_candidate": candidate("new", 9, 1, 0.3),
+            "sharpe_candidate": None,
+            "benchmark": {},
+        },
+        previous,
+    )
+    assert merged["annual_candidate"]["candidate_id"] == "old"
+
+
 def _young_bars(start: str, count: int) -> pd.DataFrame:
     """按真实日距展开的短历史（上市未满两年），用来测排期而不是研究本身。"""
 

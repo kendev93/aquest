@@ -28,7 +28,7 @@ from aquest.concurrency import visible_cpu_count
 from aquest.errors import error_reason
 from aquest.formulas.registry import FORMULA_REGISTRY
 from aquest.indicators.cache import frame_fingerprint
-from aquest.individual_research.metrics import MIN_VALIDATION_TRADES
+from aquest.individual_research.metrics import MIN_HOLDOUT_TRADES, MIN_VALIDATION_TRADES
 from aquest.individual_research.models import IndividualResearchConfig
 from aquest.individual_research.search_policy import CANDIDATE_LIMIT
 from aquest.individual_research.service import (
@@ -2896,6 +2896,44 @@ def _candidate_is_clearly_worse(
     )
 
 
+def _sample_trade_count(metrics: Mapping[str, object]) -> int | None:
+    value = metrics.get("closed_trades", metrics.get("total_trades"))
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return max(0, int(value))
+    if isinstance(value, str):
+        try:
+            return max(0, int(value))
+        except ValueError:
+            return None
+    return None
+
+
+def _candidate_sample_inadequate(candidate: Mapping[str, object]) -> bool:
+    """候选样本是否不足（与列表里的「样本不足」徽章同一口径）。
+
+    验证段或留出段任一不够就算不足。优先用研究落库时算好的 quality 徽章；
+    老候选没有徽章时回退到两段的成交笔数，两样都缺就不下结论、按样本够处理。
+    """
+
+    quality = _mapping(candidate.get("quality"))
+    badges = quality.get("badges")
+    if isinstance(badges, list):
+        if "样本不足" in badges:
+            return True
+        if "样本较充分" in badges:
+            return False
+    metrics = _mapping(candidate.get("metrics"))
+    validation = _mapping(metrics.get("validation")) or _mapping(candidate.get("validation"))
+    holdout = _mapping(metrics.get("holdout")) or _mapping(candidate.get("holdout"))
+    validation_trades = _sample_trade_count(validation)
+    holdout_trades = _sample_trade_count(holdout)
+    if validation_trades is None or holdout_trades is None:
+        return False
+    return validation_trades < MIN_VALIDATION_TRADES or holdout_trades < MIN_HOLDOUT_TRADES
+
+
 def _resolve_automatic_candidate(
     automatic: Mapping[str, object],
     objective: str,
@@ -2976,6 +3014,10 @@ def _preserve_existing_candidate(
         return previous
     if previous.get("candidate_id") == candidate.get("candidate_id"):
         return candidate
+    if _candidate_sample_inadequate(candidate) and not _candidate_sample_inadequate(previous):
+        # 样本不足的策略信号不进买卖面板，换过去等于把仍在工作、样本充分的老策略
+        # 静默停发；新策略本身仍会按定期重研继续跑，等样本够了再替换。
+        return previous
     return previous if is_worse(candidate, previous, objective) else candidate
 
 
