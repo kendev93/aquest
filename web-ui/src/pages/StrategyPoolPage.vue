@@ -1350,34 +1350,6 @@ function holdingReturnText(signal: StrategyPoolSignal): string {
     : ''
 }
 
-function signalMetricsSummary(signal: StrategyPoolSignal): string {
-  const values: string[] = []
-  if (typeof signal.full_period_return === 'number') {
-    values.push(`全区间收益 ${formatSignedPercent(signal.full_period_return)}`)
-  }
-  if (typeof signal.total_return === 'number') {
-    values.push(`验证收益 ${formatSignedPercent(signal.total_return)}`)
-  }
-  if (typeof signal.holdout_return === 'number') {
-    values.push(`留出收益 ${formatSignedPercent(signal.holdout_return)}`)
-  }
-  if (typeof signal.annual_return === 'number') {
-    values.push(`验证年化 ${formatPercent(signal.annual_return)}`)
-  }
-  if (typeof signal.sharpe === 'number') values.push(`夏普 ${formatNumber(signal.sharpe)}`)
-  if (typeof signal.win_rate === 'number') values.push(`胜率 ${formatPercent(signal.win_rate)}`)
-  if (typeof signal.payoff_ratio === 'number') values.push(`盈亏比 ${formatNumber(signal.payoff_ratio)}`)
-  if (typeof signal.max_drawdown === 'number') {
-    values.push(`验证回撤 ${formatPercent(signal.max_drawdown)}`)
-  }
-  if (signal.validation_trades != null || signal.holdout_trades != null) {
-    values.push(
-      `交易数 验证 ${signal.validation_trades == null ? '—' : formatNumber(signal.validation_trades, 0)} · 留出 ${signal.holdout_trades == null ? '—' : formatNumber(signal.holdout_trades, 0)}`,
-    )
-  }
-  return values.join(' · ')
-}
-
 function riskExitReturnText(signal: Record<string, unknown>): string {
   if (signal.pending === true) {
     const current = signal.holding_return_pct
@@ -1623,7 +1595,7 @@ onUnmounted(() => {
             <div v-if="buySignals.length" class="signal-list">
               <div v-for="item in visibleBuySignals" :key="item.symbol" class="signal-row">
                 <strong>{{ item.symbol }}<template v-if="item.name"> · {{ item.name }}</template><span v-for="tag in groupTagsOf(item.symbol)" :key="tag" class="focus-group-tag">{{ tag }}</span></strong>
-                <span>买入信号触发 · 下一交易日执行<template v-if="holdingReturnText(item)"> · {{ holdingReturnText(item) }}</template><template v-if="signalMetricsSummary(item)"> · {{ signalMetricsSummary(item) }}</template><template v-if="qualityText(item.symbol)"> · {{ qualityText(item.symbol) }}</template></span>
+                <span>买入信号触发 · 下一交易日执行<template v-if="holdingReturnText(item)"> · {{ holdingReturnText(item) }}</template><template v-if="qualityText(item.symbol)"> · {{ qualityText(item.symbol) }}</template></span>
                 <div class="signal-actions">
                   <StrategyPoolFollowButton
                     :target="item"
@@ -1649,7 +1621,7 @@ onUnmounted(() => {
               <template v-for="item in visibleSellSignals" :key="item.key">
                 <div v-if="item.kind === 'rule'" class="signal-row">
                   <strong>{{ item.signal.symbol }}<template v-if="item.signal.name"> · {{ item.signal.name }}</template><span v-for="tag in groupTagsOf(item.signal.symbol)" :key="tag" class="focus-group-tag">{{ tag }}</span></strong>
-                  <span>卖出规则触发 · 下一交易日执行<template v-if="holdingReturnText(item.signal)"> · {{ holdingReturnText(item.signal) }}</template><template v-if="signalMetricsSummary(item.signal)"> · {{ signalMetricsSummary(item.signal) }}</template><template v-if="qualityText(item.signal.symbol)"> · {{ qualityText(item.signal.symbol) }}</template></span>
+                  <span>卖出规则触发 · 下一交易日执行<template v-if="holdingReturnText(item.signal)"> · {{ holdingReturnText(item.signal) }}</template><template v-if="qualityText(item.signal.symbol)"> · {{ qualityText(item.signal.symbol) }}</template></span>
                   <div class="signal-actions">
                     <StrategyPoolFollowButton
                       :target="item.signal"
