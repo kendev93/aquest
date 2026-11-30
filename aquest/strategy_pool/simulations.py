@@ -42,10 +42,26 @@ logger = logging.getLogger(__name__)
 DEFAULT_SLOTS = 5
 #: 单只仓位权重偏离目标（1/持仓上限）多少个百分点时触发再平衡；0 表示不再平衡。
 DEFAULT_REBALANCE_BAND_PCT = 5.0
+#: 归档的当日持仓快照里已经没有这只票：多为换策后新版本已直接清仓，
+#: 不会再为旧持仓补发卖出信号，模拟盘只能按快照消失离场。
+STRATEGY_REPLACED_REASON = "策略已更换"
 
 
 def _symbol(row: dict[str, Any]) -> str:
     return f"{row['market']}{row['code']}"
+
+
+def _pool_snapshot(data: dict[str, Any]) -> set[str] | None:
+    """归档里的当日收盘持仓名单；旧归档没有该字段时返回 None（不判离场）。"""
+
+    value = data.get("holdings")
+    if not isinstance(value, list):
+        return None
+    return {
+        f"{str(row.get('market', '')).upper()}{row.get('code')}"
+        for row in value
+        if isinstance(row, dict) and row.get("market") and row.get("code")
+    }
 
 
 def _score(row: dict[str, Any], field: str) -> float:
@@ -635,8 +651,12 @@ class PoolSimulations:
         actions: list[dict[str, object]] = []
         remaining: dict[str, dict[str, Any]] = {}
         sold: set[str] = set()
+        snapshot = _pool_snapshot(data)
         for symbol, position in state["positions"].items():
-            reason = self._plan_exit(position, signal_day)
+            if snapshot is not None and symbol not in snapshot:
+                reason: str | None = STRATEGY_REPLACED_REASON
+            else:
+                reason = self._plan_exit(position, signal_day)
             if reason is None:
                 remaining[symbol] = position
                 continue
@@ -784,6 +804,7 @@ class PoolSimulations:
         rows: list[dict[str, Any]],
         signal_day: date,
         trade_day: date,
+        snapshot: set[str] | None,
     ) -> None:
         quotes: dict[str, tuple[float, float] | None] = {}
 
@@ -843,24 +864,33 @@ class PoolSimulations:
             state["cash"] = self.engine._apply_corporate_actions(
                 day_number, {symbol: position}, {symbol: context}, state["cash"], {}
             )
-            if idx is not None and symbol not in state["pending"]:
-                # 与跟踪回放引擎一致：当天开盘买入的仓位当天不做风控判定（引擎先判
-                # 风控、再执行买入）；规则卖出与持有到期照常按收盘判定。
-                trigger = (
-                    None
-                    if str(row["entry_date"]) == str(signal_day)
-                    else _risk_trigger(context, idx, position, pinned)
-                )
-                reason = (
-                    _risk_trigger_label(trigger[0])
-                    if trigger
-                    else "卖出条件"
-                    if bool(context.sell_mask[idx])
-                    else "持有到期"
-                    if pinned.max_hold_days
-                    and self.engine._held_enough_bars(context, position, idx, pinned.max_hold_days)
-                    else None
-                )
+            if symbol not in state["pending"]:
+                trigger = None
+                reason: str | None = None
+                if snapshot is not None and symbol not in snapshot:
+                    # 策略池当日收盘已不再持有：换策后新版本会直接清掉旧持仓，
+                    # 不再补发卖出信号，模拟盘只能按快照消失离场。
+                    reason = STRATEGY_REPLACED_REASON
+                elif idx is not None:
+                    # 与跟踪回放引擎一致：当天开盘买入的仓位当天不做风控判定（引擎先判
+                    # 风控、再执行买入）；规则卖出与持有到期照常按收盘判定。
+                    trigger = (
+                        None
+                        if str(row["entry_date"]) == str(signal_day)
+                        else _risk_trigger(context, idx, position, pinned)
+                    )
+                    reason = (
+                        _risk_trigger_label(trigger[0])
+                        if trigger
+                        else "卖出条件"
+                        if bool(context.sell_mask[idx])
+                        else "持有到期"
+                        if pinned.max_hold_days
+                        and self.engine._held_enough_bars(
+                            context, position, idx, pinned.max_hold_days
+                        )
+                        else None
+                    )
                 if reason:
                     state["pending"][symbol] = {
                         "signal_date": str(signal_day),
@@ -991,7 +1021,7 @@ class PoolSimulations:
                 state["warning"] = f"{signal_day} 的归档缺少该排序所需指标，无法推进"
                 self._save(key, state)
                 return
-            self._step(state, config, data["buys"], signal_day, trade_day)
+            self._step(state, config, data["buys"], signal_day, trade_day, _pool_snapshot(data))
             state["warning"] = None
             self._save(key, state)
             processed += 1

@@ -20,6 +20,7 @@ from aquest.market_data.sync_session import shanghai_now
 from aquest.strategy_pool.simulation_archive import (
     archive_simulation_signals,
     backfill_simulation_signals,
+    enrich_archive_holdings,
 )
 
 from .job_store import (
@@ -80,6 +81,7 @@ class DuckDbStrategyJobStore:
                     "UPDATE strategy_jobs SET has_result = TRUE WHERE result_json IS NOT NULL"
                 )
             backfill_simulation_signals(connection)
+            enrich_archive_holdings(connection)
         if legacy_root is None:
             return 0
         return self.import_legacy_jobs(legacy_root)

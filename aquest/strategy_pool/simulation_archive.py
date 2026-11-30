@@ -196,30 +196,84 @@ def archive_simulation_signals(
             for row in holdings
             if isinstance(row, Mapping) and row.get("pending_exit_signal_date") == as_of
         )
+        entry_payload: dict[str, object] = {
+            "buys": entries,
+            "exits": exits,
+            "rank_version": archive_version,
+            "reconstructed": reconstructed,
+            "replayed": bool(payload.get("replayed")),
+        }
+        # 当日收盘持仓快照：持仓等权基准从这里取锚点，模拟盘也据此判断策略池
+        # 是否已不再持有某只票（换策后新版本可能直接清仓，不再另发卖出信号）。
+        # 快照不完整（单只补跑、逐股回放有失败批次）时不写，避免误判全员清仓。
+        snapshot = _holding_snapshot(board)
+        if snapshot is not None:
+            entry_payload["holdings"] = snapshot
         connection.execute(
             "INSERT INTO pool_simulation_signals VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
-            [
-                day,
-                objective,
-                job_id,
-                dumps(
-                    {
-                        "buys": entries,
-                        "exits": exits,
-                        # 当日收盘持仓快照：持仓等权基准直接从归档取锚点，
-                        # 不用回头扫 strategy_jobs 里几 MB 的结果 JSON。
-                        "holdings": [
-                            {"market": row.get("market"), "code": row.get("code")}
-                            for row in holdings
-                            if isinstance(row, Mapping) and row.get("market") and row.get("code")
-                        ],
-                        "rank_version": archive_version,
-                        "reconstructed": reconstructed,
-                        "replayed": bool(payload.get("replayed")),
-                    }
-                ),
-                archived_at,
-            ],
+            [day, objective, job_id, dumps(entry_payload), archived_at],
+        )
+
+
+def _holding_snapshot(board: Mapping[str, object]) -> list[dict[str, object]] | None:
+    """榜单当日收盘持仓名单；快照不完整时返回 None（宁可不写，不能误清仓）。"""
+
+    model = board.get("model_portfolio")
+    if (
+        board.get("holding_snapshot_complete") is not True
+        or not isinstance(model, Mapping)
+        or model.get("available") is False
+        or not isinstance(model.get("holdings"), list)
+    ):
+        return None
+    return [
+        {"market": row.get("market"), "code": row.get("code")}
+        for row in model["holdings"]
+        if isinstance(row, Mapping) and row.get("market") and row.get("code")
+    ]
+
+
+def enrich_archive_holdings(connection: duckdb.DuckDBPyConnection) -> None:
+    """给近期旧归档补上当日持仓快照。
+
+    模拟盘要从归档判断「策略池是否还持有」；本字段上线前写入的归档没有快照，
+    但都记着产生它的任务，可从任务结果补齐。只补最近一段：更早的归档保持
+    原样（没有快照就沿用旧逻辑，不强制离场），避免启动时解析大量历史结果。
+    """
+
+    connection.execute(ARCHIVE_DDL)
+    rows = connection.execute(
+        """
+        SELECT s.trade_date, s.objective, s.entries_json, j.result_json
+        FROM pool_simulation_signals s
+        JOIN strategy_jobs j ON j.job_id = s.source_job
+        WHERE j.result_json IS NOT NULL
+          AND json_extract(s.entries_json, '$.holdings') IS NULL
+          AND s.trade_date >= (
+              (SELECT MAX(trade_date) FROM pool_simulation_signals) - INTERVAL 45 DAY
+          )
+        """
+    ).fetchall()
+    for trade_date, objective, entries_json, result_json in rows:
+        try:
+            entries = json.loads(entries_json)
+            result = json.loads(result_json)
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(entries, dict) or not isinstance(result, dict):
+            continue
+        boards = result.get("results_by_objective")
+        board = boards.get(objective) if isinstance(boards, dict) else None
+        if not isinstance(board, Mapping):
+            continue
+        snapshot = _holding_snapshot(board)
+        if snapshot is None:
+            continue
+        entries["holdings"] = snapshot
+        connection.execute(
+            "UPDATE pool_simulation_signals SET entries_json = ? "
+            "WHERE trade_date = ? AND objective = ?",
+            [dumps(entries), trade_date, objective],
         )
 
 
