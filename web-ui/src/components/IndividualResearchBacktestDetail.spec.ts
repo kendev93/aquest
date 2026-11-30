@@ -65,6 +65,35 @@ describe('IndividualResearchBacktestDetail', () => {
     expect(labels).toEqual(['2026-11-26', '2026-11-27'])
   })
 
+  it('lays points and ticks on trading days only, skipping weekends', () => {
+    const wrapper = mount(IndividualResearchBacktestDetail, {
+      props: {
+        backtest: backtest({
+          start_date: '2026-11-26',
+          end_date: '2026-11-30',
+          benchmark: { label: '个股买入持有', instrument_count: 1, total_return: 0.1, annual_return: 0.03, max_drawdown: -0.12 },
+          equity_curve: [
+            { date: '2026-11-26', return_pct: 0 },
+            { date: '2026-11-27', return_pct: 0.09 },
+            { date: '2026-11-30', return_pct: 0.18 },
+          ],
+        }),
+        returnCurve: true,
+      },
+    })
+    const labels = wrapper.findAll('svg text')
+      .map(node => node.text())
+      .filter(text => /^\d{4}-\d{2}-\d{2}$/.test(text))
+    // 11-28、11-29 是周末：不该出现在刻度上。
+    expect(labels).toEqual(['2026-11-26', '2026-11-27', '2026-11-30'])
+    // 相邻交易日等距：周五到周一不再按三个自然日拉宽。
+    const xs = wrapper.get('polyline').attributes('points')!
+      .split(' ')
+      .map(point => Number(point.split(',')[0]))
+    expect(xs).toHaveLength(3)
+    expect(xs[1]! - xs[0]!).toBeCloseTo(xs[2]! - xs[1]!, 0)
+  })
+
   it('renders legend markers for buy and sell and hides the benchmark when no series exists', () => {
     const withoutSeries = backtest({
       benchmark: { label: '个股买入持有', instrument_count: 1, total_return: 0.1, annual_return: 0.03, max_drawdown: -0.12 },

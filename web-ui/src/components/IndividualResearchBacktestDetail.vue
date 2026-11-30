@@ -82,7 +82,33 @@ const chart = computed(() => {
   }
   const benchmarkSeries = normalizeSeries(props.backtest?.benchmark ?? null)
   const secondarySeries = normalizeSeries(props.secondaryBenchmark ?? null)
-  const x = (time: number) => plot.left + (time - minimumTime) / (maximumTime - minimumTime || 1) * (plot.right - plot.left)
+  // 横轴按「有行情的交易日」逐点等距排布：只铺三条曲线里真实出现过的日期，
+  // 周末与节假日不占宽度、也不出现在刻度上；按自然日铺会把跨长假的收益段拉直。
+  const axisTimes = Array.from(
+    new Set([...validTimes, ...benchmarkSeries.map(p => p.time), ...secondarySeries.map(p => p.time)]),
+  ).sort((left, right) => left - right)
+  const axisIndex = new Map(axisTimes.map((time, index) => [time, index]))
+  const positionOnAxis = (time: number): number => {
+    const exact = axisIndex.get(time)
+    if (exact !== undefined) return exact
+    if (!axisTimes.length) return 0
+    if (time <= axisTimes[0]!) return 0
+    if (time >= axisTimes[axisTimes.length - 1]!) return axisTimes.length - 1
+    let low = 0
+    let high = axisTimes.length - 1
+    while (low + 1 < high) {
+      const middle = (low + high) >> 1
+      if (axisTimes[middle]! <= time) low = middle
+      else high = middle
+    }
+    // 上线日这类不在行情点上的日期：按自然日比例落在相邻两个交易日之间。
+    const gap = axisTimes[high]! - axisTimes[low]!
+    return low + (gap > 0 ? (time - axisTimes[low]!) / gap : 0)
+  }
+  const x = (time: number) =>
+    plot.left
+    + (axisTimes.length > 1 ? positionOnAxis(time) / (axisTimes.length - 1) : 0)
+    * (plot.right - plot.left)
   const values = sample.map(point => point.value)
   const minimum = Math.min(...values, ...benchmarkSeries.map(p => p.value), ...secondarySeries.map(p => p.value))
   const maximum = Math.max(...values, ...benchmarkSeries.map(p => p.value), ...secondarySeries.map(p => p.value))
@@ -96,9 +122,10 @@ const chart = computed(() => {
     const value = bottomValue + span * i / 4
     return { y: y(value), label: props.returnCurve ? formatPercent(value) : formatNumber(value) }
   })
-  const xTicks = Number.isFinite(minimumTime) && Number.isFinite(maximumTime)
-    ? Array.from({ length: minimumTime === maximumTime ? 1 : 5 }, (_, i) => {
-      const time = minimumTime + (maximumTime - minimumTime) * i / 4
+  const xTicks = axisTimes.length
+    ? Array.from({ length: axisTimes.length === 1 ? 1 : 5 }, (_, i) => {
+      const index = axisTimes.length === 1 ? 0 : Math.round((axisTimes.length - 1) * i / 4)
+      const time = axisTimes[index]!
       return { x: x(time), label: new Date(time).toISOString().slice(0, 10) }
     }).filter((tick, index, all) => index === 0 || tick.label !== all[index - 1]!.label)
     : []

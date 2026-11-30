@@ -160,6 +160,43 @@ it('starts the comparison at the creation date so two net-value days connect', a
   }
 })
 
+it('spaces the comparison chart on trading days, not calendar days', async () => {
+  const original = window.location.href
+  window.history.replaceState({}, '', '/strategy-pool/simulations')
+  const account = {
+    id: 'weekend', name: '跨周末盘', objective: 'annual_return', ranking: 'default', min_days: 0,
+    direction: 'desc', start_date: '2026-11-26', initial_cash: 1000000, paused: false,
+    cash: 1000000, value: 1180000, total_return: 0.18, max_drawdown: 0, turnover: 0,
+    holding_count: 0, equity: [
+      { date: '2026-11-26', value: 1000000 },
+      { date: '2026-11-27', value: 1090000 },
+      { date: '2026-11-30', value: 1180000 },
+    ],
+    positions: [], trades: [], trades_total: 0,
+  }
+  const api = vi.fn(async (url: string) => {
+    const data = url.includes('/signal-days') ? [] : [account]
+    return { ok: true, text: async () => JSON.stringify({ data }) }
+  })
+  vi.stubGlobal('fetch', api)
+  const wrapper = mount(defineComponent({
+    setup: () => () => h(KeepAlive, null, { default: () => h(PoolSimulationsPage) }),
+  }))
+  try {
+    await flushPromises()
+    const xs = wrapper.get('.simulation-chart polyline').attributes('points')!
+      .split(' ')
+      .map(point => Number(point.split(',')[0]))
+    // 11-27 到 11-30 隔着周末：中间点仍落在两端正中，不按自然日偏向左侧。
+    expect(xs).toHaveLength(3)
+    expect(xs[1]).toBeCloseTo((xs[0]! + xs[2]!) / 2, 0)
+  } finally {
+    wrapper.unmount()
+    vi.unstubAllGlobals()
+    window.history.replaceState({}, '', original)
+  }
+})
+
 it('shows the detail return curve with range shortcuts and buy/sell markers', async () => {
   const original = window.location.href
   window.history.replaceState({}, '', '/strategy-pool/simulations')

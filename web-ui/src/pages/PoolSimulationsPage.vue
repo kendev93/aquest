@@ -238,11 +238,18 @@ const chart = computed(() => {
   const start = Math.min(...values.map(p => p.date)), end = Math.max(...values.map(p => p.date))
   const low = Math.min(0, ...values.map(p => p.value)), high = Math.max(0, ...values.map(p => p.value))
   const span = Math.max(0.001, high - low)
+  // 多日横轴只铺各条曲线里真实出现过的交易日，周末与节假日不占宽度；
   // 只有一天净值时把横轴前后各铺两天：日期照常按整段写，点位仍在中间。
-  const pad = start === end ? 2 * 86_400_000 : 0
+  const single = start === end
+  const axisTimes = [...new Set(seriesByItem.flatMap(series => series.map(p => Date.parse(p.date))))]
+    .sort((left, right) => left - right)
+  const axisIndex = new Map(axisTimes.map((time, index) => [time, index]))
+  const pad = single ? 2 * 86_400_000 : 0
   const axisStart = start - pad, axisEnd = end + pad
-  const x = (time: number) => 62 + (time - axisStart) / Math.max(1, axisEnd - axisStart) * 712
-  const xTicks = start === end
+  const x = single
+    ? (time: number) => 62 + (time - axisStart) / Math.max(1, axisEnd - axisStart) * 712
+    : (time: number) => 62 + (axisIndex.get(time) ?? 0) / Math.max(1, axisTimes.length - 1) * 712
+  const xTicks = single
     ? Array.from({ length: 5 }, (_, index) => {
       const time = axisStart + (axisEnd - axisStart) * index / 4
       return {
