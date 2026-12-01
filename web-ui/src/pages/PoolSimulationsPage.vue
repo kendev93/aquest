@@ -105,6 +105,7 @@ const colors = ['#34d399', '#60a5fa', '#fbbf24', '#f472b6', '#a78bfa', '#fb923c'
 let interval: number | undefined
 let previousSearch = window.location.search
 let daysRequest = 0
+let listRequest = 0
 let detailRequest = 0
 
 function showError(exc: unknown): void {
@@ -126,8 +127,14 @@ async function loadDays(): Promise<void> {
 }
 
 async function refresh(): Promise<void> {
-  try { items.value = (await request<{ data: Simulation[] }>(endpoint)).data }
-  catch (exc) { showError(exc) }
+  // 定时刷新与删除/重命名后的刷新可能并发；没有序号时先发的旧响应后到，
+  // 会把刚删掉的盘写回列表（直到下个 tick 才消失）。
+  const token = ++listRequest
+  try {
+    const response = await request<{ data: Simulation[] }>(endpoint)
+    if (token !== listRequest) return
+    items.value = response.data
+  } catch (exc) { if (token === listRequest) showError(exc) }
 }
 
 async function select(id: string, pageOffset = 0): Promise<void> {
@@ -137,6 +144,18 @@ async function select(id: string, pageOffset = 0): Promise<void> {
     if (token !== detailRequest) return
     detail.value = response.data
     offset.value = pageOffset
+  } catch (exc) { if (token === detailRequest) showError(exc) }
+}
+
+/** 定时刷新当前详情：不递增 detailRequest，避免抢走用户刚点的那次选择。 */
+async function refreshDetail(): Promise<void> {
+  const id = detail.value?.id
+  if (!id) return
+  const token = detailRequest
+  try {
+    const response = await request<{ data: Simulation }>(`${endpoint}/${id}?offset=${offset.value}&limit=${pageSize}`)
+    if (token !== detailRequest || detail.value?.id !== id) return
+    detail.value = response.data
   } catch (exc) { if (token === detailRequest) showError(exc) }
 }
 
@@ -214,7 +233,7 @@ onActivated(() => {
   void loadDays()
   interval = window.setInterval(() => {
     void refresh()
-    if (detail.value) void select(detail.value.id, offset.value)
+    void refreshDetail()
   }, 30_000)
 })
 onDeactivated(() => window.clearInterval(interval))

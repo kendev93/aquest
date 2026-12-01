@@ -2998,4 +2998,28 @@ describe('StrategyPoolPage', () => {
     await wrapper.get('[data-testid="pool-signal-sort"]').setValue('annual_return')
     expect(pagination()).toContain('第 1 / 2 页')
   })
+
+  it('ignores entries from an objective the user already switched away from', async () => {
+    window.localStorage.setItem('aquest.strategy-pool.objective', 'annual_return')
+    let resolveSharpe: ((rows: StrategyPoolEntry[]) => void) | null = null
+    vi.mocked(api.fetchStrategyPoolEntries).mockImplementation((objective) => {
+      if (objective === 'sharpe') {
+        return new Promise<StrategyPoolEntry[]>((resolve) => { resolveSharpe = resolve })
+      }
+      return Promise.resolve([entry('600000', 0.2)])
+    })
+    const wrapper = mount(StrategyPoolPage)
+    await flushPromises()
+
+    await wrapper.get('[data-testid="pool-objective"]').setValue('sharpe')
+    await wrapper.get('[data-testid="pool-objective"]').setValue('annual_return')
+    await flushPromises()
+
+    // 旧目标的响应晚到，不能覆盖已经切回的年度收益列表。
+    resolveSharpe!([entry('600009', 0.9)])
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('600000')
+    expect(wrapper.text()).not.toContain('600009')
+  })
 })

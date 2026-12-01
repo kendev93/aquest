@@ -140,6 +140,10 @@ const elapsedClock = ref(Date.now())
 let elapsedTimer: number | null = null
 let pollTimer: number | null = null
 let activePollToken = 0
+// 整页刷新的请求序号。切换目标会并发两次 fetchStrategyPoolEntries，
+// 没有守卫时后到的旧目标响应会覆盖新目标（表头 sharpe、行里却是年化数据）。
+let pageRequest = 0
+let backfillPollToken = 0
 let activeSignalTarget: { market: 'SH' | 'SZ'; code: string } | null = null
 // 跑动中重取整张列表的最小间隔：见 pollJob 里那段注释。
 const ENTRIES_REFRESH_MIN_MS = 20_000
@@ -708,14 +712,18 @@ function selectObjective(value: StrategyPoolObjective): void {
 
 async function refreshPage(_refreshSignals: boolean): Promise<void> {
   if (!objective.value) return
+  const selectedObjective = objective.value
+  const token = ++pageRequest
   loading.value = true
   errorMessage.value = ''
+  const canApply = () => token === pageRequest && objective.value === selectedObjective
   try {
     const [nextEntries, nextHistory, nextMarketStatus] = await Promise.all([
-      fetchStrategyPoolEntries(objective.value),
+      fetchStrategyPoolEntries(selectedObjective),
       fetchStrategyPoolJobs(),
       fetchStoreStatus().catch(() => null),
     ])
+    if (!canApply()) return
     entries.value = nextEntries
     marketStatus.value = nextMarketStatus
     page.value = Math.min(page.value, Math.max(1, Math.ceil(nextEntries.length / pageSize.value)))
@@ -725,9 +733,9 @@ async function refreshPage(_refreshSignals: boolean): Promise<void> {
     void loadSignalDays()
     await restoreLatestSignalResult(nextHistory)
   } catch (error) {
-    errorMessage.value = apiMessage(error)
+    if (canApply()) errorMessage.value = apiMessage(error)
   } finally {
-    loading.value = false
+    if (token === pageRequest) loading.value = false
   }
 }
 
@@ -1084,8 +1092,14 @@ async function runBackfillChain(days: string[]): Promise<boolean> {
 
 /** 补齐任务只等终态，不把历史信号投影到当天面板。 */
 async function pollBackfillJob(jobId: string): Promise<'completed' | 'failed' | 'cancelled'> {
+  // 和 pollJob 同源的竞态守卫：页面卸载或任务被接管后，不能再把旧任务的
+  // 进度写进 activeJob（否则新任务的进度条会被旧补齐任务覆盖）。
+  const token = ++backfillPollToken
+  const canApply = () => token === backfillPollToken && activeJobId.value === jobId
   while (true) {
+    if (!canApply()) return 'cancelled'
     const state = await getStrategyPoolJob(jobId)
+    if (!canApply()) return 'cancelled'
     activeJob.value = state
     if (isTerminalJobStatus(state.status)) {
       if (state.status === 'completed') return 'completed'
@@ -1459,6 +1473,7 @@ watch(
 )
 onUnmounted(() => {
   activePollToken += 1
+  backfillPollToken += 1
   if (pollTimer !== null) window.clearTimeout(pollTimer)
   if (elapsedTimer !== null) window.clearInterval(elapsedTimer)
 })

@@ -316,3 +316,54 @@ it('shows the detail return curve with range shortcuts and buy/sell markers', as
     window.history.replaceState({}, '', original)
   }
 })
+
+it('keeps the account the user just picked when the 30s refresh fires mid-request', async () => {
+  vi.useFakeTimers()
+  const original = window.location.href
+  window.history.replaceState({}, '', '/strategy-pool/simulations')
+  const account = (id: string, name: string) => ({
+    id, name, objective: 'annual_return', ranking: 'default', min_days: 0,
+    direction: 'desc', start_date: '2026-11-26', initial_cash: 1000000, paused: false,
+    cash: 1000000, value: 1000000, total_return: 0, max_drawdown: 0,
+    turnover: 0, holding_count: 0, equity: [], positions: [], trades: [], trades_total: 0,
+  })
+  const first = account('first', '甲盘')
+  const second = account('second', '乙盘')
+  const response = (data: unknown) => ({ ok: true, text: async () => JSON.stringify({ data }) })
+  let resolveSecond: ((value: unknown) => void) | null = null
+  const api = vi.fn(async (url: string) => {
+    if (url.includes('/signal-days')) return response([])
+    if (url.endsWith('/simulations')) return response([first, second])
+    if (url.includes('/first?')) return response(first)
+    if (url.includes('/second?')) {
+      return new Promise(resolve => { resolveSecond = resolve })
+    }
+    return response(null)
+  })
+  vi.stubGlobal('fetch', api)
+  const wrapper = mount(defineComponent({
+    setup: () => () => h(KeepAlive, null, { default: () => h(PoolSimulationsPage) }),
+  }))
+  try {
+    await flushPromises()
+    const names = () => wrapper.findAll('button.simulation-name')
+    await names()[0].trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('甲盘 · 持仓与成交')
+
+    await names()[1].trigger('click')
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(30_000)
+    await flushPromises()
+
+    resolveSecond!(response(second))
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('乙盘 · 持仓与成交')
+  } finally {
+    wrapper.unmount()
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+    window.history.replaceState({}, '', original)
+  }
+})
