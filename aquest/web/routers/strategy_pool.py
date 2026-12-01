@@ -849,10 +849,7 @@ def _owned_version(
     market: str, code: str, version_id: str, request: Request
 ) -> tuple[PoolTrackingStore, dict[str, Any]]:
     tracks = PoolTrackingStore(_market_store(request))
-    versions = [
-        v for goal in ("annual_return", "sharpe") for v in tracks.versions(market, code, goal)
-    ]
-    version = next((v for v in versions if v["version_id"] == version_id), None)
+    version = tracks.version(market, code, version_id)
     if version is None:
         raise HTTPException(status_code=404, detail="跟踪版本不存在")
     return tracks, version

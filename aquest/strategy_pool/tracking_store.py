@@ -431,6 +431,15 @@ class PoolTrackingStore:
             [market, code, objective],
         )
 
+    def version(self, market: str, code: str, version_id: str) -> dict[str, Any] | None:
+        """按版本号直接取一行；详情接口只需要目标版本，别再整表读两个目标。"""
+
+        rows = self._query(
+            "WHERE market=? AND code=? AND version_id=?",
+            [market, code, version_id],
+        )
+        return rows[0] if rows else None
+
     def _query(
         self, suffix: str, args: list[Any] | None = None, *, with_candidate: bool = True
     ) -> list[dict[str, Any]]:

@@ -331,6 +331,37 @@ def test_current_versions_can_skip_the_candidate_column(tmp_path):
         assert light[key] == full[key]
 
 
+def test_version_reads_a_single_row_by_version_id(tmp_path) -> None:
+    """详情接口按版本号直接取一行；缺失版本返回 None，不靠整表遍历定位。"""
+
+    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    pool = DuckDbStrategyPoolStore(store)
+    pool.upsert_automatic(
+        market="SH",
+        code="600000",
+        name="test",
+        annual_candidate={
+            "candidate_id": "a",
+            "buy_rule": {"signals": ["technical.macd"]},
+            "sell_rule": {"signals": []},
+            "config": {"stop_loss_pct": 0.1},
+        },
+        sharpe_candidate=None,
+        data_fingerprint="x",
+        config_fingerprint="y",
+        source_job_id="job",
+    )
+    tracks = PoolTrackingStore(store)
+    expected = tracks.versions("SH", "600000", "annual_return")[0]
+
+    version = tracks.version("SH", "600000", expected["version_id"])
+
+    assert version is not None
+    assert version["version_id"] == expected["version_id"]
+    assert version["candidate"]["candidate_id"] == "a"
+    assert tracks.version("SH", "600000", "missing-version") is None
+
+
 def test_launch_data_date_is_the_last_completed_bar_and_the_batch_agrees(tmp_path) -> None:
     """上线首日口径：封顶在今天的最后一根已完成日线；批量与逐只必须一模一样。"""
 
