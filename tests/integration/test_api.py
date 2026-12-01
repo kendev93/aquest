@@ -172,6 +172,24 @@ def test_indicator_cache_status_and_manual_precompute_job(tmp_path: Path) -> Non
     assert warmed.json()["data"]["persistent"]["total_entries"] == formula_count
 
 
+def test_clearing_indicator_cache_clears_every_instance(tmp_path: Path, monkeypatch) -> None:
+    """组合回测用的是独立缓存实例，清缓存必须两份都清。"""
+
+    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    app = create_app(market_data_store=store, auto_sync_enabled=False)
+    caches = list(app.state.indicator_caches)
+    assert len(caches) == 2
+    cleared: list[int] = []
+    for index, cache in enumerate(caches):
+        monkeypatch.setattr(cache, "clear_memory", lambda index=index: cleared.append(index))
+
+    with TestClient(app) as client:
+        response = client.delete("/api/v1/market-data/indicator-cache")
+
+    assert response.status_code == 200
+    assert cleared == [0, 1]
+
+
 def test_invalid_signal_is_rejected_without_stack_trace(tmp_path: Path) -> None:
     payload = valid_payload(tmp_path)
     payload["selected_signals"] = ["unknown.signal"]

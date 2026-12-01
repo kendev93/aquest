@@ -8,7 +8,12 @@ from fastapi.responses import JSONResponse
 
 from aquest.market_data.store import MarketDataStoreError
 
-from ._shared import _indicator_cache, _storage_error_message, _store
+from ._shared import (
+    _indicator_cache,
+    _invalidate_indicator_cache,
+    _storage_error_message,
+    _store,
+)
 
 router = APIRouter(tags=["market-data"])
 
@@ -38,7 +43,9 @@ def clear_indicator_cache(request: Request) -> dict[str, object] | JSONResponse:
     """
 
     try:
-        _indicator_cache(request).clear_memory()
+        # 组合回测用的是另一份内存缓存；只清 app.state 那一份会让它继续命中
+        # 上一版行情算出的指标，且不报错。
+        _invalidate_indicator_cache(request)
         removed = _store(request).clear_indicator_caches()
     except (OSError, MarketDataStoreError, duckdb.Error) as exc:
         return JSONResponse(

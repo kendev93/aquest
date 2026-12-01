@@ -641,18 +641,21 @@ def test_auto_sync_invalidates_the_cache_and_precomputes_incrementally() -> None
 
     precomputer = Precomputer()
     cache = Cache()
+    backtest_cache = Cache()
     scheduler = AutomaticMarketSyncScheduler(
         store=Store(),
         runner=Runner(),
         market_sync=Sync(),
         precomputer=precomputer,
         clock=lambda: today,
-        indicator_cache=cache,
+        indicator_caches=[cache, backtest_cache],
     )
 
     scheduler._run_sync(lambda done, total: None)
 
     assert cache.cleared == 1
+    # 组合回测那份是独立实例；只清主缓存会让它继续返回上一版行情算出的指标。
+    assert backtest_cache.cleared == 1
     assert precomputer.calls[0]["only_changed"] is True
     # 行情库停在 2024 年，窗口终点就不能是系统当前年份。
     assert precomputer.calls[0]["end_year"] == 2024

@@ -358,6 +358,7 @@ def create_app(
                 precomputer=selected_precompute_service,
                 interval_seconds=selected_auto_sync_interval,
                 indicator_cache=selected_indicator_cache,
+                indicator_caches=app.state.indicator_caches,
             )
             auto_sync_task = asyncio.create_task(
                 scheduler.run(

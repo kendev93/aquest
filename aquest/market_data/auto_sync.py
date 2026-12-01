@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import date, datetime
 from pathlib import Path
 from typing import Protocol
@@ -127,6 +127,7 @@ class AutomaticMarketSyncScheduler:
         enabled: bool = True,
         clock: Callable[[], datetime] | None = None,
         indicator_cache: IndicatorCacheLike | None = None,
+        indicator_caches: Sequence[IndicatorCacheLike] | None = None,
     ) -> None:
         if interval_seconds <= 0:
             raise ValueError("自动行情同步检查间隔必须大于 0")
@@ -134,7 +135,14 @@ class AutomaticMarketSyncScheduler:
         self._runner = runner
         self._market_sync = market_sync
         self._precomputer = precomputer
-        self._indicator_cache = indicator_cache
+        # 进程里可能有多份缓存（组合回测那份是独立实例）。只清一份会让回测继续
+        # 命中上一版行情算出的指标，且不报错；这里统一持有并逐份清理。
+        if indicator_caches is None:
+            self._indicator_caches: tuple[IndicatorCacheLike, ...] = (
+                () if indicator_cache is None else (indicator_cache,)
+            )
+        else:
+            self._indicator_caches = tuple(indicator_caches)
         # Kept as a compatibility-shaped constructor argument for embedders.
         # Automatic sync is online-only and must never inspect this path.
         del vipdoc_path
@@ -303,12 +311,11 @@ class AutomaticMarketSyncScheduler:
         )
 
     def _drop_indicator_cache(self) -> None:
-        if self._indicator_cache is None:
-            return
-        try:
-            self._indicator_cache.clear_memory()
-        except Exception:  # noqa: BLE001 - cache is derived; never fail the sync
-            logger.exception("自动行情同步后清理指标缓存失败")
+        for cache in self._indicator_caches:
+            try:
+                cache.clear_memory()
+            except Exception:  # noqa: BLE001 - cache is derived; never fail the sync
+                logger.exception("自动行情同步后清理指标缓存失败")
 
     def _has_active_auto_job(self) -> bool:
         if self._active_job_id is None:
