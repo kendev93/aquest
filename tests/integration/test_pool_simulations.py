@@ -561,7 +561,9 @@ def test_archive_stores_holding_snapshot_only_when_complete(tmp_path):
             "results_by_objective": {
                 "annual_return": {
                     "holding_snapshot_complete": complete,
-                    "buy_signals": [_signal("600000", 0.5)] if complete else [],
+                    "buy_signals": (
+                        [_signal("600001", 0.6), _signal("600000", 0.5)] if complete else []
+                    ),
                     "sell_signals": [],
                     "model_portfolio": {
                         "available": True,
@@ -589,6 +591,11 @@ def test_archive_stores_holding_snapshot_only_when_complete(tmp_path):
         )
     entries = json.loads(rows[date(2026, 11, 25)])
     assert entries["holdings"] == [{"market": "SH", "code": "600000"}]
+    # 买入行带显式持仓标记：池内已持仓的是延续信号，模拟盘补位会跳过。
+    assert {item["code"]: item["held"] for item in entries["buys"]} == {
+        "600001": False,
+        "600000": True,
+    }
     # 快照不完整（单只补跑、逐股回放失败）时不写：宁可不判离场，不能误清仓。
     assert "holdings" not in json.loads(rows[date(2026, 11, 26)])
 
@@ -773,6 +780,128 @@ def test_simulation_exits_a_position_the_pool_snapshot_no_longer_holds(tmp_path,
         )
     plain = pool.create({**config, "name": "无快照盘"})
     assert pool.read(plain)[0]["holding_count"] == 1
+
+
+def test_simulation_fills_slots_with_fresh_signals_not_pool_held_ones(tmp_path, monkeypatch):
+    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    days = ["2026-11-23", "2026-11-24"]
+    monkeypatch.setattr(
+        simulations,
+        "shanghai_now",
+        lambda: datetime(2026, 11, 24, 16, tzinfo=ZoneInfo("Asia/Shanghai")),
+    )
+    pool = PoolSimulations(store)
+    pool.initialize()
+    DuckDbStrategyPoolStore(store).initialize()
+    PoolTrackingStore(store).bootstrap()
+    for code in ("600000", "600001"):
+        store.replace_local_bars(
+            "SH",
+            code,
+            "stock",
+            pd.DataFrame(
+                {
+                    "date": pd.to_datetime(days),
+                    "open": [10.0, 10.0],
+                    "high": [10.0, 10.0],
+                    "low": [10.0, 10.0],
+                    "close": [10.0, 10.0],
+                    "volume": [1000.0, 1000.0],
+                    "amount": [10000.0, 10000.0],
+                    "bar_status": ["completed", "completed"],
+                }
+            ),
+        )
+        with store.state_write_transaction() as con:
+            con.execute(
+                """INSERT INTO pool_tracking_versions
+                (version_id, market, code, objective, source, signature, candidate_json,
+                 created_at, is_current, updated_at) VALUES (?, 'SH', ?, 'annual_return',
+                 'automatic', 'sig', ?, ?, TRUE, ?)""",
+                [
+                    code,
+                    code,
+                    dumps(
+                        {
+                            "config": {"stop_loss_pct": 0.5},
+                            "buy_rule": {
+                                "conditions": [
+                                    {
+                                        "left_value": "price.close",
+                                        "operator": "gt",
+                                        "right_constant": 0,
+                                    }
+                                ]
+                            },
+                            "sell_rule": {
+                                "conditions": [
+                                    {
+                                        "left_value": "price.close",
+                                        "operator": "lt",
+                                        "right_constant": 0,
+                                    }
+                                ]
+                            },
+                        }
+                    ),
+                    days[0],
+                    days[0],
+                ],
+            )
+    with store.state_write_transaction() as con:
+        con.execute(
+            "INSERT INTO pool_simulation_signals VALUES (?, 'annual_return', ?, ?, ?)",
+            [
+                date(2026, 11, 23),
+                "job-1123",
+                dumps(
+                    {
+                        "buys": [
+                            {**_signal("600000", 0.9), "held": True},
+                            {**_signal("600001", 0.5), "held": False},
+                        ],
+                        "exits": [],
+                        "rank_version": 2,
+                        "holdings": [{"market": "SH", "code": "600000"}],
+                    }
+                ),
+                datetime(2026, 11, 23, 16),
+            ],
+        )
+    config = {
+        "name": "新信号盘",
+        "objective": "annual_return",
+        "ranking": "annual_return",
+        "direction": "desc",
+        "initial_cash": 100_000.0,
+        "min_days": 0,
+        "start_date": days[0],
+        "max_positions": 1,
+    }
+    # 池内已持仓的 600000 是延续信号、得分还更高：预览和成交都只买新信号 600001。
+    fresh_state = {
+        "cash": 100_000.0,
+        "positions": {},
+        "pending": {},
+        "cooldown": {},
+        "trades": [],
+        "equity": [],
+        "started": False,
+        "paused": False,
+        "cursor": None,
+        "minimum_signal_date": days[0],
+        "warning": None,
+    }
+    preview = pool._next_actions(config, fresh_state)
+    assert preview is not None
+    assert [action["symbol"] for action in preview["actions"] if action["direction"] == "BUY"] == [
+        "SH600001"
+    ]
+
+    key = pool.create(config)
+    result = pool.read(key)[0]
+    assert result["holding_count"] == 1
+    assert result["positions"][0]["code"] == "600001"
 
 
 def test_resuming_a_never_started_simulation_keeps_its_first_signal_day(tmp_path):

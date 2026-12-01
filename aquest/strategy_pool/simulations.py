@@ -64,6 +64,24 @@ def _pool_snapshot(data: dict[str, Any]) -> set[str] | None:
     }
 
 
+def _pool_held(row: dict[str, Any]) -> bool:
+    """该买入信号是不是策略池已持仓的延续信号。
+
+    池内已持仓的买入信号再买等于追已经走了一段的老信号，补位只认新开仓。
+    归档带显式 ``held`` 标记时以它为准；旧归档回退看 ``holdingReturn``
+    （只有持仓中的信号才有当前持仓收益）。
+    """
+
+    held = row.get("held")
+    if isinstance(held, bool):
+        return held
+    return isinstance(row.get("holdingReturn"), (int, float))
+
+
+def _fresh_buys(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [row for row in rows if not _pool_held(row)]
+
+
 def _score(row: dict[str, Any], field: str) -> float:
     value = row.get(field)
     return float(value) if isinstance(value, (int, float)) and math.isfinite(value) else -math.inf
@@ -672,7 +690,9 @@ class PoolSimulations:
             sold.add(symbol)
         available = min(slots - len(remaining), slots if not state["started"] else len(sold))
         held = set(remaining)
-        for rank, candidate in enumerate(rank_buys(data.get("buys") or [], config), start=1):
+        for rank, candidate in enumerate(
+            rank_buys(_fresh_buys(data.get("buys") or []), config), start=1
+        ):
             if available <= 0:
                 break
             symbol = _symbol(candidate)
@@ -919,7 +939,7 @@ class PoolSimulations:
         slots = config.get("max_positions", DEFAULT_SLOTS)
         execute_orders(
             state,
-            rank_buys(rows, config),
+            rank_buys(_fresh_buys(rows), config),
             str(signal_day),
             str(trade_day),
             quote,

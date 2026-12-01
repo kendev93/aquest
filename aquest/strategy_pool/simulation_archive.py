@@ -175,8 +175,15 @@ def archive_simulation_signals(
             archive_version = rank_version
             reconstructed = False
         # 保留首份已发布的完整信号，重复扫描不能改写历史模拟成交的依据。
+        held_keys = {
+            (row.get("market"), row.get("code"))
+            for row in holdings
+            if isinstance(row, Mapping) and row.get("market") and row.get("code")
+        }
         for entry in entries:
             entry["followed"] = (entry["market"], entry["code"]) in follow_keys
+            # 池内已持仓的买入信号是「延续」不是新开仓机会；模拟盘补位会跳过。
+            entry["held"] = (entry["market"], entry["code"]) in held_keys
         exits = [
             {
                 "market": row["market"],
