@@ -22,7 +22,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import cast
 
-from .store_base import _WRITE_LOCK, _DuckDbStoreBase, _now, _timestamp_text
+from .store_base import _DuckDbStoreBase, _now, _timestamp_text
 from .store_indicator_cache import (
     _CHUNK_FINGERPRINT_MARKER,
     DuckDbIndicatorCacheStore,
@@ -30,6 +30,11 @@ from .store_indicator_cache import (
 )
 
 logger = logging.getLogger(__name__)
+
+#: 指标缓存写锁。缓存表已经在独立的 SQLite 文件里，不能再借用行情库的
+#: ``_WRITE_LOCK``：全量预计算要写上万批、prune 可能跑几十分钟，那段时间
+#: 日线合并、状态页和选股读取全部会在同一把锁上排队。
+_CACHE_WRITE_LOCK = threading.RLock()
 
 #: ``_connection`` 用这条哨兵消息表示「只读探测且缓存文件还不存在」；``_query``
 #: 认得它并当成"没缓存"，而不是真的失败。
@@ -707,7 +712,7 @@ class SqliteIndicatorCacheStore:
                     legacy_revisions[identity] = revision
             else:
                 stale[identity] = version_and_fingerprint
-        with _WRITE_LOCK:
+        with _CACHE_WRITE_LOCK:
             connection = self._connection()
             connection.execute("BEGIN IMMEDIATE")
             try:
@@ -818,7 +823,7 @@ class SqliteIndicatorCacheStore:
         if not pending:
             return
         self._store._require_writer()
-        with _WRITE_LOCK:
+        with _CACHE_WRITE_LOCK:
             connection = self._connection()
             connection.execute("BEGIN IMMEDIATE")
             try:
@@ -905,7 +910,7 @@ class SqliteIndicatorCacheStore:
         self._store._require_writer()
         normalized_market = market.strip().upper()
         normalized_code = code.strip()
-        with _WRITE_LOCK:
+        with _CACHE_WRITE_LOCK:
             connection = self._connection()
             connection.execute("BEGIN IMMEDIATE")
             try:
@@ -985,7 +990,7 @@ class SqliteIndicatorCacheStore:
 
         self._store._require_writer()
         removed = {"builtin_entries": 0, "custom_entries": 0}
-        with _WRITE_LOCK:
+        with _CACHE_WRITE_LOCK:
             connection = self._connection()
             connection.execute("BEGIN IMMEDIATE")
             try:
@@ -1102,8 +1107,9 @@ class SqliteIndicatorCacheStore:
         行。旧指纹永远查不到（读取按当前指纹精确匹配），删掉最多换来一次重算。
         """
 
+        self._store._require_writer()
         pruned = {"indicator_cache": 0, "custom_indicator_cache": 0}
-        with _WRITE_LOCK:
+        with _CACHE_WRITE_LOCK:
             connection = self._connection()
             connection.execute("BEGIN IMMEDIATE")
             try:
