@@ -102,12 +102,19 @@ def cleanup_database_backups(
     *,
     retention_days: int = BACKUP_RETENTION_DAYS,
     now: datetime | None = None,
+    state_database_path: str | Path | None = None,
 ) -> tuple[Path, ...]:
-    """Keep at most the newest backup, and remove it after the retention window."""
+    """Keep at most the newest backup, and remove it after the retention window.
+
+    给出 ``state_database_path`` 时，状态库备份按同一时间戳成对处理：删行情库
+    备份就删配套的状态库备份，孤立的状态库备份（行情库那份已经没了）也没有
+    恢复价值，一并清掉。
+    """
 
     if isinstance(retention_days, bool) or retention_days < 0:
         raise ValueError("数据库备份保留天数不能为负数")
     path = Path(database_path).expanduser()
+    state_path = Path(state_database_path).expanduser() if state_database_path else None
     candidates: list[tuple[Path, int]] = []
     for backup in path.parent.glob(_backup_pattern(path)):
         try:
@@ -131,7 +138,32 @@ def cleanup_database_backups(
             continue
         except OSError:
             logger.warning("清理过期 DuckDB 备份失败: %s", backup, exc_info=True)
+    if state_path is not None:
+        _cleanup_state_backups(state_path, path, keep_newest)
     return tuple(sorted(removed, key=lambda item: item.name))
+
+
+def _cleanup_state_backups(state_path: Path, market_path: Path, keep_newest: Path | None) -> None:
+    kept_state = (
+        _paired_state_backup(keep_newest, market_path, state_path)
+        if keep_newest is not None
+        else None
+    )
+    for backup in state_path.parent.glob(_backup_pattern(state_path)):
+        if kept_state is not None and backup == kept_state:
+            continue
+        try:
+            backup.unlink()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            logger.warning("清理状态库备份失败: %s", backup, exc_info=True)
+
+
+def _paired_state_backup(market_backup: Path, market_path: Path, state_path: Path) -> Path:
+    prefix = f"{market_path.stem}.bak-"
+    timestamp = market_backup.name[len(prefix) : -len(market_path.suffix)]
+    return state_path.with_name(f"{state_path.stem}.bak-{timestamp}{state_path.suffix}")
 
 
 def create_database_backup(
@@ -139,16 +171,79 @@ def create_database_backup(
     *,
     retention_days: int = BACKUP_RETENTION_DAYS,
     now: datetime | None = None,
+    state_database_path: str | Path | None = None,
 ) -> Path:
-    """Create a backup first, then clean only expired sibling backups."""
+    """Create a backup first, then clean only expired sibling backups.
+
+    状态库存在时一起复制：池条目、跟踪版本、任务与模拟盘账本都在那里，只备份
+    行情库等于把用户资产留在单点上。两份都先写 ``.partial``、用只读连接校验
+    可读，再原子改名；磁盘空间不够或校验失败时不会留下半份备份。
+    """
 
     path = Path(database_path).expanduser()
+    state_path = Path(state_database_path).expanduser() if state_database_path else None
+    if state_path is not None and not state_path.is_file():
+        state_path = None
+    _ensure_backup_capacity(path, state_path)
     target = _backup_target(path, now)
-    shutil.copy2(path, target)
+    state_target = (
+        _paired_state_backup(target, path, state_path) if state_path is not None else None
+    )
+    market_partial = target.with_name(f"{target.name}.partial")
+    state_partial = (
+        state_target.with_name(f"{state_target.name}.partial") if state_target is not None else None
+    )
+    try:
+        _copy_validated_backup(path, market_partial)
+        if state_path is not None and state_partial is not None:
+            _copy_validated_backup(state_path, state_partial)
+        os.replace(market_partial, target)
+        if state_path is not None and state_target is not None and state_partial is not None:
+            os.replace(state_partial, state_target)
+    except BaseException:
+        for leftover in (market_partial, state_partial, target, state_target):
+            if leftover is not None:
+                leftover.unlink(missing_ok=True)
+        raise
     created_timestamp = _utc_now(now).timestamp()
     os.utime(target, (created_timestamp, created_timestamp))
-    cleanup_database_backups(path, retention_days=retention_days, now=now)
+    if state_target is not None:
+        os.utime(state_target, (created_timestamp, created_timestamp))
+    cleanup_database_backups(
+        path,
+        retention_days=retention_days,
+        now=now,
+        state_database_path=state_path,
+    )
     return target
+
+
+def _ensure_backup_capacity(market_path: Path, state_path: Path | None) -> None:
+    required = market_path.stat().st_size
+    if state_path is not None:
+        required += state_path.stat().st_size
+    # 留 5% 余量：copy2 与校验期间日志/临时文件也会增长，刚好卡满会复制到一半失败。
+    required = int(required * 1.05) + 8 * 1024 * 1024
+    try:
+        free = shutil.disk_usage(market_path.parent).free
+    except OSError as exc:
+        raise RuntimeError("无法读取备份目录的可用空间") from exc
+    if free < required:
+        raise RuntimeError(
+            f"磁盘可用空间不足，无法创建整库备份：需要约 {required / 1024**3:.1f} GB，"
+            f"当前可用 {free / 1024**3:.1f} GB"
+        )
+
+
+def _copy_validated_backup(source: Path, target: Path) -> None:
+    shutil.copy2(source, target)
+    try:
+        with duckdb.connect(str(target), read_only=True) as connection:
+            # 不依赖业务表：只证明文件能被 DuckDB 打开并读出元数据。
+            # 截断或写坏的副本会在 connect / PRAGMA 阶段抛错。
+            connection.execute("PRAGMA database_size").fetchone()
+    except Exception as exc:  # noqa: BLE001 - 任何读取失败都说明这份备份不可用
+        raise RuntimeError(f"备份校验失败: {target.name}") from exc
 
 
 def _backup_target(database_path: Path, now: datetime | None) -> Path:
@@ -279,10 +374,12 @@ class DatabaseMaintenanceService:
         return _record_path(self.database_path)
 
     def cleanup_backups(self, *, now: datetime | None = None) -> tuple[Path, ...]:
+        state_path = self.database_path.with_name("state.duckdb")
         return cleanup_database_backups(
             self.database_path,
             retention_days=self.retention_days,
             now=now or self._clock(),
+            state_database_path=state_path if state_path.is_file() else None,
         )
 
     def run_if_needed(self) -> MaintenanceResult:

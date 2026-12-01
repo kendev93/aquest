@@ -1211,7 +1211,12 @@ class _DuckDbStoreBase:
                 """,
                 [str(SCHEMA_VERSION), _now()],
             )
-        cleanup_database_backups(self.database_path)
+        cleanup_database_backups(
+            self.database_path,
+            state_database_path=(
+                self.state_database_path if self.state_database_path.is_file() else None
+            ),
+        )
 
     @staticmethod
     def _migrate_schema(connection: duckdb.DuckDBPyConnection, version: int) -> None:
@@ -1421,7 +1426,8 @@ class _DuckDbStoreBase:
             raise RuntimeError("行情数据库 schema 版本无效") from exc
 
     def _backup_file(self) -> Path:
-        return create_database_backup(self.database_path)
+        state_path = self.state_database_path if self.state_database_path.is_file() else None
+        return create_database_backup(self.database_path, state_database_path=state_path)
 
     def backup_database(self) -> Path:
         """Create a recoverable copy before an operator-managed migration."""
