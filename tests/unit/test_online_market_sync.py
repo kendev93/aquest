@@ -13,8 +13,10 @@ from aquest.adapters.baostock_catalog import BaostockCatalogError
 from aquest.adapters.market_data_sync import MarketDataSync
 from aquest.adapters.market_sync import MarketDataCancelledError, MarketSyncConfig
 from aquest.adapters.online_market_sync import (
+    OnlineDataError,
     OnlineMarketClient,
     OnlineMarketSync,
+    OnlineProviderError,
     _ExistingBars,
     _has_new_data,
     _requested_ranges,
@@ -1535,3 +1537,36 @@ def test_bar_write_buffer_flushes_in_batches_and_counts_written(tmp_path, monkey
     failing.add(frame_for(99))
     failing.flush()
     assert (failing.written, failing.failed) == (0, 1)
+
+
+def test_benchmark_fetch_falls_back_when_the_first_source_fails(tmp_path: Path) -> None:
+    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+
+    class Module:
+        def fetch_tencent_benchmark_history(self, *args: object, **kwargs: object) -> pd.DataFrame:
+            raise OnlineProviderError("tencent down")
+
+        def fetch_benchmark_history(self, *args: object, **kwargs: object) -> pd.DataFrame:
+            return pd.DataFrame({"date": pd.to_datetime(["2026-11-30"]), "close": [4.183]})
+
+    service = OnlineMarketSync(store=store, module_factory=lambda: Module())
+    assert service.fetch_benchmark_bars(date(2026, 11, 1), date(2026, 11, 30)) == (
+        (date(2026, 11, 30), 4.183),
+    )
+
+
+def test_benchmark_fetch_reports_every_source_failure(tmp_path: Path) -> None:
+    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+
+    class Module:
+        def fetch_tencent_benchmark_history(self, *args: object, **kwargs: object) -> pd.DataFrame:
+            raise OnlineProviderError("tencent down")
+
+        def fetch_benchmark_history(self, *args: object, **kwargs: object) -> pd.DataFrame:
+            raise OnlineProviderError("east money down")
+
+    service = OnlineMarketSync(store=store, module_factory=lambda: Module())
+    with pytest.raises(OnlineDataError) as excinfo:
+        service.fetch_benchmark_bars(date(2026, 11, 1), date(2026, 11, 30))
+    message = str(excinfo.value)
+    assert "Tencent" in message and "East Money" in message

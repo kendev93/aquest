@@ -870,6 +870,63 @@ class OnlineMarketClient:
             rows.append((day, float(close)))
         return pd.DataFrame(rows, columns=["date", "close"])
 
+    def fetch_tencent_benchmark_history(
+        self,
+        symbol: str,
+        start_date: str,
+        end_date: str,
+        *,
+        timeout: float,
+    ) -> pd.DataFrame:
+        """Fetch forward-adjusted ETF daily closes from Tencent (按年分页)。
+
+        东财的 ETF kline 接口会间歇性断连；腾讯的复权日线接口稳定可用。
+        两条都是前复权、按最新除权基准重算，只适合整段全量覆盖。
+        """
+
+        normalized_symbol = _clean_code(symbol)
+        if normalized_symbol is None:
+            raise OnlineDataError(f"基准代码无效: {symbol}")
+        start = _parse_compact_date(start_date)
+        end = _parse_compact_date(end_date)
+        etf_symbol = f"sh{normalized_symbol}"
+        rows: list[tuple[pd.Timestamp, float]] = []
+        for year in range(start.year, end.year + 1):
+            payload = self._request(
+                _TENCENT_HISTORY_URL,
+                {
+                    "_var": f"kline_day{year}",
+                    "param": f"{etf_symbol},day,{year}-01-01,{year + 1}-12-31,640,qfq",
+                    "r": "0.8205512681390605",
+                },
+                timeout,
+            )
+            data = payload.get("data")
+            if not isinstance(data, Mapping):
+                raise OnlineDataError("Tencent 基准线响应缺少有效 data 对象")
+            symbol_data = data.get(etf_symbol)
+            if not isinstance(symbol_data, Mapping):
+                raise OnlineDataError(f"Tencent 基准线响应缺少 {etf_symbol} 数据对象")
+            # 复权类型跟响应 key 走：qfq 返回 qfqday，没有除权事件的品种退回 day。
+            raw_rows = symbol_data.get("qfqday") or symbol_data.get("day")
+            if not isinstance(raw_rows, (list, tuple)):
+                raise OnlineDataError(f"Tencent 基准线响应缺少有效 {etf_symbol}.qfqday 列表")
+            for row in raw_rows:
+                if not isinstance(row, (list, tuple)) or len(row) < 3:
+                    raise OnlineDataError("Tencent 基准线响应包含格式无效的日线行")
+                day = pd.to_datetime(row[0], errors="coerce")
+                close = pd.to_numeric(row[2], errors="coerce")
+                if pd.isna(day) or pd.isna(close):
+                    raise OnlineDataError("Tencent 基准线响应包含无效日期或数值")
+                rows.append((day, float(close)))
+        if not rows:
+            return pd.DataFrame(
+                {"date": pd.Series(dtype="datetime64[ns]"), "close": pd.Series(dtype="float64")}
+            )
+        frame = pd.DataFrame(rows, columns=["date", "close"])
+        frame = frame.loc[(frame["date"].dt.date >= start) & (frame["date"].dt.date <= end)]
+        return frame.reset_index(drop=True)
+
     def fetch_tencent_daily_history(
         self,
         market: MarketCode,
@@ -1112,27 +1169,44 @@ class OnlineMarketSync:
         *,
         timeout: float = BENCHMARK_FETCH_TIMEOUT_SECONDS,
     ) -> tuple[tuple[date, float], ...]:
-        """Fetch the 510300 forward-adjusted benchmark series for the given window."""
+        """Fetch the 510300 forward-adjusted benchmark series for the given window.
+
+        腾讯优先、东财兜底，和个股通道同一顺序：东财的日线接口会间歇性断连，
+        腾讯的复权日线一直可用；两条都是前复权，整段覆盖口径一致。
+        """
 
         module = self._module_factory()
-        fetcher = getattr(module, "fetch_benchmark_history", None)
-        if not callable(fetcher):
+        fetchers: list[tuple[str, Callable[..., pd.DataFrame]]] = []
+        tencent = getattr(module, "fetch_tencent_benchmark_history", None)
+        if callable(tencent):
+            fetchers.append(("Tencent", tencent))
+        eastmoney = getattr(module, "fetch_benchmark_history", None)
+        if callable(eastmoney):
+            fetchers.append(("East Money", eastmoney))
+        if not fetchers:
             raise OnlineProviderUnavailable("当前行情源不支持基准行情读取")
-        frame = fetcher(
-            BENCHMARK_SYMBOL,
-            start_date.strftime("%Y%m%d"),
-            end_date.strftime("%Y%m%d"),
-            timeout=timeout,
-        )
-        rows: list[tuple[date, float]] = []
-        for day, close in zip(frame["date"], frame["close"], strict=False):
-            parsed = day.date() if isinstance(day, datetime) else day
-            if not isinstance(parsed, date) or not start_date <= parsed <= end_date:
+        errors: list[str] = []
+        for source, fetcher in fetchers:
+            try:
+                frame = fetcher(
+                    BENCHMARK_SYMBOL,
+                    start_date.strftime("%Y%m%d"),
+                    end_date.strftime("%Y%m%d"),
+                    timeout=timeout,
+                )
+                rows: list[tuple[date, float]] = []
+                for day, close in zip(frame["date"], frame["close"], strict=False):
+                    parsed = day.date() if isinstance(day, datetime) else day
+                    if not isinstance(parsed, date) or not start_date <= parsed <= end_date:
+                        continue
+                    rows.append((parsed, float(close)))
+            except Exception as exc:  # noqa: BLE001 - 换下一个行情源重试
+                errors.append(f"{source}：{exc}")
                 continue
-            rows.append((parsed, float(close)))
-        if not rows:
-            raise OnlineDataError("行情源没有返回有效基准日线")
-        return tuple(sorted(rows))
+            if rows:
+                return tuple(sorted(rows))
+            errors.append(f"{source}：没有返回有效日线")
+        raise OnlineDataError("基准行情下载失败，" + "；".join(errors))
 
     def _stage_covered_session(self, config: MarketSyncConfig, as_of: datetime) -> date | None:
         """本轮可以按「已有本交易日」裁剪到哪个交易日；判不出来就返回 None（不裁剪）。"""

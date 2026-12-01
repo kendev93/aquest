@@ -135,6 +135,35 @@ def test_fetch_benchmark_history_requests_forward_adjusted_etf_closes() -> None:
     assert transport.calls[0][2] == 8.0
 
 
+def test_fetch_tencent_benchmark_history_requests_forward_adjusted_closes() -> None:
+    transport = FakeTransport(
+        [
+            {
+                "code": 0,
+                "data": {
+                    "sh510300": {
+                        "qfqday": [
+                            ["2026-11-27", "4.100", "4.162", "4.20", "4.05"],
+                            ["2026-11-30", "4.150", "4.183", "4.25", "4.10"],
+                        ]
+                    }
+                },
+            }
+        ]
+    )
+
+    frame = OnlineMarketClient(transport=transport).fetch_tencent_benchmark_history(
+        "510300", "20261101", "20261201", timeout=8.0
+    )
+
+    assert frame["date"].dt.strftime("%Y-%m-%d").tolist() == ["2026-11-27", "2026-11-30"]
+    assert frame["close"].tolist() == [4.162, 4.183]
+    # qfq：前复权；与个股共用同一个腾讯历史接口，按年分页、640 根覆盖单个自然年足够。
+    params = transport.calls[0][1]
+    assert params["param"] == "sh510300,day,2026-01-01,2027-12-31,640,qfq"
+    assert params["_var"] == "kline_day2026"
+
+
 def test_eastmoney_empty_kline_list_is_an_explicit_valid_no_data_response() -> None:
     transport = FakeTransport([{"data": {"klines": []}}])
 
