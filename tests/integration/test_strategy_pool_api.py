@@ -1050,6 +1050,42 @@ def test_pool_entry_list_carries_only_what_the_table_reads(tmp_path, monkeypatch
             assert dropped not in row
 
 
+def test_pool_detail_lists_versions_without_candidates(tmp_path) -> None:
+    """详情下拉只要摘要：历史版本的 candidate_json 留给选中版本的单行接口。"""
+
+    store = _store(tmp_path)
+    DuckDbStrategyPoolStore(store).upsert_automatic(
+        market="SH",
+        code="600000",
+        name="浦发银行",
+        annual_candidate={
+            "candidate_id": "candidate-1",
+            "buy_rule": {"signals": ["technical.macd"]},
+            "sell_rule": {"signals": []},
+            "config": {"stop_loss_pct": 0.08},
+        },
+        sharpe_candidate=None,
+        data_fingerprint="result-fingerprint",
+        config_fingerprint="config-fingerprint",
+        source_job_id="job-1",
+    )
+    app = create_app(market_data_store=store, auto_sync_enabled=False)
+
+    with TestClient(app) as client:
+        detail = client.get("/api/v1/strategy-pool/entries/SH/600000/detail").json()["data"]
+        listed = detail["objectives"]["annual_return"]
+        assert listed and "candidate" not in listed[0]
+
+        version_id = listed[0]["version_id"]
+        version = client.get(
+            f"/api/v1/strategy-pool/entries/SH/600000/versions/{version_id}"
+        ).json()["data"]
+        assert version["candidate"]["candidate_id"] == "candidate-1"
+
+        missing = client.get("/api/v1/strategy-pool/entries/SH/600000/versions/missing")
+        assert missing.status_code == 404
+
+
 def test_research_estimate_endpoint_reports_pending_work(tmp_path) -> None:
     """页面上的「待重算 N 只」走这个接口：没点按钮也得知道要跑多少。"""
 

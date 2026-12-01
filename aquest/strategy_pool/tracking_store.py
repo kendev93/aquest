@@ -425,10 +425,19 @@ class PoolTrackingStore:
             "WHERE is_current ORDER BY market,code,objective,source", with_candidate=with_candidate
         )
 
-    def versions(self, market: str, code: str, objective: str) -> list[dict[str, Any]]:
+    def versions(
+        self,
+        market: str,
+        code: str,
+        objective: str,
+        *,
+        with_candidate: bool = True,
+    ) -> list[dict[str, Any]]:
+        # 详情页的版本下拉只需要摘要：candidate_json 留给选中版本的单行查询。
         return self._query(
             "WHERE market=? AND code=? AND objective=? ORDER BY created_at DESC",
             [market, code, objective],
+            with_candidate=with_candidate,
         )
 
     def version(self, market: str, code: str, version_id: str) -> dict[str, Any] | None:

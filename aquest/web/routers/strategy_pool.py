@@ -837,12 +837,28 @@ def pool_detail(market: str, code: str, request: Request) -> dict[str, object]:
             "market": market,
             "code": code,
             "name": item["name"],
+            # 版本下拉只要摘要：历史版本会随重研持续累积，全部 candidate_json
+            # 一次读出来只为渲染一个下拉框，选中版本再由下面的接口单行取。
             "objectives": {
-                goal: tracks.versions(market, code, goal) for goal in ("annual_return", "sharpe")
+                goal: tracks.versions(market, code, goal, with_candidate=False)
+                for goal in ("annual_return", "sharpe")
             },
             "manual_overrides": item["manual_overrides"],
         }
     }
+
+
+@router.get("/entries/{market}/{code}/versions/{version_id}")
+def pool_version(
+    market: str,
+    code: str,
+    version_id: str,
+    request: Request,
+) -> dict[str, object]:
+    """选中版本的完整内容（含买卖规则与风控配置）；列表接口不再携带。"""
+
+    _tracks, version = _owned_version(market, code, version_id, request)
+    return {"data": version}
 
 
 def _owned_version(

@@ -20,6 +20,7 @@ it('reads both objectives, human-readable rules, launch marker and paginated tra
       inherited_position:true,baseline_date:'2026-09-01',as_of_date:'2026-09-03',has_post_launch_data:true,holding:[]},
       backtest:{start_date:'2026-09-01',end_date:'2026-09-03',bars:3,performance:{total_return:.5},
         equity_curve:[{date:'2026-09-01',total:1000,return_pct:0},{date:'2026-09-03',total:1500,return_pct:.5}],trades:[]} }
+    else if (/\/versions\/[^/]+$/.test(String(url))) data = version(String(url).split('/').pop()!)
     else data = {items:[{date:'2026-09-01',direction:'BUY',price:10,size:100}],total:123}
     return {ok:true,json:async () => ({data})}
   })
@@ -90,6 +91,7 @@ it('defaults history trades to the latest settlement first and re-requests from 
             { date: '2026-01-01', direction: 'SELL', price: 11, size: 100, pnl: 100, reason: '止盈' },
           ],
         }], trades: [] } }
+    else if (/\/versions\/[^/]+$/.test(url)) data = version
     else data = { items: [{ date: '2026-09-03', direction: 'SELL', price: 12, size: 100 }], total: 123 }
     return { ok: true, json: async () => ({ data }) }
   })
@@ -196,6 +198,9 @@ it('does not claim the account is uninitialized while the first read is still in
     if (String(url).endsWith('/detail')) {
       return Promise.resolve({ ok: true, json: async () => ({ data: { name: '测试股', objectives: { annual_return: [version], sharpe: [] } } }) })
     }
+    if (/\/versions\/[^/]+$/.test(String(url))) {
+      return Promise.resolve({ ok: true, json: async () => ({ data: version }) })
+    }
     return pending
   })
   vi.stubGlobal('fetch', fetch)
@@ -248,6 +253,9 @@ it('initializes the account automatically when the detail opens without a snapsh
     if (path.includes('/trades')) {
       return { ok: true, json: async () => ({ data: { items: [], total: 0 } }) }
     }
+    if (/\/versions\/[^/]+$/.test(path)) {
+      return { ok: true, json: async () => ({ data: version }) }
+    }
     return { ok: true, json: async () => ({ data: {} }) }
   })
   vi.stubGlobal('fetch', fetch)
@@ -281,6 +289,7 @@ it('prints the risk lines and the holding deadline of the tracked position', asy
         max_hold_days: 20, max_hold_days_left: 3, max_hold_expiry_date: '2026-10-01' }] },
       backtest: { start_date: '2026-09-01', end_date: '2026-09-03', bars: 3, performance: { total_return: 0.5 },
         equity_curve: [{ date: '2026-09-01', total: 1000, return_pct: 0 }], trades: [] } }
+    else if (/\/versions\/[^/]+$/.test(url)) data = version
     else data = { items: [], total: 0 }
     return { ok: true, json: async () => ({ data }) }
   })

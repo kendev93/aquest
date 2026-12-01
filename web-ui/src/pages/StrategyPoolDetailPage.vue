@@ -12,7 +12,7 @@ import AppTopbar from '../components/AppTopbar.vue'
 
 interface Version {
   version_id: string; created_at: string; stopped_at?: string; source: string; status: string; last_error?: string;
-  candidate: StrategyPoolCandidate; summary: Record<string, unknown>; is_current: boolean
+  candidate?: StrategyPoolCandidate; summary: Record<string, unknown>; is_current: boolean
 }
 const segments = window.location.pathname.split('/')
 const market = segments[2] ?? ''; const code = segments[3] ?? ''
@@ -54,6 +54,8 @@ const detail = ref<{ name: string; objectives: Record<StrategyPoolObjective, Ver
 const selectedId = ref('')
 const versions = computed(() => detail.value?.objectives[objective.value] ?? [])
 const selected = computed(() => versions.value.find((v) => v.version_id === selectedId.value) ?? null)
+// 版本列表只带摘要；买卖规则与风控配置由选中版本的单行接口加载。
+const selectedVersion = ref<Version | null>(null)
 const automatic = computed(() => versions.value.find((v) => v.is_current && v.source === 'automatic'))
 const appliedOverride = computed(() => versions.value.find((v) => v.is_current && v.source === 'manual'))
 const backtest = ref<IndividualResearchFullBacktest | null>(null)
@@ -117,15 +119,18 @@ async function loadVersion() {
   params.set('objective',objective.value); params.set('version',selectedId.value)
   window.history.replaceState({},'',window.location.pathname+'?'+params.toString())
   const current = ++requestId
-  backtest.value = null; summary.value = {}; error.value = ''
+  backtest.value = null; summary.value = {}; error.value = ''; selectedVersion.value = null
   if (!selectedId.value) return
   loading.value = true
   try {
-    const [curve, trades] = await Promise.all([
+    const [curve, trades, versionDetail] = await Promise.all([
       get<{ backtest: IndividualResearchFullBacktest | null; summary?: Record<string, unknown>; ranges?: CurveRangeSummary[]; exits?: CurveExitSummary[]; analysis?: CurveAnalysis | null }>(`${endpoint}/versions/${selectedId.value}/curve?range=${range.value}`),
       get<{ items: Record<string, unknown>[]; total: number }>(tradesUrl()),
+      // 规则展示是次要内容：单行查询失败时保留曲线与成交，规则区显示「—」。
+      get<Version>(`${endpoint}/versions/${selectedId.value}`).catch(() => null),
     ])
     if (current !== requestId) return
+    selectedVersion.value = versionDetail
     backtest.value = curve.backtest ? { ...curve.backtest, trades: trades.items } : null
     summary.value = curve.summary ?? {}; total.value = trades.total
     ranges.value = curve.ranges ?? []
@@ -241,7 +246,7 @@ const scopeLabel = computed(
     <p v-if="error" class="notice error" role="alert">{{ error }}</p>
     <section v-if="selected" class="panel-card">
       <div class="section-heading"><div><p class="eyebrow">RULES</p><h2>交易规则</h2></div><span>状态 {{ versionStatus(selected.status) }} · 行情截至 {{ summary.as_of_date ?? selected.summary.as_of_date ?? '待初始化' }}</span></div>
-      <div class="rules"><div><h3>买入规则</h3><p>{{ formatTradingRule(selected.candidate.buy_rule, indicator) }}</p></div><div><h3>卖出规则</h3><p>{{ formatTradingRule(selected.candidate.sell_rule, indicator) }}</p></div><div><h3>退出风控</h3><p>{{ formatRiskControls(selected.candidate.config) }}</p></div></div>
+      <div class="rules"><div><h3>买入规则</h3><p>{{ formatTradingRule(selectedVersion?.candidate?.buy_rule, indicator) }}</p></div><div><h3>卖出规则</h3><p>{{ formatTradingRule(selectedVersion?.candidate?.sell_rule, indicator) }}</p></div><div><h3>退出风控</h3><p>{{ formatRiskControls(selectedVersion?.candidate?.config ?? {}) }}</p></div></div>
       <p>创建时间 {{ date(selected.created_at) }}<span v-if="selected.stopped_at"> · 停用时间 {{ date(selected.stopped_at) }}</span></p>
       <p v-if="selected.last_error" role="alert">更新失败：{{ selected.last_error }}。保留最后成功结果。</p>
       <div class="metrics"><span>{{ selected.is_current ? '创建至今收益' : '截至停用收益' }} <b>{{ percent(summary.created_return) }}</b></span><span>上线后收益 <b>{{ percent(summary.post_launch_return) }}</b></span></div>
