@@ -272,6 +272,45 @@ const lastFullSyncText = computed(() => {
   return `上次全市场同步：完成 ${completed} · 跳过 ${skipped} · 失败 ${failed}${finishedAt ? ` · ${formatChinaTimestamp(finishedAt)}` : ''}`
 })
 
+/** 模拟盘对比基准的本地覆盖：最新到哪一天、有多少根。 */
+const benchmarkMetaText = computed(() => {
+  const benchmark = storeStatus.value?.benchmark
+  if (!benchmark) return ''
+  if (benchmark.rows <= 0) return `${benchmark.label}：尚未同步`
+  return `${benchmark.label}：最新 ${benchmark.end ?? '—'} · ${benchmark.rows} 根`
+})
+
+const benchmarkSyncFailed = computed(
+  () => storeStatus.value?.benchmark?.last_sync?.status === 'failed',
+)
+
+/**
+ * 最近一次基准同步结果。
+ *
+ * 基准拉取失败以前只写日志和那条同步任务的结果，下一次同步成功就把它盖掉了，
+ * 连续几天取不到（上游断连）在页面上完全看不出来——这里把它常驻显示。
+ */
+const benchmarkSyncText = computed(() => {
+  const lastSync = storeStatus.value?.benchmark?.last_sync
+  if (!lastSync) return ''
+  const at = lastSync.finished_at ? ` · ${formatChinaTimestamp(lastSync.finished_at)}` : ''
+  if (lastSync.status === 'failed') {
+    return `最近一次基准同步失败${at}：${lastSync.message ?? '原因未记录'}`
+  }
+  if (lastSync.status === 'skipped') {
+    return `最近一次基准同步跳过${at}：${lastSync.message ?? '当前行情源不支持'}`
+  }
+  const bars = typeof lastSync.bars === 'number' ? `写入 ${lastSync.bars} 根` : '已刷新'
+  return `最近一次基准同步：${bars}${at}`
+})
+
+const benchmarkBehindText = computed(() => {
+  const benchmark = storeStatus.value?.benchmark
+  const dataEnd = storeStatus.value?.data_end
+  if (!benchmark || benchmark.rows <= 0 || !benchmark.end || !dataEnd) return ''
+  return benchmark.end < dataEnd ? `基准最新只到 ${benchmark.end}，落后行情 ${dataEnd}` : ''
+})
+
 /**
  * 行情比交易日历新时给一句解释。
  *
@@ -1159,6 +1198,9 @@ function instrumentLabel(type: LocalInstrument['instrument_type']): string {
           <span v-if="calendarBehindBarsText" class="scope-warning" data-testid="market-calendar-behind">{{ calendarBehindBarsText }}</span>
           <span v-if="storeStatus?.last_auto_sync_check_date">自动同步最近判定「不缺数据」 {{ storeStatus.last_auto_sync_check_date }} · 截至交易日 {{ storeStatus.last_auto_sync_check_session ?? '—' }}（真补了数据的日子不更新这里）</span>
           <span v-if="lastFullSyncText" data-testid="last-full-market-sync">{{ lastFullSyncText }}</span>
+          <span v-if="benchmarkMetaText" data-testid="market-benchmark-meta">{{ benchmarkMetaText }}</span>
+          <span v-if="benchmarkSyncText" :class="{ 'scope-warning': benchmarkSyncFailed }" data-testid="market-benchmark-sync">{{ benchmarkSyncText }}</span>
+          <span v-if="benchmarkBehindText" class="scope-warning" data-testid="market-benchmark-behind">{{ benchmarkBehindText }}</span>
         </div>
         <div class="market-sync-form">
           <div class="scope-config" data-testid="market-sync-scope">

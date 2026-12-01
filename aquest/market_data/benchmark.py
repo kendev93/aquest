@@ -19,6 +19,9 @@ BENCHMARK_SYMBOL = "510300"
 BENCHMARK_LABEL = "沪深300ETF 510300 · 前复权"
 BENCHMARK_START_DATE = date(2015, 1, 1)
 BENCHMARK_FETCH_TIMEOUT_SECONDS = 30.0
+#: 最近一次基准同步结果写进行情库 ``data_meta``；行情页据此常驻展示成功/失败，
+#: 不再只留在那条同步任务的结果字段里被下一次刷新盖掉。
+BENCHMARK_SYNC_META_KEY = "benchmark_sync_last_result"
 
 
 class BenchmarkFetcher(Protocol):

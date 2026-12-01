@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
@@ -25,7 +26,11 @@ from aquest.market_data.auto_sync import (
     FULL_REFRESH_DESCRIPTION,
     MARKET_SYNC_EXCLUSIVE_GROUP,
 )
-from aquest.market_data.benchmark import BENCHMARK_SYMBOL, refresh_benchmark_bars
+from aquest.market_data.benchmark import (
+    BENCHMARK_SYMBOL,
+    BENCHMARK_SYNC_META_KEY,
+    refresh_benchmark_bars,
+)
 from aquest.market_data.store import MarketDataStoreError
 from aquest.market_data.sync_call import call_market_sync
 from aquest.market_data.sync_session import (
@@ -275,17 +280,45 @@ def _submit_benchmark_refresh(request: Request, *, session: date) -> str | None:
 
 
 def _refresh_benchmark(request: Request) -> dict[str, object]:
-    """同步行情收尾时顺手刷新模拟盘对比基准（510300 前复权）。"""
+    """同步行情收尾时顺手刷新模拟盘对比基准（510300 前复权）。
+
+    结果同时写进行情库 ``data_meta``：行情页的「基准最新日期 / 最近一次同步结果」
+    读的就是这一份。只在任务结果里留一笔的话，下一次同步成功就会把它盖掉，
+    连续几天取不到基准（例如上游断连）在页面上完全看不出来。
+    """
 
     fetcher = getattr(_service(request), "fetch_benchmark_bars", None)
     if not callable(fetcher):
-        return {"status": "skipped", "message": "当前行情源不支持基准行情"}
+        return _record_benchmark_result(
+            request,
+            {"status": "skipped", "message": "当前行情源不支持基准行情"},
+        )
     try:
         rows = refresh_benchmark_bars(_store(request), fetcher, today=shanghai_now().date())
     except Exception as exc:  # noqa: BLE001 - 基准缺了不影响行情同步本身
         logger.warning("基准行情刷新失败：%s", str(exc)[:200])
-        return {"status": "failed", "message": "基准行情刷新失败，模拟盘曲线暂不显示对比"}
-    return {"status": "ok", "bars": rows}
+        return _record_benchmark_result(
+            request,
+            {"status": "failed", "message": "基准行情刷新失败，模拟盘曲线暂不显示对比"},
+        )
+    return _record_benchmark_result(request, {"status": "ok", "bars": rows})
+
+
+def _record_benchmark_result(
+    request: Request,
+    result: dict[str, object],
+) -> dict[str, object]:
+    """把基准同步结果连同完成时间落进 ``data_meta``；记录失败不影响同步本身。"""
+
+    payload = {**result, "finished_at": shanghai_now().isoformat()}
+    try:
+        _store(request).set_meta(
+            BENCHMARK_SYNC_META_KEY,
+            json.dumps(payload, ensure_ascii=False),
+        )
+    except Exception:  # noqa: BLE001 - 只是状态展示，写不进去不能拖垮同步
+        logger.debug("记录基准同步结果失败", exc_info=True)
+    return result
 
 
 def _reset_scope(

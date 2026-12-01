@@ -163,6 +163,79 @@ describe('MarketDataPage', () => {
     )
   })
 
+  it('shows the simulation benchmark coverage and the last sync outcome', async () => {
+    vi.mocked(marketApi.fetchStoreStatus).mockResolvedValueOnce({
+      database_path: '/data/market/market.duckdb',
+      schema_version: 18,
+      instrument_count: 2,
+      bar_count: 580,
+      data_start: '2020-01-01',
+      data_end: '2026-11-27',
+      last_online_sync_at: '2026-11-27T18:20:00+08:00',
+      benchmark: {
+        symbol: '510300',
+        label: '沪深300ETF 510300 · 前复权',
+        rows: 2871,
+        start: '2015-01-05',
+        end: '2026-11-27',
+        fetched_at: '2026-11-27T18:20:00+08:00',
+        last_sync: {
+          status: 'ok',
+          bars: 2871,
+          finished_at: '2026-11-27T18:20:00+08:00',
+        },
+      },
+    })
+
+    const wrapper = mountPage()
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="market-benchmark-meta"]').text()).toContain(
+      '最新 2026-11-27 · 2871 根',
+    )
+    expect(wrapper.get('[data-testid="market-benchmark-sync"]').text()).toContain(
+      '最近一次基准同步：写入 2871 根',
+    )
+    expect(wrapper.find('[data-testid="market-benchmark-behind"]').exists()).toBe(false)
+  })
+
+  it('marks a failed benchmark sync and a stale benchmark on the market page', async () => {
+    // 上游断连时基准停在旧日期，失败提示必须常驻；只写任务结果的话下一次成功就看不见了。
+    vi.mocked(marketApi.fetchStoreStatus).mockResolvedValueOnce({
+      database_path: '/data/market/market.duckdb',
+      schema_version: 18,
+      instrument_count: 2,
+      bar_count: 580,
+      data_start: '2020-01-01',
+      data_end: '2026-11-27',
+      last_online_sync_at: '2026-11-27T18:20:00+08:00',
+      benchmark: {
+        symbol: '510300',
+        label: '沪深300ETF 510300 · 前复权',
+        rows: 2860,
+        start: '2015-01-05',
+        end: '2026-11-20',
+        fetched_at: '2026-11-20T18:20:00+08:00',
+        last_sync: {
+          status: 'failed',
+          message: '基准行情刷新失败，模拟盘曲线暂不显示对比',
+          finished_at: '2026-11-27T18:20:00+08:00',
+        },
+      },
+    })
+
+    const wrapper = mountPage()
+    await flushPromises()
+
+    const sync = wrapper.get('[data-testid="market-benchmark-sync"]')
+    expect(sync.text()).toContain('最近一次基准同步失败')
+    expect(sync.text()).toContain('基准行情刷新失败')
+    expect(sync.classes()).toContain('scope-warning')
+    expect(wrapper.get('[data-testid="market-benchmark-behind"]').text()).toContain(
+      '落后行情 2026-11-27',
+    )
+  })
+
   it('shows the persisted trading-calendar session used by automatic sync', async () => {
     vi.mocked(marketApi.fetchStoreStatus).mockResolvedValueOnce({
       database_path: '/data/market/market.duckdb',

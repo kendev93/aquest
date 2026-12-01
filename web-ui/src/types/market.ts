@@ -122,6 +122,27 @@ export interface MarketSyncJobState {
 }
 
 
+/** 模拟盘对比基准（510300 前复权）的最近一次同步结果。 */
+export interface MarketBenchmarkSyncResult {
+  status: 'ok' | 'failed' | 'skipped'
+  message?: string
+  bars?: number
+  finished_at?: string
+}
+
+
+/** 基准在本地行情库里的覆盖与最近一次同步结果。 */
+export interface MarketBenchmarkStatus {
+  symbol: string
+  label: string
+  rows: number
+  start: string | null
+  end: string | null
+  fetched_at: string | null
+  last_sync: MarketBenchmarkSyncResult | null
+}
+
+
 export interface DataStoreStatus {
   database_path: string
   schema_version: number
@@ -145,6 +166,8 @@ export interface DataStoreStatus {
   market_data_write_target?: 'aquest' | string
   market_sync_lock?: Record<string, unknown> | null
   last_market_sync_summary?: Record<string, unknown> | null
+  /** 模拟盘对比基准：最新日期与最近一次同步结果，失败时页面上要能看见。 */
+  benchmark?: MarketBenchmarkStatus | null
 }
 
 

@@ -69,8 +69,9 @@ class _FakePrecompute:
 class _FakeSyncService:
     """闸门之外没有被测对象：下载只记录「确实被放行了」。"""
 
-    def __init__(self) -> None:
+    def __init__(self, *, benchmark_error: RuntimeError | None = None) -> None:
         self.configs: list[MarketSyncConfig] = []
+        self._benchmark_error = benchmark_error
 
     def sync(
         self,
@@ -100,6 +101,8 @@ class _FakeSyncService:
         timeout: float = 30.0,
     ) -> tuple[tuple[date, float], ...]:
         del start_date, end_date, timeout
+        if self._benchmark_error is not None:
+            raise self._benchmark_error
         return (
             (date(2015, 1, 5), 3.1),
             (date(2015, 1, 6), 3.2),
@@ -115,6 +118,7 @@ def _gate_client(
     stored_through: date = _TODAY,
     calendar_through: date | None = _TODAY,
     benchmark: bool = True,
+    benchmark_error: RuntimeError | None = None,
 ) -> Iterator[tuple[TestClient, DuckDbMarketDataStore, _FakeSyncService]]:
     """库里下到 ``stored_through``；日历说到 ``calendar_through`` 才是交易日。
 
@@ -142,7 +146,7 @@ def _gate_client(
             coverage_start=_TODAY - timedelta(days=120),
             coverage_end=calendar_through,
         )
-    service = _FakeSyncService()
+    service = _FakeSyncService(benchmark_error=benchmark_error)
     if benchmark:
         # 基准要覆盖到「最近一个已收盘交易日」；周末运行时会比今天早一天。
         store.replace_benchmark_bars(BENCHMARK_SYMBOL, [(_PREVIOUS, 4.0), (_TODAY, 4.0)])
@@ -245,6 +249,35 @@ def test_sync_refreshes_the_simulation_benchmark(tmp_path: Path) -> None:
             (_PREVIOUS, 4.0),
             (_TODAY, 4.1),
         ]
+        benchmark = client.get("/api/v1/market-data/store").json()["data"]["benchmark"]
+        assert benchmark["rows"] == 4
+        assert benchmark["end"] == _TODAY.isoformat()
+        assert benchmark["last_sync"]["status"] == "ok"
+        assert benchmark["last_sync"]["bars"] == 4
+        assert benchmark["last_sync"]["finished_at"]
+
+
+def test_benchmark_sync_failure_stays_visible_on_the_store_status(tmp_path: Path) -> None:
+    """基准拉取失败要落成常驻状态：只写日志和任务结果，下一次成功就把证据盖掉了。"""
+
+    with _gate_client(
+        tmp_path,
+        benchmark=False,
+        benchmark_error=RuntimeError("connect timeout"),
+    ) as (client, store, _service):
+        _stamp(store, _PREVIOUS)
+        _stamp(store, _TODAY)
+
+        response = client.post("/api/v1/market-data/sync-online", json={})
+        assert response.status_code == 202
+        _settle(client, response.json()["data"]["job_id"])
+
+        benchmark = client.get("/api/v1/market-data/store").json()["data"]["benchmark"]
+        # 没有覆盖数据，但失败本身要能在页面上看见。
+        assert benchmark["rows"] == 0
+        assert benchmark["last_sync"]["status"] == "failed"
+        assert "基准行情刷新失败" in benchmark["last_sync"]["message"]
+        assert benchmark["last_sync"]["finished_at"]
 
 
 def test_covered_session_still_refreshes_a_missing_benchmark(tmp_path: Path) -> None:
