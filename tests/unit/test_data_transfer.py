@@ -18,6 +18,8 @@ from aquest.market_data.transfer import (
     EXPORT_FORMAT,
     EXPORT_FORMAT_VERSION,
     MANIFEST_NAME,
+    MAX_UNCOMPRESSED_BYTES,
+    _ensure_uncompressed_within_limit,
     _json_default,
     export_user_assets,
     import_user_assets,
@@ -383,3 +385,18 @@ def test_json_default_encodes_duckdb_types(value: object, expected: object) -> N
 def test_json_default_refuses_unknown_types() -> None:
     with pytest.raises(TypeError):
         _json_default(object())
+
+
+def test_import_rejects_an_archive_that_expands_past_the_limit() -> None:
+    info = zipfile.ZipInfo("strategy_pool_entries.jsonl")
+    info.file_size = MAX_UNCOMPRESSED_BYTES + 1
+
+    with pytest.raises(MarketDataStoreError, match="超过上限"):
+        _ensure_uncompressed_within_limit([info])
+
+
+def test_import_accepts_an_archive_within_the_limit() -> None:
+    info = zipfile.ZipInfo("strategy_pool_entries.jsonl")
+    info.file_size = MAX_UNCOMPRESSED_BYTES
+
+    _ensure_uncompressed_within_limit([info])

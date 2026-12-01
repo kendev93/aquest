@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping, Sequence
 from datetime import date, datetime, time, timedelta
 from threading import Lock
@@ -78,6 +79,11 @@ class PoolJobRequest(BaseModel):
         return self
 
 
+#: 手动覆盖候选的序列化上限。正常候选是几 KB 的规则树；没有上限时一个
+#: 无鉴权的 overrides 请求就能写入超大嵌套 JSON 把状态库撑大。
+MAX_CANDIDATE_BYTES = 1_000_000
+
+
 class PoolCandidateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -86,6 +92,9 @@ class PoolCandidateRequest(BaseModel):
 
     @model_validator(mode="after")
     def validate_replayable(self) -> PoolCandidateRequest:
+        encoded = json.dumps(self.candidate, ensure_ascii=False, default=str)
+        if len(encoded.encode("utf-8")) > MAX_CANDIDATE_BYTES:
+            raise ValueError("策略候选内容过大")
         if not isinstance(self.candidate.get("buy_rule"), Mapping):
             raise ValueError("策略候选缺少买入规则")
         if not isinstance(self.candidate.get("sell_rule"), Mapping):

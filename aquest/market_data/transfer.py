@@ -34,6 +34,9 @@ EXPORT_FORMAT_VERSION = 1
 MANIFEST_NAME = "manifest.json"
 _TABLE_ENTRY_SUFFIX = ".jsonl"
 _STREAM_BATCH = 200
+#: 解压后的总字节上限。上传只有 1 GiB，但 zip 的压缩比可以很高；不设上限时
+#: 几百 KB 的归档能把磁盘写满并长时间占着数据库写锁。
+MAX_UNCOMPRESSED_BYTES = 8 * 1024**3
 
 
 class _AssetStore(Protocol):
@@ -312,6 +315,16 @@ def _remap_focus_rows(
         yield {**row, "group_id": mapping.get(group_id, group_id)}
 
 
+def _ensure_uncompressed_within_limit(infos: Iterable[zipfile.ZipInfo]) -> None:
+    total = 0
+    for info in infos:
+        total += int(info.file_size)
+        if total > MAX_UNCOMPRESSED_BYTES:
+            raise MarketDataStoreError(
+                f"备份解压后的体积超过上限（{MAX_UNCOMPRESSED_BYTES // 1024**3} GiB），已拒绝导入"
+            )
+
+
 def import_user_assets(store: _AssetStore, source: str | Path) -> ImportSummary:
     """Merge a backup into this installation.
 
@@ -329,6 +342,7 @@ def import_user_assets(store: _AssetStore, source: str | Path) -> ImportSummary:
     imported: dict[str, int] = {}
     skipped: dict[str, int] = {}
     with zipfile.ZipFile(archive_path) as archive:
+        _ensure_uncompressed_within_limit(archive.infolist())
         names = set(archive.namelist())
         focus_mapping = _focus_import_mapping(store, archive)
         for table in ASSET_TABLES:

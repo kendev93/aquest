@@ -16,6 +16,10 @@ from aquest.strategy_pool.service import _BENCHMARK_VERSION_LIKE
 from aquest.strategy_pool.store import DuckDbStrategyPoolStore
 from aquest.strategy_pool.tracking_store import PoolTrackingStore
 
+#: 单个跟踪快照的序列化上限。正常快照是几十 KB 的 JSON；worker token 泄漏时
+#: 没有上限就可以一次次把共享卷写满。
+MAX_SNAPSHOT_BLOB_BYTES = 8 * 1024 * 1024
+
 router = APIRouter(
     prefix="/internal/strategy-worker",
     tags=["internal-strategy-worker"],
@@ -61,14 +65,33 @@ class WorkerFailure(WorkerIdentity):
     error_code: str = Field(min_length=1, max_length=80)
 
 
+def _check_snapshot_blob(entry: Mapping[str, object]) -> None:
+    blob = entry.get("snapshot_blob")
+    if isinstance(blob, str) and len(blob.encode("utf-8")) > MAX_SNAPSHOT_BLOB_BYTES:
+        raise ValueError("跟踪快照内容过大")
+
+
 class WorkerPoolCheckpoint(WorkerIdentity):
     entry: dict[str, object]
+
+    @field_validator("entry")
+    @classmethod
+    def validate_entry(cls, value: dict[str, object]) -> dict[str, object]:
+        _check_snapshot_blob(value)
+        return value
 
 
 class WorkerPoolTrackingBatch(WorkerIdentity):
     """一次上报多只标的的跟踪结果，落库合并成一个事务。"""
 
     entries: list[dict[str, object]] = Field(min_length=1, max_length=256)
+
+    @field_validator("entries")
+    @classmethod
+    def validate_entries(cls, value: list[dict[str, object]]) -> list[dict[str, object]]:
+        for entry in value:
+            _check_snapshot_blob(entry)
+        return value
 
 
 def require_worker_token(request: Request) -> None:
