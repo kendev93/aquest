@@ -165,7 +165,6 @@ export interface DataStoreStatus {
   market_data_read_only?: boolean
   market_data_write_target?: 'aquest' | string
   market_sync_lock?: Record<string, unknown> | null
-  last_market_sync_summary?: Record<string, unknown> | null
   /** 模拟盘对比基准：最新日期与最近一次同步结果，失败时页面上要能看见。 */
   benchmark?: MarketBenchmarkStatus | null
 }

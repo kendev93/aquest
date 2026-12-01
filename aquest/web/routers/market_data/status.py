@@ -83,26 +83,6 @@ def _benchmark_status(request: Request) -> dict[str, object]:
     }
 
 
-def _last_market_sync_summary(
-    writer: object | None,
-) -> dict[str, object] | None:
-    """Read the last sync summary off a writer, when one is supplied.
-
-    Kept tolerant of the historical writer object so callers that no longer have
-    one can pass ``None`` without special-casing.
-    """
-
-    reader = getattr(writer, "get_system_setting", None)
-    if not callable(reader):
-        return None
-    try:
-        raw = reader("market_sync_last_summary")
-        value = json.loads(raw) if raw else None
-    except (OSError, RuntimeError, ValueError, duckdb.Error):
-        return None
-    return dict(value) if isinstance(value, dict) else None
-
-
 @router.get("/capabilities", response_model=None)
 def market_data_capabilities(request: Request) -> dict[str, object]:
     service = _service(request)
@@ -129,7 +109,6 @@ def market_data_store_status(request: Request) -> dict[str, object] | JSONRespon
         data["market_data_write_target"] = "aquest"
         data["full_market_sync_supported"] = False
         data["market_sync_lock"] = None
-        data["last_market_sync_summary"] = _last_market_sync_summary(None)
         data["benchmark"] = _benchmark_status(request)
         auto_sync_job_id = getattr(request.app.state, "auto_sync_job_id", None)
         if auto_sync_job_id:

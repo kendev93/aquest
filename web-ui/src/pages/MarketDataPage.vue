@@ -262,16 +262,6 @@ const catalogCountsText = computed(() => {
   return Object.entries(counts).map(([label, count]) => `${label} ${count}`).join(' · ')
 })
 
-const lastFullSyncText = computed(() => {
-  const summary = storeStatus.value?.last_market_sync_summary
-  if (!summary) return ''
-  const completed = typeof summary.completed === 'number' ? summary.completed : 0
-  const skipped = typeof summary.skipped === 'number' ? summary.skipped : 0
-  const failed = typeof summary.failed === 'number' ? summary.failed : 0
-  const finishedAt = typeof summary.finished_at === 'string' ? summary.finished_at : ''
-  return `上次全市场同步：完成 ${completed} · 跳过 ${skipped} · 失败 ${failed}${finishedAt ? ` · ${formatChinaTimestamp(finishedAt)}` : ''}`
-})
-
 /** 模拟盘对比基准的本地覆盖：最新到哪一天、有多少根。 */
 const benchmarkMetaText = computed(() => {
   const benchmark = storeStatus.value?.benchmark
@@ -1197,7 +1187,6 @@ function instrumentLabel(type: LocalInstrument['instrument_type']): string {
           <span data-testid="market-calendar-meta">最近交易日历 {{ storeStatus?.market_calendar_latest_date ?? '—' }} · {{ storeStatus?.market_calendar_source ?? '未获取' }}<template v-if="storeStatus?.market_calendar_updated_at"> · 表更新于 {{ formatChinaTimestamp(storeStatus.market_calendar_updated_at) }}</template></span>
           <span v-if="calendarBehindBarsText" class="scope-warning" data-testid="market-calendar-behind">{{ calendarBehindBarsText }}</span>
           <span v-if="storeStatus?.last_auto_sync_check_date">自动同步最近判定「不缺数据」 {{ storeStatus.last_auto_sync_check_date }} · 截至交易日 {{ storeStatus.last_auto_sync_check_session ?? '—' }}（真补了数据的日子不更新这里）</span>
-          <span v-if="lastFullSyncText" data-testid="last-full-market-sync">{{ lastFullSyncText }}</span>
           <span v-if="benchmarkMetaText" data-testid="market-benchmark-meta">{{ benchmarkMetaText }}</span>
           <span v-if="benchmarkSyncText" :class="{ 'scope-warning': benchmarkSyncFailed }" data-testid="market-benchmark-sync">{{ benchmarkSyncText }}</span>
           <span v-if="benchmarkBehindText" class="scope-warning" data-testid="market-benchmark-behind">{{ benchmarkBehindText }}</span>
