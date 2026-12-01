@@ -19,7 +19,7 @@
  * 守卫（canApply），硬塞进这里的抽象只会把参数越加越多，保留手写。
  */
 
-import { getCurrentInstance, onUnmounted } from 'vue'
+import { getCurrentInstance, onActivated, onDeactivated, onUnmounted } from 'vue'
 
 import { ApiError } from '../api/client'
 
@@ -94,6 +94,11 @@ export interface PollUntilOptions<T> {
   /** 可选总预算（毫秒）。到点抛 PollTimeoutError，卡住的单轮也会被撤掉；不设就无限等。 */
   timeoutMs?: number
   /**
+   * 页面是否还需要继续发请求。返回 false 时暂停轮询（等待而不是发请求），
+   * 恢复后继续；KeepAlive 页面切走时用它停掉 250ms/1s 的任务轮询。
+   */
+  shouldContinue?: () => boolean
+  /**
    * 瞬时错误重试：返回这一轮失败后要先等的毫秒数；返回 null 表示致命错误，
    * 原样向上抛。failureCount 从 1 开始（第一次失败就是 1）。
    * 适合「进度读取暂时失败，但任务还在后台跑」的场景。
@@ -110,6 +115,12 @@ export async function pollUntil<T>(
   let failures = 0
   for (;;) {
     if (deadline !== null && Date.now() >= deadline) throw new PollTimeoutError()
+    // 页面切走（KeepAlive deactivated）时不发请求；总预算仍按墙钟走，
+    // 用户切回来再继续，任务本身仍由后端跑。
+    while (options.shouldContinue !== undefined && !options.shouldContinue()) {
+      await sleep(500)
+      if (deadline !== null && Date.now() >= deadline) throw new PollTimeoutError()
+    }
     attempt += 1
     let result: T
     try {
@@ -150,9 +161,12 @@ export function useBackgroundPoll(
 ): () => void {
   let timer: number | null = null
   let stopped = false
+  // KeepAlive 只会 deactivated，不会 unmount。切走的页面继续 1s/5s 轮询会把
+  // 后端连接和 DuckDB 查询线程一起占着，所以离开时暂停、回来时续上。
+  let active = true
 
   function schedule(): void {
-    if (stopped || timer !== null) return
+    if (stopped || !active || timer !== null) return
     timer = window.setTimeout(() => {
       timer = null
       void tick()
@@ -160,15 +174,20 @@ export function useBackgroundPoll(
   }
 
   async function tick(): Promise<void> {
-    if (stopped) return
-    if (!options.shouldRun || options.shouldRun()) {
-      try {
-        await fn()
-      } catch (error) {
-        if (options.onError) options.onError(error)
+    if (stopped || !active) return
+    try {
+      if (!options.shouldRun || options.shouldRun()) {
+        try {
+          await fn()
+        } catch (error) {
+          if (options.onError) options.onError(error)
+        }
       }
+    } finally {
+      // 即使 shouldRun/onError 抛错也要把下一轮排上；否则一次异常就让轮询
+      // 永久停摆，页面停在旧数据上。
+      schedule()
     }
-    schedule()
   }
 
   function stop(): void {
@@ -177,7 +196,23 @@ export function useBackgroundPoll(
     timer = null
   }
 
+  function pause(): void {
+    active = false
+    if (timer !== null) window.clearTimeout(timer)
+    timer = null
+  }
+
+  function resume(): void {
+    if (stopped || active) return
+    active = true
+    schedule()
+  }
+
   schedule()
-  if (getCurrentInstance() !== null) onUnmounted(stop)
+  if (getCurrentInstance() !== null) {
+    onUnmounted(stop)
+    onDeactivated(pause)
+    onActivated(resume)
+  }
   return stop
 }

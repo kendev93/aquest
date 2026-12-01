@@ -1,5 +1,5 @@
 import { mount } from '@vue/test-utils'
-import { defineComponent, h } from 'vue'
+import { defineComponent, h, KeepAlive, nextTick, ref } from 'vue'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { PollTimeoutError, pollUntil, useBackgroundPoll } from './usePolling'
@@ -126,6 +126,26 @@ describe('pollUntil', () => {
     await assertion
     expect(calls).toBe(1)
   })
+
+  it('pauses while shouldContinue is false and resumes without firing requests', async () => {
+    vi.useFakeTimers()
+    let active = false
+    let runs = 0
+    const promise = pollUntil(async () => {
+      runs += 1
+      return runs
+    }, {
+      intervalMs: 100,
+      shouldContinue: () => active,
+      until: (value) => value >= 2,
+    })
+    await vi.advanceTimersByTimeAsync(1_200)
+    expect(runs).toBe(0)
+
+    active = true
+    await vi.advanceTimersByTimeAsync(700)
+    await expect(promise).resolves.toBe(2)
+  })
 })
 
 describe('useBackgroundPoll', () => {
@@ -195,5 +215,33 @@ describe('useBackgroundPoll', () => {
     stop()
     await vi.advanceTimersByTimeAsync(500)
     expect(runs).toBe(1)
+  })
+
+  it('pauses while a KeepAlive page is deactivated and resumes when it returns', async () => {
+    vi.useFakeTimers()
+    let runs = 0
+    const Page = TestBody(() => {
+      useBackgroundPoll(async () => {
+        runs += 1
+      }, { intervalMs: 100 })
+    })
+    const visible = ref(true)
+    mount(defineComponent({
+      setup: () => () => h(KeepAlive, null, {
+        default: () => (visible.value ? h(Page) : h('div')),
+      }),
+    }))
+    await vi.advanceTimersByTimeAsync(250)
+    expect(runs).toBe(2)
+
+    visible.value = false
+    await nextTick()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(runs).toBe(2)
+
+    visible.value = true
+    await nextTick()
+    await vi.advanceTimersByTimeAsync(100)
+    expect(runs).toBe(3)
   })
 })

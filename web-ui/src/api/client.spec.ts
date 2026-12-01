@@ -14,6 +14,7 @@ function client(
     messages: { fallback: '兜底文案', ...over.messages } as ApiRequestMessages,
     baseUrl: over.baseUrl,
     retryGet: over.retryGet,
+    timeoutMs: over.timeoutMs,
   })
 }
 
@@ -133,5 +134,26 @@ describe('describeError', () => {
     expect(describeError(new Error('boom'), { fallback, localMessage: 'prefix', prefix: '策略实验失败' }))
       .toBe('策略实验失败：boom')
     expect(describeError('boom', { fallback: '扫描失败', localMessage: 'prefix' })).toBe('扫描失败')
+  })
+
+  it('aborts a hung request with the timeout message', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(() => {})))
+    try {
+      const request = client({
+        timeoutMs: 1_000,
+        messages: { fallback: '兜底文案', timeout: '请求超时' },
+      })
+      const pending = request('/slow')
+      const assertion = expect(pending).rejects.toMatchObject({
+        name: 'SampleApiError',
+        status: 0,
+        message: '请求超时',
+      })
+      await vi.advanceTimersByTimeAsync(1_000)
+      await assertion
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

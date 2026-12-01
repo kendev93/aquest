@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import PageIntro from '../components/PageIntro.vue'
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, onActivated, onDeactivated, onMounted, onUnmounted, reactive, ref } from 'vue'
 
 import { ApiError, describeError } from '../api/client'
 import { INTERACTIVE_JOB_TIMEOUT_MS, PollFatalError, PollTimeoutError, pollUntil, useBackgroundPoll } from '../composables/usePolling'
@@ -504,6 +504,9 @@ function toggleBoard(board: InstrumentBoard): void {
 }
 
 let pageUnmounted = false
+const pageActive = ref(true)
+onActivated(() => { pageActive.value = true })
+onDeactivated(() => { pageActive.value = false })
 onUnmounted(() => { pageUnmounted = true })
 
 async function loadStoreStatus(): Promise<void> {
@@ -611,6 +614,7 @@ async function waitForJob(jobId: string): Promise<void> {
       },
       {
         intervalMs: MARKET_JOB_POLL_INTERVAL_MS,
+        shouldContinue: () => pageActive.value,
         retryableError: marketPollRetryDelay,
         until: (current) => {
           if (current.status === 'failed') {
@@ -898,6 +902,7 @@ async function waitForHealthJob(jobId: string, timeoutMs?: number): Promise<void
       {
         intervalMs: MARKET_JOB_POLL_INTERVAL_MS,
         timeoutMs,
+        shouldContinue: () => pageActive.value,
         retryableError: marketPollRetryDelay,
         until: (current) => {
           if (current.status === 'failed') {

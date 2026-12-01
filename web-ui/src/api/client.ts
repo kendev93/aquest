@@ -38,6 +38,8 @@ export interface ApiRequestMessages {
   emptyBody?: string
   /** fetch 本身抛错：后端没起来、断网。此时 status 为 0。缺省回落到 fallback。 */
   offline?: string
+  /** 超过 timeoutMs 仍未返回。缺省回落到 offline，再回落到 fallback。 */
+  timeout?: string
 }
 
 /**
@@ -67,6 +69,11 @@ export interface RequestClientOptions {
    * 不设则要求调用方自己传完整 URL。
    */
   baseUrl?: string
+  /**
+   * 单次请求的超时（毫秒）。默认 90 秒，足以覆盖整表列表与冷缓存回测；
+   * 传 0 关闭。超时只中止这一次请求，后台任务不受影响。
+   */
+  timeoutMs?: number
 }
 
 export type RequestFn = <T>(url: string, init?: RequestInit) => Promise<T>
@@ -91,14 +98,32 @@ async function fetchOnce(
   init: RequestInit | undefined,
   ErrorClass: ApiErrorConstructor,
   messages: ApiRequestMessages,
+  timeoutMs: number,
 ): Promise<Response> {
+  const controller = new AbortController()
+  let timer: ReturnType<typeof globalThis.setTimeout> | undefined
+  const timeout = new Promise<never>((_resolve, reject) => {
+    if (timeoutMs <= 0) return
+    timer = globalThis.setTimeout(() => {
+      controller.abort()
+      reject(new ErrorClass(messages.timeout ?? messages.offline ?? messages.fallback, 0))
+    }, timeoutMs)
+  })
   try {
-    return await fetch(url, {
-      ...init,
-      headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
-    })
-  } catch {
+    return await Promise.race([
+      fetch(url, {
+        ...init,
+        signal: init?.signal ?? controller.signal,
+        headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
+      }),
+      timeout,
+    ])
+  } catch (error) {
+    // 超时的 rejection 已经是目标异常类型，直接透出；其余是 fetch 自身失败。
+    if (error instanceof ErrorClass) throw error
     throw new ErrorClass(messages.offline ?? messages.fallback, 0)
+  } finally {
+    if (timer !== undefined) globalThis.clearTimeout(timer)
   }
 }
 
@@ -108,16 +133,17 @@ async function fetchWithRetry(
   retryGet: GetRetryPolicy | undefined,
   ErrorClass: ApiErrorConstructor,
   messages: ApiRequestMessages,
+  timeoutMs: number,
 ): Promise<Response> {
   const isGet = (init?.method ?? 'GET').toUpperCase() === 'GET'
   if (!retryGet || !isGet) {
-    return fetchOnce(url, init, ErrorClass, messages)
+    return fetchOnce(url, init, ErrorClass, messages, timeoutMs)
   }
-  let response = await fetchOnce(url, init, ErrorClass, messages)
+  let response = await fetchOnce(url, init, ErrorClass, messages, timeoutMs)
   for (let attempt = 0; attempt < retryGet.attempts - 1; attempt += 1) {
     if (!retryGet.retryableStatuses.has(response.status)) break
     await sleep(retryGet.delaysMs[attempt] ?? 100)
-    response = await fetchOnce(url, init, ErrorClass, messages)
+    response = await fetchOnce(url, init, ErrorClass, messages, timeoutMs)
   }
   return response
 }
@@ -151,9 +177,19 @@ async function readPayload<T>(
 export function createRequestClient(options: RequestClientOptions): RequestFn {
   const ErrorClass = options.errorClass
   const { messages, retryGet, baseUrl } = options
+  // 90 秒：整表列表与冷缓存回测都在秒级，留足代理与冷启动余量；挂住的请求
+  // 不会再把 useBackgroundPoll 的下一轮调度一起拖死。
+  const timeoutMs = options.timeoutMs ?? 90_000
   return async function request<T>(url: string, init?: RequestInit): Promise<T> {
     const target = baseUrl ? `${baseUrl}${url}` : url
-    const response = await fetchWithRetry(target, init, retryGet, ErrorClass, messages)
+    const response = await fetchWithRetry(
+      target,
+      init,
+      retryGet,
+      ErrorClass,
+      messages,
+      timeoutMs,
+    )
     return readPayload<T>(response, ErrorClass, messages)
   }
 }

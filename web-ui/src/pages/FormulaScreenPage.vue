@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import PageIntro from '../components/PageIntro.vue'
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onActivated, onDeactivated, onMounted, reactive, ref, watch } from 'vue'
 
 import { fetchLocalChart } from '../api/marketData'
 import { adoptActiveJob, useActiveJobResume } from '../composables/useActiveJobResume'
@@ -672,6 +672,7 @@ async function pollUntilFinished(jobId: string): Promise<void> {
       {
         intervalMs: 250,
         timeoutMs: INTERACTIVE_JOB_TIMEOUT_MS,
+        shouldContinue: () => pageActive.value,
         until: (current) => {
           if (current.status === 'failed') {
             throw new ApiError(current.error ?? '扫描任务执行失败。', 500)
@@ -732,6 +733,7 @@ async function syncMarketData(): Promise<void> {
       },
       {
         intervalMs: 250,
+        shouldContinue: () => pageActive.value,
         until: (current) => {
           if (current.status === 'failed') {
             throw new ApiError(current.error ?? '行情同步执行失败。', 500)
@@ -940,6 +942,10 @@ const {
   apiMessage,
   showMessage,
 })
+
+const pageActive = ref(true)
+onActivated(() => { pageActive.value = true })
+onDeactivated(() => { pageActive.value = false })
 
 onMounted(async () => {
   try {
