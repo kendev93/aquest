@@ -53,3 +53,13 @@ def test_annual_return_is_reported_after_enough_samples() -> None:
 
     assert isinstance(metrics["annual_return"], float)
     assert metrics["annual_return"] > 0
+
+
+def test_zero_downside_and_drawdown_use_none_instead_of_sentinel() -> None:
+    """没有下行波动/回撤时比率无穷大；999 会被当成真实数值参与比较。"""
+
+    equity = pd.DataFrame({"total": [100.0 * (1.001**index) for index in range(25)]})
+    metrics = PerformanceAnalyzer(equity, pd.DataFrame()).compute()
+
+    assert metrics["sortino"] is None
+    assert metrics["calmar"] is None

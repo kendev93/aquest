@@ -78,14 +78,19 @@ class PerformanceAnalyzer:
         if downside:
             sortino = float(np.mean(excess) / downside * np.sqrt(self.ANNUAL_DAYS))
         elif float(np.mean(excess)) > 0:
-            sortino = 999.0
+            # 没有下行波动时比率是无穷大，不能拿 999 冒充：它会作为数值参与
+            # 候选比较，压过任何真实策略。
+            sortino = None
         else:
             sortino = 0.0
-        calmar = (
-            annual_return / max_drawdown
-            if annual_return is not None and max_drawdown > 1e-10
-            else (999.0 if annual_return is not None and annual_return > 0 else 0.0)
-        )
+        if annual_return is None:
+            calmar = None
+        elif max_drawdown > 1e-10:
+            calmar = annual_return / max_drawdown
+        elif annual_return > 0:
+            calmar = None
+        else:
+            calmar = 0.0
 
         trades = self._trades
         if trades.empty or "direction" not in trades:
