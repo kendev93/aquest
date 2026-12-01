@@ -660,6 +660,32 @@
 
 ---
 
+## 十二、第二批修复记录（2026-12-01）
+
+第二批完成 7 项、部分完成 1 项、主动延后 1 项。验证结果：
+
+- Python：`ruff`、`mypy` 通过；`pytest` 2052 项通过，行覆盖率 86.64%。
+- 前端：`vue-tsc` 通过；`vitest` 822 项通过。
+
+| 条目 | 状态 | 落地内容 |
+| --- | --- | --- |
+| D-1 | 已修 | `create_database_backup()` 增加 `state_database_path`：行情库与状态库按同一时间戳成对备份；`_backup_file()`/`cleanup_backups()` 自动带上 `state.duckdb`；清理时删除配套状态库备份与孤立状态库备份。 |
+| D-6 | 已修 | 备份先写 `.partial`，用只读 DuckDB 连接执行 `PRAGMA database_size` 校验后再原子改名；复制前检查可用空间（文件大小 ×1.05 + 8 MiB），失败不会留下半份备份。 |
+| D-8 | 已修 | 指标缓存 SQLite 改用独立的 `_CACHE_WRITE_LOCK`，不再借用行情库 `_WRITE_LOCK`；预计算/prune 期间行情读写不再排队。顺带给 `prune_stale_generations()` 补 `_require_writer()`（D-9 的一部分）。 |
+| W-1/W-2 | 已修 | 新增 `market_data/paths.py`：`ensure_local_path()` 将路径 `resolve()` 后校验是否位于允许根目录；默认 `/data`、`/host`、cwd、`~/vipdoc`、`AQUEST_VIPDOC_PATH`、`AQUEST_DATA_DIR`，可用 `AQUEST_LOCAL_DATA_ROOTS` 覆盖。`vipdoc_path` 与 5 个路由的 `universe_file` 都改走该校验；符号链接逃逸也会被拒绝。`.env.example` 已补该变量。 |
+| W-9 | 已修 | `ensure_state_database()` 从 `create_app()` 移入 `lifespan`：`import aquest.web.app` 与普通 `create_app()` 不再建库/拷表，写盘只发生在真正启动时。 |
+| B-1 | 已修 | 零下行波动 / 零回撤的 Sortino、Calmar 从 `999.0` 改为 `None`；报告链路原样透出 `None`，不再被当成真实数值参与候选比较。 |
+| F-1 | 已修 | API client 默认 90 秒超时（`timeoutMs` 可按模块覆盖，传 0 关闭），内部 `AbortController` 中止请求；超时有独立文案。 |
+| F-2 | 已修 | `useBackgroundPoll` 在 KeepAlive `deactivated` 时暂停、`activated` 时续跑，并用 `finally` 保证异常后仍会调度下一轮；`pollUntil` 新增 `shouldContinue`，行情页与公式选股页切走后不再以 1s/250ms 发请求，切回来继续等。 |
+| W-4 | 部分完成 | 解压后总字节超过 8 GiB 的备份直接拒绝（`MAX_UNCOMPRESSED_BYTES`）；worker 跟踪快照超过 8 MiB、手动覆盖候选超过 1 MiB 返回 422。**未做**全局请求体大小中间件，留待下一批。 |
+| B-3 | 延后 | 夏普/波动存在 252/250、`ddof` 0/1、是否扣无风险三处口径差异。统一会同时改变回测报告与模拟盘面板的历史数字，属于产品口径决策；建议先确定口径（推荐实际交易日数、`ddof=1`、rf 显式配置）再一次性迁移，避免分批改造成两套数字并存。 |
+
+**新增回归测试**：`test_backup_includes_state_database_and_cleans_the_pair`、`test_backup_refuses_when_disk_is_full`、`test_backup_rejects_an_unreadable_copy`、`test_path_inside/outside_allowed_root`、`test_symlink_cannot_escape_the_allowed_root`、`test_universe_file_requires_an_existing_file_inside_the_root`、`test_create_app_defers_state_split_to_startup`、`test_zero_downside_and_drawdown_use_none_instead_of_sentinel`、`test_import_rejects_an_archive_that_expands_past_the_limit`、`test_api_payload_limits` 中的 4 条；前端新增 `aborts a hung request…`、`pauses while KeepAlive…`、`pollUntil pauses…` 3 条。
+
+**下一批建议**：W-4 全局 body 上限、B-3 指标口径统一（需先定口径）、S-1 任务状态 owner 守卫、W-3 `/entries` 分页/ETag。
+
+---
+
 ## 附录：本次审查未覆盖
 
 - 未在生产规模数据上运行基准；所有性能结论来自代码路径与既有注释中的实测数字。
