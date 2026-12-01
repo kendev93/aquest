@@ -9,6 +9,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 
 import pandas as pd
+import pytest
 
 from aquest.adapters import market_data_sync as market_data_sync_module
 from aquest.adapters.market_data_sync import MarketDataSync
@@ -214,6 +215,38 @@ def test_merging_all_stages_in_one_pass_keeps_every_instrument(tmp_path: Path) -
         assert len(store.read_bars("SH", code)) == 2
     covered = {(item.code, item.bar_count) for item in store.list_instruments()}
     assert covered == {(code, 2) for code in codes}
+
+
+def test_merging_stages_deduplicates_overlapping_keys(tmp_path: Path) -> None:
+    """两个分片写同一 (market, code, date, basis) 时只能保留一行。
+
+    ``DELETE ... USING`` 对重复的 incoming 只删一次，不去重就会让整批 INSERT
+    撞唯一约束回滚——一次全市场同步的下载成果全部作废。
+    """
+
+    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    paths = []
+    for index, close in enumerate((10.5, 12.0)):
+        path = tmp_path / f"worker-{index}.duckdb"
+        frame = _staged_frame()
+        frame["close"] = [close, close + 1]
+        with StageWriter(path) as writer:
+            writer.write_target(
+                _target(),
+                frame,
+                status="updated",
+                range_start="2024-01-02",
+                range_end="2024-01-03",
+                retries=0,
+                history_source="eastmoney",
+            )
+        paths.append(path)
+
+    report = store.merge_online_stages(paths)
+    bars = store.read_bars("SH", "600000")
+
+    assert report.merged_rows == 2
+    assert len(bars) == 2
 
 
 def test_cleanup_stale_staging_removes_only_old_job_directories(tmp_path: Path) -> None:
@@ -437,6 +470,87 @@ def test_market_data_sync_merges_staged_worker_results(monkeypatch, tmp_path: Pa
     assert report.written_bars == 2
     assert store.status().bar_count == 2
     assert not any(staging_directory(store.database_path).glob("*/worker-*.duckdb"))
+
+
+def test_merge_failure_keeps_staged_files_for_retry(monkeypatch, tmp_path: Path) -> None:
+    """合并失败不能删分片：全市场一轮下载是几小时，重下不可接受。"""
+
+    class StagedProvider:
+        def supports_process_staging(self):
+            return True
+
+        def prepare_stage_plan(self, config):
+            del config
+            return ProviderStagePlan(
+                provider="eastmoney",
+                targets=(_target(),),
+                listed_instruments=1,
+                filtered_instruments=0,
+                new_instruments=0,
+                existing_instruments=1,
+                target_source="test",
+                provider_version="test",
+                instrument_list_fingerprint="fingerprint",
+                as_of=datetime(2026, 9, 12, 16, 0, tzinfo=timezone.utc),
+            )
+
+        def sync(self, *args, **kwargs):
+            raise AssertionError("staged provider should not use direct sync")
+
+    class ImmediateExecutor:
+        def __init__(self, *args, **kwargs):
+            del args, kwargs
+
+        def submit(self, function, request):
+            future = Future()
+            try:
+                future.set_result(function(request))
+            except Exception as exc:
+                future.set_exception(exc)
+            return future
+
+        def shutdown(self, **kwargs):
+            del kwargs
+
+    def fake_worker(request: StageWorkerRequest) -> StageWorkerResult:
+        with StageWriter(request.stage_path) as writer:
+            rows = writer.write_target(
+                request.targets[0],
+                _staged_frame(),
+                status="updated",
+                range_start="2024-01-02",
+                range_end="2024-01-03",
+                retries=0,
+                history_source="eastmoney",
+            )
+        return StageWorkerResult(
+            worker_id=request.worker_id,
+            stage_path=request.stage_path,
+            processed=1,
+            updated_files=1,
+            unchanged_files=0,
+            staged_rows=rows,
+            errors=0,
+            failure_reasons={},
+            history_sources={"eastmoney": 1},
+        )
+
+    monkeypatch.setattr(market_data_sync_module, "ProcessPoolExecutor", ImmediateExecutor)
+    monkeypatch.setattr(market_data_sync_module, "run_stage_worker", fake_worker)
+    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+
+    def fail_merge(*args, **kwargs):
+        del args, kwargs
+        raise RuntimeError("merge boom")
+
+    monkeypatch.setattr(store, "merge_online_stages", fail_merge)
+
+    with pytest.raises(RuntimeError, match="merge boom"):
+        MarketDataSync(store=store, eastmoney_sync=StagedProvider()).sync(
+            MarketSyncConfig(universe="sh", sync_workers=8)
+        )
+
+    assert list(staging_directory(store.database_path).glob("*/worker-*.duckdb"))
 
 
 def test_drain_stage_events_publishes_the_running_download_count() -> None:

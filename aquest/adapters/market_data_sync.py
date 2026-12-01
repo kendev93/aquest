@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import multiprocessing
 import queue
 import time
@@ -57,6 +58,8 @@ from .online_market_sync import (
     OnlineProviderError,
     OnlineProviderUnavailable,
 )
+
+logger = logging.getLogger(__name__)
 
 _EASTMONEY_STOCK_BOARDS = frozenset({"main", "star", "chinext"})
 # 本系统只研究股票。基金（含 ETF）与指数既不在同步范围内也不进候选池：ETF 跟踪
@@ -277,6 +280,10 @@ class MarketDataSync:
         cleanup_stale_staging(staging_directory(self._store.database_path))
         ensure_staging_capacity(self._store.database_path)
         stage_root = new_staging_root(self._store.database_path, run_id)
+        # 合并是唯一“可以把分片变成库内数据”的步骤。它失败时必须保留分片：
+        # 一轮全市场同步要下载几十个目录页、五千多只票，重下一遍是几小时；
+        # 分片留在磁盘上，24 小时内还能重新合并（cleanup_stale_staging 兜底）。
+        retain_stage_on_failure = False
         stage_paths: list[Path] = []
         # 分批入库的 worker 池用的是 ``spawn``，管理进程也必须同法启动：Linux 默认是
         # ``fork``，会从这个已经跑着同步线程的进程里 fork 管理进程，Python 3.12 直接
@@ -394,10 +401,12 @@ class MarketDataSync:
             if abort_check is not None and abort_check():
                 raise MarketDataCancelledError("行情同步已取消")
             # 所有分片一次合并：逐片会把 1,100 万行的日线表按分片数重复扫好几遍。
+            retain_stage_on_failure = True
             merge_report = self._store.merge_online_stages(
                 sorted(stage_paths),
                 progress=progress_callback,
             )
+            retain_stage_on_failure = False
             merged_rows = merge_report.merged_rows
             merged_workers = worker_count
             if progress_callback is not None:
@@ -538,7 +547,13 @@ class MarketDataSync:
         finally:
             try:
                 if stage_root.exists():
-                    cleanup_staging_root(stage_root)
+                    if retain_stage_on_failure:
+                        logger.warning(
+                            "行情合并失败，已保留分片目录以便重试: %s",
+                            stage_root,
+                        )
+                    else:
+                        cleanup_staging_root(stage_root)
             finally:
                 manager.shutdown()
 

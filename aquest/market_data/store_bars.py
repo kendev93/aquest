@@ -1080,7 +1080,23 @@ class DuckDbBarsStore:
                     f" FROM {alias}.staged_bars"
                     for alias in attached
                 )
-                connection.execute(f"CREATE TEMP TABLE _staged_online AS {union}")
+                # daily_bars 的唯一键是 (market, code, trade_date, price_basis)，
+                # 而 DELETE ... USING 对重复的 incoming 行只删一次：不去重的话，
+                # 上游目标列表或跨 provider 出现重复键就会让整批 INSERT 撞约束回滚，
+                # 几个小时的下载成果全部作废。逐只写入路径早已 drop_duplicates，
+                # 合并路径也必须先收敛到每键一行（保留最后导入的那条）。
+                connection.execute(
+                    f"""
+                    CREATE TEMP TABLE _staged_online AS
+                    SELECT * EXCLUDE (_rn) FROM (
+                        SELECT *, row_number() OVER (
+                            PARTITION BY market, code, trade_date, price_basis
+                            ORDER BY imported_at DESC NULLS LAST
+                        ) AS _rn
+                        FROM ({union})
+                    ) WHERE _rn = 1
+                    """
+                )
                 done += 1
                 if progress is not None:
                     progress(done, steps)
