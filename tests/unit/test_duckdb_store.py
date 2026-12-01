@@ -733,6 +733,33 @@ def test_delete_bars_realigns_instrument_coverage(tmp_path: Path) -> None:
     assert coverage["000001"].bar_count == 1
 
 
+def test_delete_bars_only_bumps_affected_instruments(tmp_path: Path) -> None:
+    """删除只该改写被删标的的 ``updated_at``。
+
+    它参与 ``data_revisions()`` 的版本号；全表改写会让几千只票的指标缓存
+    一起失效——修 20 只票触发一次全市场重算。
+    """
+
+    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store.upsert_online_bars(
+        _bars(
+            ("SH", "600000", "2024-01-02", 10.0, "online"),
+            ("SZ", "000001", "2024-01-05", 5.0, "online"),
+        )
+    )
+
+    def updated_at() -> dict[str, object]:
+        with store.read_session() as connection:
+            return dict(connection.execute("SELECT code, updated_at FROM instruments").fetchall())
+
+    before = updated_at()
+    assert store.delete_bars(codes=["600000"]) == 1
+    after = updated_at()
+
+    assert after["600000"] != before["600000"]
+    assert after["000001"] == before["000001"]
+
+
 def test_delete_bars_zeroes_coverage_when_other_price_basis_remains(tmp_path: Path) -> None:
     """raw 删空、其它口径还有残留行时，覆盖元数据必须清零。
 

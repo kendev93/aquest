@@ -1718,49 +1718,67 @@ class _DuckDbStoreBase:
     def _refresh_instrument_coverage(
         self,
         connection: duckdb.DuckDBPyConnection,
+        refs: Sequence[tuple[str, str]],
     ) -> None:
-        """Realign ``instruments`` coverage with the rows actually left in ``daily_bars``.
+        """Realign ``instruments`` coverage for ``refs`` with the rows left in ``daily_bars``.
 
         ``delete_bars`` 只动 ``daily_bars``，但同步靠 ``instruments.first_date /
         last_date`` 判断"哪些区间已经有了"：留着旧区间，先删后下就只会补首尾两段，
         中间那段再也回不来（在线行写不回被删掉的日期）。所以删除之后必须按剩余行
         重算一次，删空的标的显式清零。
 
+        只重算这次真正删到过日线的标的。``updated_at`` 是 ``data_revisions()`` 的
+        版本号，全表改写会让几千只票的指标缓存一起失效——修 20 只票触发一次全市场
+        重算，代价和收益完全不成比例。
+
         覆盖区间只统计 ``DEFAULT_PRICE_BASIS`` 行：其它口径的残留行不能让同步误以为
         "数据还在"而跳过重下。两条 UPDATE 必须用同一个谓词——回填按 raw 聚合、清零
         却看全部口径时，raw 删空而 hfq 残留的标的两条都不命中，旧区间原封不动留着。
         """
 
+        normalized = list(
+            dict.fromkeys(
+                (str(market).strip().upper(), str(code).strip())
+                for market, code in refs
+                if str(market).strip() and str(code).strip()
+            )
+        )
+        if not normalized:
+            return
+        values = ", ".join(["(?, ?)"] * len(normalized))
+        ref_params = [item for ref in normalized for item in ref]
         now = _now()
         connection.execute(
-            """
+            f"""
             UPDATE instruments SET
                 first_date = agg.first_date,
                 last_date = agg.last_date,
                 bar_count = agg.bar_count,
-                updated_at = $1
+                updated_at = ?
             FROM (
                 SELECT market, code, MIN(trade_date) AS first_date,
                        MAX(trade_date) AS last_date, COUNT(*) AS bar_count
                 FROM daily_bars
-                WHERE price_basis = $2
+                WHERE price_basis = ?
+                  AND (market, code) IN (SELECT * FROM (VALUES {values}))
                 GROUP BY market, code
             ) AS agg
             WHERE instruments.market = agg.market AND instruments.code = agg.code
             """,
-            [now, DEFAULT_PRICE_BASIS],
+            [now, DEFAULT_PRICE_BASIS, *ref_params],
         )
         connection.execute(
-            """
+            f"""
             UPDATE instruments SET
-                first_date = NULL, last_date = NULL, bar_count = 0, updated_at = $1
-            WHERE NOT EXISTS (
+                first_date = NULL, last_date = NULL, bar_count = 0, updated_at = ?
+            WHERE (market, code) IN (SELECT * FROM (VALUES {values}))
+              AND NOT EXISTS (
                 SELECT 1 FROM daily_bars AS bars
                 WHERE bars.market = instruments.market AND bars.code = instruments.code
-                  AND bars.price_basis = $2
+                  AND bars.price_basis = ?
             )
             """,
-            [now, DEFAULT_PRICE_BASIS],
+            [now, *ref_params, DEFAULT_PRICE_BASIS],
         )
 
     def status(self) -> DataStoreStatus:

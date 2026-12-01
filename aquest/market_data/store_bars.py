@@ -469,10 +469,19 @@ class DuckDbBarsStore:
                 ).fetchone()
                 removed = int(row[0] if row else 0)
                 if removed:
+                    # 先记下这次真正受影响的标的：覆盖区间只能按它们重算。
+                    # 不收敛的话，删 20 只票会把 5000 只票的 updated_at 一起改写，
+                    # 而 updated_at 是指标缓存的数据版本号——一次小修复会触发全市场重算。
+                    affected = [
+                        (str(market).strip().upper(), str(code).strip())
+                        for market, code in connection.execute(
+                            f"SELECT DISTINCT market, code FROM daily_bars{where}", parameters
+                        ).fetchall()
+                    ]
                     connection.execute(f"DELETE FROM daily_bars{where}", parameters)
                     # 覆盖元数据不跟着删就会变成"数据没了但库以为自己还有"，
                     # 于是先删后下只补首尾两段，中间那段静默消失。
-                    self._store._refresh_instrument_coverage(connection)
+                    self._store._refresh_instrument_coverage(connection, affected)
                 connection.execute("COMMIT")
             except Exception:
                 connection.execute("ROLLBACK")
