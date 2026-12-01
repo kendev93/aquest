@@ -26,6 +26,7 @@ from aquest.market_data.auto_sync import MARKET_SYNC_JOB_DESCRIPTIONS
 from aquest.market_data.local_adapter import map_host_path
 from aquest.market_data.local_import import LocalDayImportService
 from aquest.market_data.models import DataStoreStatus, MarketCode, stored_end_year
+from aquest.market_data.paths import ensure_local_path
 from aquest.market_data.service import (
     ChartPeriod,
     LocalInstrumentPage,
@@ -149,7 +150,9 @@ def _stored_end_year(status: DataStoreStatus) -> int | None:
 
 def _resolved_vipdoc_path(vipdoc_path: str | None) -> str:
     raw = vipdoc_path or os.getenv("AQUEST_VIPDOC_PATH") or "/data/vipdoc"
-    return map_host_path(raw)
+    # 目录来自浏览器：映射到容器挂载点之后仍要落在允许的根目录内，
+    # 否则一个 `/etc` 就能让后端递归遍历并尝试导入整盘。
+    return str(ensure_local_path(map_host_path(raw), what="行情目录"))
 
 
 def _reject_duplicate_market_job(runner: ScreenJobRunner) -> None:

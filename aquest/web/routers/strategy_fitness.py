@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Callable
-from pathlib import Path
 from typing import Protocol, cast
 
 from fastapi import APIRouter, HTTPException, Request, status
@@ -30,6 +29,7 @@ from ..market_source import resolve_market_status
 from ..schemas import StrategyFitnessRequest
 from ._deps import job_runner as _runner
 from ._deps import market_store as _store
+from ._deps import require_universe_file
 from ._errors import store_guard
 
 router = APIRouter(prefix="/strategy-fitness", tags=["strategy-fitness"])
@@ -80,8 +80,7 @@ def create_strategy_fitness(
 ) -> JSONResponse:
     try:
         if payload.universe == "custom" and payload.universe_file:
-            if not Path(payload.universe_file).expanduser().is_file():
-                raise ValueError(f"自定义股票列表文件不存在: {payload.universe_file}")
+            require_universe_file(payload.universe_file)
         resolved_payload = _resolve_payload_dates(payload, resolve_market_status(request))
         config = resolved_payload.to_fitness_config()
         request_snapshot = cast(dict[str, object], resolved_payload.model_dump(mode="json"))
