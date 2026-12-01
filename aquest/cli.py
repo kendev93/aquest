@@ -17,7 +17,7 @@ _SERVE_COMMANDS = {"serve"}
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="selector-app",
+        prog="aquest",
         description="A股策略研究",
     )
     subparsers = parser.add_subparsers(dest="command")
