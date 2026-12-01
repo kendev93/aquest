@@ -1010,6 +1010,49 @@ describe('StrategyPoolPage', () => {
     expect(wrapper.get('[data-testid="pool-row-600000"]').text()).not.toContain('空仓')
   })
 
+  it('merges a rule sell and a same-day risk exit for the same stock', async () => {
+    window.localStorage.setItem('aquest.strategy-pool.objective', 'annual_return')
+    vi.mocked(api.getStrategyPoolJob).mockResolvedValueOnce({
+      job_id: 'signal-merged',
+      status: 'completed',
+      result: {
+        mode: 'signals',
+        objective: 'annual_return',
+        holding_scope: 'per_stock_strategy',
+        holding_snapshot_complete: true,
+        as_of_date: '2026-10-01',
+        buy_signals: [],
+        sell_signals: [{ ...buySignal, status: 'sell', signal_type: 'sell' }],
+        states: [{ ...buySignal, status: 'sell' }],
+        model_portfolio: {
+          available: true,
+          holding_scope: 'per_stock_strategy',
+          holdings: [{
+            market: 'SH',
+            code: '600000',
+            name: '浦发银行',
+            holding_return_pct: 0.12,
+            pending_exit_reason: '移动止盈',
+            pending_exit_risk_trigger: 'trailing_stop',
+            pending_exit_signal_date: '2026-10-01',
+          }],
+          risk_exit_signals: [],
+        },
+      },
+    })
+
+    const wrapper = mount(StrategyPoolPage)
+    await flushPromises()
+
+    // 同日卖出规则与移动止盈对同一只票都成立：执行上只是一笔清仓，面板只留一行。
+    const panel = wrapper.get('[data-testid="pool-sell-signals"]')
+    expect(panel.findAll('.signal-row')).toHaveLength(1)
+    expect(panel.get('h2').text()).toContain('1')
+    expect(panel.text()).toContain('卖出规则触发')
+    expect(panel.text()).toContain('同日触发移动止盈')
+    expect(panel.text()).not.toContain('下一交易日开盘待成交')
+  })
+
   it('labels a risk exit by the day it triggered and the day it filled', async () => {
     window.localStorage.setItem('aquest.strategy-pool.objective', 'annual_return')
     vi.mocked(api.fetchStrategyPoolFocus).mockResolvedValue([

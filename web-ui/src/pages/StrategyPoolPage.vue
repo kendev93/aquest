@@ -496,25 +496,41 @@ const buySignals = computed(() => {
   return (signalResult.value?.buy_signals ?? []).filter((signal) => !excluded.has(signal.symbol))
 })
 const riskSellSignals = pendingRiskSellSignals
-const sellPanelItems = computed<SellPanelItem[]>(() => [
-  ...ruleSellSignals.value.map((signal) => ({
-    kind: 'rule' as const,
-    key: `rule-${signal.symbol}`,
-    signal,
-  })),
-  ...riskSellSignals.value.map((signal, index) => ({
-    kind: 'risk' as const,
-    key: `risk-${String(signal.market ?? '')}-${String(signal.code ?? '')}-${String(
-      signal.date ?? (signal.pending === true ? 'pending' : index),
-    )}`,
-    signal,
-    target: {
-      market: signal.market === 'SZ' ? 'SZ' as const : 'SH' as const,
-      code: String(signal.code ?? ''),
-      name: typeof signal.name === 'string' ? signal.name : '',
-    },
-  })),
-])
+const sellPanelItems = computed<SellPanelItem[]>(() => {
+  // 同一标的同一天既触发卖出规则、又触发风控退出时，执行上只是一笔清仓；
+  // 面板合并成一行，把风控原因挂在卖出规则行上，避免同一只票出现两条卖出。
+  const riskBySymbol = new Map(
+    riskSellSignals.value.map((signal) => [
+      `${String(signal.market ?? '')}${String(signal.code ?? '')}`,
+      signal,
+    ]),
+  )
+  const ruleItems = ruleSellSignals.value.map((signal) => {
+    const risk = riskBySymbol.get(signal.symbol)
+    return {
+      kind: 'rule' as const,
+      key: `rule-${signal.symbol}`,
+      signal,
+      riskReason: risk ? String(risk.reason ?? '') : '',
+    }
+  })
+  const ruleSymbols = new Set(ruleSellSignals.value.map((signal) => signal.symbol))
+  const riskItems = riskSellSignals.value
+    .filter((signal) => !ruleSymbols.has(`${String(signal.market ?? '')}${String(signal.code ?? '')}`))
+    .map((signal, index) => ({
+      kind: 'risk' as const,
+      key: `risk-${String(signal.market ?? '')}-${String(signal.code ?? '')}-${String(
+        signal.date ?? (signal.pending === true ? 'pending' : index),
+      )}`,
+      signal,
+      target: {
+        market: signal.market === 'SZ' ? 'SZ' as const : 'SH' as const,
+        code: String(signal.code ?? ''),
+        name: typeof signal.name === 'string' ? signal.name : '',
+      },
+    }))
+  return [...ruleItems, ...riskItems]
+})
 const heldSymbols = computed(() => new Set(
   currentHoldings.value.map((holding) => `${holding.market}${holding.code}`),
 ))
@@ -1616,12 +1632,12 @@ onUnmounted(() => {
             <p v-if="!buySignals.length" class="empty-copy">{{ signalResult ? (signalResult.buy_signals?.length ? '当前没有可执行的买入信号（同日卖出优先）。' : '当前没有股票触发买入规则。') : '选择目标后点击“刷新最新交易日信号”，扫描最新完整行情日。' }}</p>
           </article>
           <article class="signal-panel panel-card" data-testid="pool-sell-signals">
-            <div class="section-heading"><div><p class="eyebrow">SELL SIGNALS</p><h2>卖出规则与风控退出 <span>{{ ruleSellSignals.length + riskSellSignals.length }}</span></h2></div><small>{{ signalAsOf ? `${signalAsOf} 收盘判定卖出规则 · 风控退出在下一交易日开盘成交` : '卖出条件与持仓风控退出' }}</small></div>
-            <div v-if="ruleSellSignals.length || riskSellSignals.length" class="signal-list">
+            <div class="section-heading"><div><p class="eyebrow">SELL SIGNALS</p><h2>卖出规则与风控退出 <span>{{ sellPanelItems.length }}</span></h2></div><small>{{ signalAsOf ? `${signalAsOf} 收盘判定卖出规则 · 风控退出在下一交易日开盘成交` : '卖出条件与持仓风控退出' }}</small></div>
+            <div v-if="sellPanelItems.length" class="signal-list">
               <template v-for="item in visibleSellSignals" :key="item.key">
                 <div v-if="item.kind === 'rule'" class="signal-row">
                   <strong>{{ item.signal.symbol }}<template v-if="item.signal.name"> · {{ item.signal.name }}</template><span v-for="tag in groupTagsOf(item.signal.symbol)" :key="tag" class="focus-group-tag">{{ tag }}</span></strong>
-                  <span>卖出规则触发 · 下一交易日执行<template v-if="holdingReturnText(item.signal)"> · {{ holdingReturnText(item.signal) }}</template><template v-if="qualityText(item.signal.symbol)"> · {{ qualityText(item.signal.symbol) }}</template></span>
+                  <span>卖出规则触发<template v-if="item.riskReason"> · 同日触发{{ item.riskReason }}</template> · 下一交易日执行<template v-if="holdingReturnText(item.signal)"> · {{ holdingReturnText(item.signal) }}</template><template v-if="qualityText(item.signal.symbol)"> · {{ qualityText(item.signal.symbol) }}</template></span>
                   <div class="signal-actions">
                     <StrategyPoolFollowButton
                       :target="item.signal"
@@ -1649,7 +1665,7 @@ onUnmounted(() => {
                 </div>
               </template>
             </div>
-            <div v-if="ruleSellSignals.length + riskSellSignals.length > SIGNAL_PAGE_SIZE" class="signal-pagination" data-testid="pool-sell-pagination">
+            <div v-if="sellPanelItems.length > SIGNAL_PAGE_SIZE" class="signal-pagination" data-testid="pool-sell-pagination">
               <button class="button-secondary" :disabled="sellPage <= 1" @click="sellPage -= 1">上一页</button>
               <span>第 {{ sellPage }} / {{ sellPageCount }} 页 · 共 {{ sellPanelItems.length }} 条</span>
               <button class="button-secondary" :disabled="sellPage >= sellPageCount" @click="sellPage += 1">下一页</button>

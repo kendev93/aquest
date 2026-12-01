@@ -16,7 +16,9 @@ import { formatNumber, formatPercent } from '../utils/format'
 export const SIGNAL_PAGE_SIZE = 10
 
 export type SellPanelItem =
-  | { kind: 'rule'; key: string; signal: StrategyPoolSignal }
+  // 同一天卖出规则与风控退出同时触发时合并成一行：执行上只是一笔清仓，
+  // riskReason 记录同日触发的风控原因。
+  | { kind: 'rule'; key: string; signal: StrategyPoolSignal; riskReason?: string }
   // 风控退出行是引擎直接落库的宽松对象，这里顺手把它归一成关注开关需要的市场+代码+名称，
   // 免得模板里再对 unknown 做一遍判断。
   | {
