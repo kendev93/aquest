@@ -208,6 +208,8 @@ def curve_performance(totals: np.ndarray) -> Mapping[str, float | None]:
 
 
 def _finite_number(value: object) -> float | None:
+    if value is None:
+        return None
     number = float(cast(float, value))
     return number if np.isfinite(number) else None
 

@@ -70,7 +70,7 @@ class SignalBacktestConfig:
 
 @dataclass(frozen=True)
 class SignalBacktestResult:
-    performance: dict[str, float]
+    performance: dict[str, float | None]
     equity_curve: pd.DataFrame
     trades: pd.DataFrame
     positions: pd.DataFrame

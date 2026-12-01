@@ -118,7 +118,7 @@ class PortfolioReportMixin(_PortfolioServiceState):
         )
         raw_performance = PerformanceAnalyzer(equity_frame, trade_frame).compute()
         performance: dict[str, float | None] = {
-            key: _finite_number(raw_performance.get(key, 0.0)) for key in PERFORMANCE_KEYS
+            key: _finite_number(raw_performance.get(key)) for key in PERFORMANCE_KEYS
         }
         performance["payoff_ratio"] = _payoff_ratio(performance)
         performance.update(_trade_activity_metrics(trades, config.initial_cash))
@@ -444,6 +444,8 @@ def _date_int(value: str) -> int:
 
 
 def _finite_number(value: object) -> float | None:
+    if value is None:
+        return None
     number = float(cast(float, value))
     return number if np.isfinite(number) else None
 

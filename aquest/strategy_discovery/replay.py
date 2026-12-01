@@ -245,7 +245,7 @@ def calculate_period_metrics(
         annual_return=_finite(performance.get("annual_return")),
         max_drawdown=_finite(performance.get("max_drawdown")),
         sharpe=_finite(performance.get("sharpe")),
-        total_trades=int(round(performance.get("total_trades", 0.0))),
+        total_trades=int(round(_finite(performance.get("total_trades")) or 0.0)),
         win_rate=_finite(performance.get("win_rate")),
         partial=partial,
     )

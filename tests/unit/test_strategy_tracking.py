@@ -329,19 +329,15 @@ def test_decay_refuses_a_negative_denominator() -> None:
     这种会让人读出相反结论的数字，宁可不给。
     """
 
-    totals = (
-        100000.0,
-        99000.0,
-        98000.0,
-        97000.0,
-        96000.0,
-        95000.0,  # 上线日：研究段全程亏
-        95100.0,
-        95200.0,
-        95300.0,
-        95400.0,  # 观察段小幅回升
+    # 年化要求至少 20 个收益点：研究段 21 个点（20 个收益）全亏，
+    # 观察段 39 个收益小幅回升，才能同时拿到“研究段为负、观察段为正”。
+    dates = _business_dates(60)
+    launch_day = dates[20]
+    totals = tuple(
+        100000.0 - 1000.0 * index if index <= 20 else 80000.0 + 500.0 * (index - 20)
+        for index in range(len(dates))
     )
-    research, observation = build_segments(_report(totals), launched_at=_LAUNCH_DAY)
+    research, observation = build_segments(_report(totals, dates=dates), launched_at=launch_day)
 
     assert research is not None and observation is not None
     assert research.performance["annual_return"] < 0
@@ -449,8 +445,9 @@ def test_refresh_appends_every_day_since_launch(tmp_path) -> None:
     assert runner.replayed[-1].isoformat() == "2026-03-06"  # 跑到注入的最新交易日
     assert [row.trade_date for row in snapshot.observations] == list(_DATES[5:])
     assert snapshot.last_tracked_date == 20260306
-    # 衰减比：分子分母都算出来了。
-    assert snapshot.decay["annual_return"] is not None
+    # 观察段只有 4 个收益点，不足 20 个样本：年化衰减故意不给数，前端显示“—”。
+    # 够长的窗口由 test_min_track_record_length_is_reported_for_long_windows 覆盖。
+    assert snapshot.decay["annual_return"] is None
 
 
 def test_refresh_is_idempotent(tmp_path) -> None:

@@ -270,7 +270,7 @@ def test_real_duckdb_service_evaluates_candidates_in_configurable_process_pool(
     monkeypatch,
 ) -> None:
     monkeypatch.setenv("AQUEST_DISCOVERY_WORKERS", "2")
-    dates = pd.date_range("2024-01-01", periods=80, freq="D")
+    dates = pd.date_range("2024-01-01", periods=400, freq="D")
     close = np.linspace(10.0, 13.0, len(dates))
     frame = pd.DataFrame(
         {
@@ -298,10 +298,13 @@ def test_real_duckdb_service_evaluates_candidates_in_configurable_process_pool(
             "slippage": 0.0,
             "execution": "next_open",
         },
+        # 每段都要有 ≥21 个净值点：年化收益在样本不足 20 个收益时返回 None，
+        # 而 discovery 的资格判定要求它是有限数。窗口太短会让所有候选被静默淘汰；
+        # 多保真搜索还会再截一段子窗口，所以这里给足余量。
         splits={
-            "search": {"start_date": "2024-01-01", "end_date": "2024-01-30"},
-            "validation": {"start_date": "2024-01-31", "end_date": "2024-02-10"},
-            "holdout": {"start_date": "2024-02-11", "end_date": "2024-02-20"},
+            "search": {"start_date": "2024-01-01", "end_date": "2024-06-30"},
+            "validation": {"start_date": "2024-07-01", "end_date": "2024-09-30"},
+            "holdout": {"start_date": "2024-10-01", "end_date": "2024-12-31"},
         },
         indicator_ids=("technical.ma5",),
         signal_ids=(),

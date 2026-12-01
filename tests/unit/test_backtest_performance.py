@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import pandas as pd
+import pytest
 
 from aquest.backtest.performance import PerformanceAnalyzer
 
@@ -34,3 +35,21 @@ def test_win_rate_is_zero_when_no_trade_is_decided() -> None:
 
 def test_win_rate_counts_every_decided_trade() -> None:
     assert _analyzer([10.0, 20.0, -5.0]).compute()["win_rate"] == 2 / 3
+
+
+def test_annual_return_is_none_for_short_samples() -> None:
+    """3 个收益点按 252 次幂年化会给出天文数字，宁可不给。"""
+
+    metrics = _analyzer([10.0, -5.0, 0.0]).compute()
+
+    assert metrics["annual_return"] is None
+    # 其它指标照常输出，不能因为一个字段缺失就把整份报告变成空。
+    assert metrics["total_return"] == pytest.approx(0.3)
+
+
+def test_annual_return_is_reported_after_enough_samples() -> None:
+    equity = pd.DataFrame({"total": [100.0 * (1.001**index) for index in range(25)]})
+    metrics = PerformanceAnalyzer(equity, pd.DataFrame()).compute()
+
+    assert isinstance(metrics["annual_return"], float)
+    assert metrics["annual_return"] > 0

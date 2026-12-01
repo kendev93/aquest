@@ -15,6 +15,10 @@ class PerformanceAnalyzer:
     """Calculate stable metrics from a normalized equity and trade table."""
 
     ANNUAL_DAYS = 252
+    #: 年化收益至少需要的净值变化数。样本太短时 ``(1+r)^(252/n)-1`` 会把一天的
+    #: 波动放大成天文数字（1 个收益点 → 年化 = 252 次幂），而策略池正是按
+    #: annual_return 排序。宁可不给，也不给一个会抢占榜首的假数。
+    MIN_ANNUALIZED_SAMPLE_DAYS = 20
 
     def __init__(
         self,
@@ -30,7 +34,7 @@ class PerformanceAnalyzer:
         self._risk_free_rate = risk_free_rate
         self.diagnostic: str | None = None
 
-    def compute(self) -> dict[str, float]:
+    def compute(self) -> dict[str, float | None]:
         if self._equity_curve.empty or "total" not in self._equity_curve:
             self.diagnostic = "资金曲线为空，无法计算绩效"
             return self._empty_metrics()
@@ -53,7 +57,9 @@ class PerformanceAnalyzer:
             return metrics
 
         total_return = float(total[-1] / total[0] - 1) if total[0] != 0 else 0.0
-        annual_return = float((1 + total_return) ** (self.ANNUAL_DAYS / len(daily_returns)) - 1)
+        annual_return: float | None = None
+        if len(daily_returns) >= self.MIN_ANNUALIZED_SAMPLE_DAYS:
+            annual_return = float((1 + total_return) ** (self.ANNUAL_DAYS / len(daily_returns)) - 1)
         drawdown, drawdown_pct = self._drawdown_arrays(total)
         max_drawdown = float(np.max(drawdown_pct))
         # 回撤时长要描述的是「最大回撤那一段」，所以定位必须用与 max_drawdown
@@ -77,8 +83,8 @@ class PerformanceAnalyzer:
             sortino = 0.0
         calmar = (
             annual_return / max_drawdown
-            if max_drawdown > 1e-10
-            else (999.0 if annual_return > 0 else 0.0)
+            if annual_return is not None and max_drawdown > 1e-10
+            else (999.0 if annual_return is not None and annual_return > 0 else 0.0)
         )
 
         trades = self._trades
@@ -201,10 +207,12 @@ class PerformanceAnalyzer:
         return weighted_days / total_size if total_size else 0.0
 
     @staticmethod
-    def _empty_metrics() -> dict[str, float]:
+    def _empty_metrics() -> dict[str, float | None]:
         return {
             "total_return": 0.0,
-            "annual_return": 0.0,
+            # 没有样本时年化不可计算，不能用 0 冒充“零收益”：0 会参与排序，
+            # 而“没算出来”不应该赢过任何真实结果。
+            "annual_return": None,
             "max_drawdown": 0.0,
             "max_dd_duration": 0.0,
             "sharpe": 0.0,
