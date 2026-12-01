@@ -279,3 +279,24 @@ def test_tracking_runner_reads_pool_entries_from_the_state_database(tmp_path: Pa
     benchmarks, _ = runner._entry_context([{"market": "SH", "code": "600000"}])  # noqa: SLF001
 
     assert benchmarks[("SH", "600000")] == 0.2
+
+
+def test_create_app_defers_state_split_to_startup(tmp_path: Path) -> None:
+    """建库/拷表是写盘副作用，不能由 import 或 create_app() 触发。"""
+
+    from fastapi.testclient import TestClient
+
+    from aquest.web.app import create_app
+
+    market_path = tmp_path / "market.duckdb"
+    state_path = tmp_path / "state.duckdb"
+    store = DuckDbMarketDataStore(market_path)
+    pool = DuckDbStrategyPoolStore(store)
+    pool.initialize()
+    pool.record_symbol_error("SH", "600000", "行情不足", source_job_id="job-before")
+
+    app = create_app(market_data_store=store, auto_sync_enabled=False)
+    assert not state_path.exists()
+
+    with TestClient(app):
+        assert state_path.exists()

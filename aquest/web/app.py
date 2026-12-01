@@ -156,15 +156,6 @@ def create_app(
         DuckDbMarketDataStore,
         market_data_store if market_data_store is not None else DuckDbMarketDataStore(),
     )
-    # 状态表（池、跟踪、任务）拆到同目录的 state.duckdb：行情同步合并日线时，它们不再
-    # 跟着抢同一把写锁。只拷贝不删除，拆库失败就退回单库，不能让应用起不来。
-    if not selected_store.read_only:
-        try:
-            split_tables = selected_store.ensure_state_database()
-            if split_tables:
-                logger.info("状态表已拆到 %s：%s", selected_store.state_database_path, split_tables)
-        except Exception:  # noqa: BLE001 - 拆库失败退回单库即可
-            logger.exception("状态表拆库失败，继续使用行情库")
     selected_strategy_job_store = DuckDbStrategyJobStore(selected_store)
     pool_simulations = PoolSimulations(selected_store)
     selected_strategy_pool_store = DuckDbStrategyPoolStore(selected_store)
@@ -293,6 +284,20 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        # 状态表（池、跟踪、任务）拆到同目录的 state.duckdb：行情同步合并日线时，它们不再
+        # 跟着抢同一把写锁。只拷贝不删除，拆库失败就退回单库，不能让应用起不来。
+        #
+        # 放在 lifespan 而不是 create_app：模块级 `app = create_app()` 会在任何
+        # `import aquest.web.app` 时执行，建库/拷表属于写盘副作用，不该由一次导入触发。
+        if not selected_store.read_only:
+            try:
+                split_tables = selected_store.ensure_state_database()
+                if split_tables:
+                    logger.info(
+                        "状态表已拆到 %s：%s", selected_store.state_database_path, split_tables
+                    )
+            except Exception:  # noqa: BLE001 - 拆库失败退回单库即可
+                logger.exception("状态表拆库失败，继续使用行情库")
         app.state.auto_sync_job_id = None
         auto_sync_task: asyncio.Task[None] | None = None
         maintenance_task: asyncio.Task[None] | None = None
