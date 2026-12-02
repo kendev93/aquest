@@ -482,7 +482,11 @@ def strategy_replay_status(job_id: str, request: Request) -> dict[str, object]:
 def strategy_replay_results(job_id: str, request: Request) -> dict[str, object]:
     state = _replay_state_or_404(job_id, request)
     if state.get("status") == "failed":
-        raise TaskFailedError(str(state.get("error") or "策略复核任务失败"))
+        raise TaskFailedError(
+            str(state.get("error") or "策略复核任务失败"),
+            job_id=job_id,
+            error_code=str(state.get("error_code") or ""),
+        )
     if state.get("status") != "completed":
         raise HTTPException(status_code=409, detail="策略复核尚未完成")
     result = _backend(request).result(job_id)
@@ -531,7 +535,11 @@ def strategy_discovery_status(job_id: str, request: Request) -> dict[str, object
 def strategy_discovery_results(job_id: str, request: Request) -> dict[str, object]:
     state = _state_or_404(job_id, request)
     if state.get("status") == "failed":
-        raise TaskFailedError(str(state.get("error") or "策略实验任务失败"))
+        raise TaskFailedError(
+            str(state.get("error") or "策略实验任务失败"),
+            job_id=job_id,
+            error_code=str(state.get("error_code") or ""),
+        )
     if state.get("status") != "completed":
         raise HTTPException(status_code=409, detail="策略实验尚未完成")
     result = _backend(request).result(job_id)

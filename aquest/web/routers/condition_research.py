@@ -221,7 +221,7 @@ def condition_research_status(job_id: str, request: Request) -> dict[str, object
 def condition_research_results(job_id: str, request: Request) -> dict[str, object]:
     state = _state_or_404(job_id, request)
     if state.status == "failed":
-        raise TaskFailedError(state.error or "买卖条件研究失败")
+        raise TaskFailedError(state.error or "买卖条件研究失败", job_id=job_id)
     if state.status == "cancelled":
         raise HTTPException(status_code=409, detail="买卖条件研究任务已取消")
     if state.status != "completed" or state.result_payload is None:

@@ -222,7 +222,7 @@ def portfolio_backtest_status(job_id: str, request: Request) -> dict[str, object
 def portfolio_backtest_results(job_id: str, request: Request) -> dict[str, object]:
     state = _state_or_404(job_id, request)
     if state.status == "failed":
-        raise TaskFailedError(state.error or "组合回测任务失败")
+        raise TaskFailedError(state.error or "组合回测任务失败", job_id=job_id)
     if state.status != "completed" or state.result_payload is None:
         raise HTTPException(status_code=409, detail="组合回测尚未完成")
     return {"data": state.result_payload}

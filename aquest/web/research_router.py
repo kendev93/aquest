@@ -146,7 +146,7 @@ def build_research_router(
     def job_results(job_id: str, request: Request) -> dict[str, object]:
         state = state_or_404(job_id, request)
         if state.status == "failed":
-            raise TaskFailedError(state.error or f"{label}任务失败")
+            raise TaskFailedError(state.error or f"{label}任务失败", job_id=job_id)
         if state.status != "completed" or state.result_payload is None:
             raise HTTPException(status_code=409, detail=f"{label}尚未完成")
         return {"data": state.result_payload}

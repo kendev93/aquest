@@ -14,6 +14,32 @@ from fastapi.responses import JSONResponse
 
 logger = logging.getLogger(__name__)
 
+#: 用户能自己处理的失败保留具体文案；其余统一脱敏，现场信息只进日志。
+PUBLIC_TASK_ERROR_CODES = frozenset(
+    {
+        "insufficient_history",
+        "validation_error",
+        "invalid_input",
+        "store_busy",
+        "database_locked",
+        "market_not_synced",
+        "no_market_data",
+        "cancelled",
+        "worker_stale",
+        "provider_unavailable",
+        "timeout",
+    }
+)
+#: 老任务可能没有 error_code：只认这几类明确面向用户的措辞，不把任意异常原文放行。
+PUBLIC_TASK_ERROR_HINTS = (
+    "样本不足",
+    "状态库",
+    "行情未同步",
+    "参数不合法",
+    "已取消",
+    "请检查配置",
+)
+
 
 class TaskFailedError(Exception):
     """后台任务已经结束但失败了：结果永远不会有。
@@ -23,9 +49,41 @@ class TaskFailedError(Exception):
     兜底文案），``app_errors`` 会把它放进 ``{"error": {"code": "task_failed"}}``。
     """
 
-    def __init__(self, message: str) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        job_id: str | None = None,
+        error_code: str | None = None,
+        public: bool | None = None,
+    ) -> None:
         super().__init__(message)
         self.message = message
+        self.job_id = job_id
+        self.error_code = error_code
+        self.public = public
+
+
+def _task_failed_content(exc: TaskFailedError) -> dict[str, str]:
+    code = (exc.error_code or "").strip()
+    public = exc.public
+    if public is None:
+        public = code in PUBLIC_TASK_ERROR_CODES or any(
+            hint in exc.message for hint in PUBLIC_TASK_ERROR_HINTS
+        )
+    if public:
+        return {"code": code or "task_failed", "message": exc.message}
+    logger.warning(
+        "任务失败详情（客户端已脱敏）job=%s code=%s: %s",
+        exc.job_id or "-",
+        code or "-",
+        exc.message,
+    )
+    suffix = f"（任务 ID：{exc.job_id}）" if exc.job_id else ""
+    return {
+        "code": "task_failed",
+        "message": f"任务执行失败，请查看任务记录或稍后重试{suffix}",
+    }
 
 
 def install_error_handlers(app: FastAPI) -> None:
@@ -33,7 +91,7 @@ def install_error_handlers(app: FastAPI) -> None:
     async def task_failed(_: Request, exc: TaskFailedError) -> JSONResponse:
         return JSONResponse(
             status_code=409,
-            content={"error": {"code": "task_failed", "message": exc.message}},
+            content={"error": _task_failed_content(exc)},
         )
 
     @app.exception_handler(RequestValidationError)
