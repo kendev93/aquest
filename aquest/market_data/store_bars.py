@@ -110,6 +110,31 @@ class DuckDbBarsStore:
                 raise
         return int(matched[0] if matched else 0)
 
+    def instrument_names(self, refs: Iterable[tuple[str, str]]) -> dict[tuple[str, str], str]:
+        """按 ``(market, code)`` 批量取证券简称，只查传进来的这几只。
+
+        模拟盘成交记录这类只存了代码的地方要在读取时补名字；不走
+        ``list_instruments``，那条 SQL 会为全表聚合最新收盘价，为几十个代码付
+        整个 daily_bars 的代价不划算。
+        """
+
+        keys = tuple(dict.fromkeys((str(m).upper(), str(c)) for m, c in refs))
+        if not keys:
+            return {}
+        placeholders = ", ".join("(?, ?)" for _ in keys)
+        parameters = [value for key in keys for value in key]
+        with self._store.locked_read_session() as connection:
+            rows = connection.execute(
+                f"""
+                SELECT market, code, name FROM instruments
+                WHERE (market, code) IN ({placeholders}) AND name IS NOT NULL
+                """,
+                parameters,
+            ).fetchall()
+        return {
+            (str(market), str(code)): str(name) for market, code, name in rows if str(name).strip()
+        }
+
     def ensure_instruments(self, instruments: Iterable[InstrumentRef]) -> int:
         """Register discovered online instruments without discarding existing bars."""
 

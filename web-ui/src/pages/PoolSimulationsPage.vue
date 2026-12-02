@@ -11,7 +11,7 @@ import type { IndividualResearchFullBacktest } from '../types'
 const endpoint = '/api/v1/strategy-pool/simulations'
 const request = createRequestClient({ errorClass: ApiError, messages: { fallback: '模拟盘请求失败' } })
 type Objective = 'annual_return' | 'sharpe'
-type Trade = { date: string; signal_date: string; symbol: string; direction: string; price: number; size: number; reason: string; rank?: number; pnl?: number }
+type Trade = { date: string; signal_date: string; symbol: string; name?: string | null; direction: string; price: number; size: number; reason: string; rank?: number; pnl?: number }
 type Position = { market: string; code: string; name: string | null; size: number; entry_price: number; mark: number; entry_date: string }
 type PeriodRow = {
   key: string; label: string; start?: string | null; days?: number
@@ -598,7 +598,7 @@ const detailCurve = computed<IndividualResearchFullBacktest | null>(() => {
           <table>
             <thead><tr><th>成交日</th><th>信号日</th><th>标的</th><th>方向</th><th>价格</th><th>数量</th><th>盈亏</th><th>原因 / 买入榜名次</th></tr></thead>
             <tbody><tr v-for="trade in detail.trades" :key="trade.date + trade.symbol + trade.direction">
-              <td>{{ trade.date }}</td><td>{{ trade.signal_date }}</td><td>{{ trade.symbol }}</td>
+              <td>{{ trade.date }}</td><td>{{ trade.signal_date }}</td><td>{{ trade.symbol }} {{ trade.name }}</td>
               <td>{{ trade.direction === 'BUY' ? '买入' : '卖出' }}</td>
               <td>{{ formatNumber(trade.price) }}</td><td>{{ formatNumber(trade.size) }}</td>
               <td>{{ formatNumber(trade.pnl) }}</td><td>{{ trade.reason }}{{ trade.rank ? ` · 第 ${trade.rank} 名` : '' }}</td>

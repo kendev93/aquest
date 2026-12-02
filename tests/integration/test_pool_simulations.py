@@ -213,6 +213,9 @@ def test_simulation_replays_signal_only_rank_and_replaces_only_after_filled_sale
     assert result["trades"][0]["date"] == days[3]
     assert result["trades"][1]["reason"] == "止损"
     assert result["trades"][1]["symbol"] == "SH600000"
+    # 成交记录带中文名：买入取信号行，卖出取持仓，前端表格直接展示在代码后面。
+    assert result["trades"][0]["name"] == "600007"
+    assert result["trades"][1]["name"] == "600000"
     assert result["warning"] is None
     pool.advance()
     assert pool.read(key)[0] == result
@@ -381,6 +384,85 @@ def test_simulation_http_delete_removes_account(tmp_path):
         assert client.get(url).json() == {"data": []}
 
 
+def test_legacy_trade_rows_are_backfilled_with_instrument_names(tmp_path):
+    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    pool = PoolSimulations(store)
+    pool.initialize()
+    store.replace_local_bars(
+        "SH",
+        "600000",
+        "stock",
+        pd.DataFrame(
+            {
+                "date": pd.to_datetime(["2026-11-26"]),
+                "open": [10.0],
+                "high": [10.0],
+                "low": [10.0],
+                "close": [10.0],
+                "volume": [1000.0],
+                "amount": [10000.0],
+                "bar_status": ["completed"],
+            }
+        ),
+        name="浦发银行",
+    )
+    config = {
+        "name": "旧账本",
+        "objective": "annual_return",
+        "ranking": "default",
+        "direction": "desc",
+        "min_days": 0,
+        "start_date": "2026-11-26",
+        "max_positions": 5,
+        "initial_cash": 100_000.0,
+    }
+    state = {
+        "cash": 90_000.0,
+        "positions": {},
+        "pending": {},
+        "cooldown": {},
+        "trades": [
+            {
+                "symbol": "SH600000",
+                "date": "2026-11-26",
+                "signal_date": "2026-11-25",
+                "direction": "BUY",
+                "price": 10.0,
+                "size": 1000,
+                "reason": "成立建仓",
+            },
+            {
+                "symbol": "SH600001",
+                "date": "2026-11-26",
+                "signal_date": "2026-11-25",
+                "direction": "BUY",
+                "price": 10.0,
+                "size": 1000,
+                "reason": "成立建仓",
+            },
+        ],
+        "equity": [],
+        "started": True,
+        "paused": True,
+        "cursor": None,
+        "minimum_signal_date": "2026-11-26",
+        "warning": None,
+    }
+    with store.state_write_transaction() as con:
+        con.execute(
+            "INSERT INTO pool_simulations VALUES ('sim-legacy', ?, ?)",
+            [dumps(config), dumps(state)],
+        )
+
+    detail = pool.read("sim-legacy")[0]
+
+    # 旧成交只存了代码：读取时按 instruments 里的简称回填；库里查不到的仍是 None，
+    # 不能拿代码冒充名字。
+    assert [trade["name"] for trade in detail["all_trades"]] == ["浦发银行", None]
+    # 列表接口不返回成交，也不该为它多查一次名字。
+    assert "trades" not in pool.read()[0]
+
+
 def test_rebalance_trims_overweight_and_tops_up_underweight():
     from aquest.portfolio_backtest.models import PortfolioBacktestConfig
     from aquest.strategy_pool.simulations import execute_orders, rebalance_targets
@@ -405,6 +487,7 @@ def test_rebalance_trims_overweight_and_tops_up_underweight():
             "SH600000": {
                 "market": "SH",
                 "code": "600000",
+                "name": "浦发银行",
                 "size": 4000,
                 "cost": 40_000.0,
                 "mark": 15.0,
@@ -415,6 +498,7 @@ def test_rebalance_trims_overweight_and_tops_up_underweight():
             "SH600001": {
                 "market": "SH",
                 "code": "600001",
+                "name": "邯郸钢铁",
                 "size": 1000,
                 "cost": 10_000.0,
                 "mark": 10.0,
@@ -440,6 +524,7 @@ def test_rebalance_trims_overweight_and_tops_up_underweight():
     )
 
     assert [trade["reason"] for trade in state["trades"]] == ["再平衡减仓", "再平衡补仓"]
+    assert [trade["name"] for trade in state["trades"]] == ["浦发银行", "邯郸钢铁"]
     assert state["trades"][0]["symbol"] == "SH600000"
     assert state["trades"][0]["size"] == 1300
     assert state["positions"]["SH600000"]["size"] == 2700

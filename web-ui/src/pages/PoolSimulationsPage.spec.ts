@@ -214,7 +214,11 @@ it('shows the detail return curve with range shortcuts and buy/sell markers', as
       { date: '2026-11-26', value: 1010000 },
       { date: '2026-11-27', value: 1020000 },
     ],
-    positions: [], trades: [], trades_total: 2,
+    positions: [],
+    trades: [
+      { date: '2026-11-27', signal_date: '2026-11-26', symbol: 'SH600000', name: '浦发银行', direction: 'SELL', price: 11, size: 100, reason: '卖出条件', pnl: 90 },
+    ],
+    trades_total: 2,
     day_return: 0.01, benchmark_return: 0.02, holdings_return: 0.015,
     excess_benchmark: -0.01, excess_holdings: -0.005,
     metrics: {
@@ -290,6 +294,8 @@ it('shows the detail return curve with range shortcuts and buy/sell markers', as
     expect(wrapper.text()).toContain('相对沪深300')
     expect(wrapper.text()).toContain('交易与集中度')
     expect(wrapper.text()).toContain('已平仓')
+    // 成交记录的标的一列要带中文名，不能只剩代码。
+    expect(wrapper.text()).toContain('SH600000 浦发银行')
     const metricLabels = wrapper.findAll('.simulation-metrics dt').map(node => node.text())
     expect(metricLabels).toContain('索提诺比率')
     expect(metricLabels).toContain('贝塔系数')

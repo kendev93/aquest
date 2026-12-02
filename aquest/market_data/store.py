@@ -129,6 +129,9 @@ class DuckDbMarketDataStore(_DuckDbStoreBase):
     def update_instrument_names(self, names: Mapping[tuple[str, str], str | None]) -> int:
         return self._bars.update_instrument_names(names)
 
+    def instrument_names(self, refs: Iterable[tuple[str, str]]) -> dict[tuple[str, str], str]:
+        return self._bars.instrument_names(refs)
+
     def ensure_instruments(self, instruments: Iterable[InstrumentRef]) -> int:
         return self._bars.ensure_instruments(instruments)
 

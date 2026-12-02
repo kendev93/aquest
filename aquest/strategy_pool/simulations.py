@@ -51,6 +51,12 @@ def _symbol(row: dict[str, Any]) -> str:
     return f"{row['market']}{row['code']}"
 
 
+def _symbol_parts(symbol: str) -> tuple[str, str]:
+    """``SH600000`` → ``("SH", "600000")``：成交记录里只存了拼好的代码。"""
+
+    return symbol[:2].upper(), symbol[2:]
+
+
 def _pool_snapshot(data: dict[str, Any]) -> set[str] | None:
     """归档里的当日收盘持仓名单；旧归档没有该字段时返回 None（不判离场）。"""
 
@@ -194,6 +200,7 @@ def execute_orders(
         state["trades"].append(
             {
                 "symbol": symbol,
+                "name": position.get("name"),
                 "date": trade_day,
                 "signal_date": order["signal_date"],
                 "direction": "SELL",
@@ -232,6 +239,7 @@ def execute_orders(
         state["trades"].append(
             {
                 "symbol": symbol,
+                "name": position.get("name"),
                 "date": trade_day,
                 "signal_date": signal_day,
                 "direction": "SELL",
@@ -283,6 +291,7 @@ def execute_orders(
         state["trades"].append(
             {
                 "symbol": symbol,
+                "name": row.get("name"),
                 "date": trade_day,
                 "signal_date": signal_day,
                 "direction": "BUY",
@@ -320,6 +329,7 @@ def execute_orders(
         state["trades"].append(
             {
                 "symbol": symbol,
+                "name": position.get("name"),
                 "date": trade_day,
                 "signal_date": signal_day,
                 "direction": "BUY",
@@ -500,6 +510,40 @@ class PoolSimulations:
             with self.store.state_write_transaction() as connection:
                 connection.execute("DELETE FROM pool_simulations WHERE simulation_id = ?", [key])
 
+    def _named_trades(
+        self,
+        trades: list[dict[str, Any]],
+        positions: dict[str, dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """成交记录补上证券中文名。
+
+        新成交在写入时就带了名字；更早的账本只存了代码，这里按当前持仓或
+        ``instruments`` 里的简称回填一次，查不到的仍只有代码，不编造名字。
+        """
+
+        missing = {trade["symbol"] for trade in trades if not trade.get("name")}
+        if not missing:
+            return trades
+        names = {
+            symbol: position["name"]
+            for symbol, position in positions.items()
+            if symbol in missing and position.get("name")
+        }
+        unresolved = missing - names.keys()
+        if unresolved:
+            names.update(
+                {
+                    f"{market}{code}": name
+                    for (market, code), name in self.store.instrument_names(
+                        _symbol_parts(symbol) for symbol in unresolved
+                    ).items()
+                }
+            )
+        return [
+            trade if trade.get("name") else {**trade, "name": names.get(trade["symbol"])}
+            for trade in trades
+        ]
+
     def read(
         self, key: str | None = None, *, offset: int = 0, limit: int = 50
     ) -> list[dict[str, Any]]:
@@ -543,11 +587,12 @@ class PoolSimulations:
                 else None,
             }
             if key is not None:
+                trades = self._named_trades(state["trades"], state["positions"])
                 output.update(
                     positions=positions,
-                    trades_total=len(state["trades"]),
-                    trades=list(reversed(state["trades"]))[offset : offset + limit],
-                    all_trades=list(state["trades"]),
+                    trades_total=len(trades),
+                    trades=list(reversed(trades))[offset : offset + limit],
+                    all_trades=list(trades),
                     benchmark=benchmark,
                     holdings_benchmark=holdings,
                     next_actions=self._next_actions_safe(config, state),
