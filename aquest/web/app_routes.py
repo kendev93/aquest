@@ -6,7 +6,8 @@
 
 from __future__ import annotations
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 
 
 def install_meta_endpoints(app: FastAPI) -> None:
@@ -14,7 +15,26 @@ def install_meta_endpoints(app: FastAPI) -> None:
 
     @app.get("/healthz", include_in_schema=False)
     async def healthz() -> dict[str, str]:
+        """进程活着即可；不代表迁移/初始化已完成。"""
+
         return {"status": "ok"}
+
+    @app.get("/readyz", include_in_schema=False, response_model=None)
+    async def readyz(request: Request) -> dict[str, object] | JSONResponse:
+        """服务就绪：状态库拆分、池表初始化与启动期缓存维护都完成。
+
+        worker 可以据此决定何时开始领取任务；与 healthz 分开，避免把「进程
+        已启动」当成「库已经可以写」。
+        """
+
+        readiness = getattr(request.app.state, "readiness", None)
+        stages = dict(readiness) if isinstance(readiness, dict) else {"process": "starting"}
+        if not stages.get("ready"):
+            return JSONResponse(
+                status_code=503,
+                content={"status": "starting", "stages": stages},
+            )
+        return {"status": "ready", "stages": stages}
 
     @app.get("/api/v1/authorization/status", include_in_schema=False, response_model=None)
     async def authorization_status() -> dict[str, object]:

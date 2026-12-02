@@ -918,3 +918,20 @@ def test_app_starts_an_independent_stale_job_sweeper() -> None:
 
     assert sweeper is not None
     assert sweeper.sweep_once() == []
+
+
+def test_readyz_distinguishes_process_started_from_service_ready() -> None:
+    app = create_app(engine=EmptyEngine(), auto_sync_enabled=False)
+
+    with TestClient(app) as client:
+        assert client.get("/healthz").json() == {"status": "ok"}
+        ready = client.get("/readyz")
+        app.state.readiness["ready"] = False
+        starting = client.get("/readyz")
+        app.state.readiness["ready"] = True
+
+    assert ready.status_code == 200
+    assert ready.json()["status"] == "ready"
+    assert ready.json()["stages"]["pool_store"] == "ready"
+    assert starting.status_code == 503
+    assert starting.json()["status"] == "starting"

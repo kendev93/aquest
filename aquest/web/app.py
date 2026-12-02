@@ -292,6 +292,17 @@ def create_app(
         #
         # 放在 lifespan 而不是 create_app：模块级 `app = create_app()` 会在任何
         # `import aquest.web.app` 时执行，建库/拷表属于写盘副作用，不该由一次导入触发。
+        # 进程启动与服务就绪分开：worker 要等的不是 healthz，而是这些阶段完成。
+        app.state.readiness = {
+            "process": "started",
+            "state_database": "skipped" if selected_store.read_only else "pending",
+            "market_store": "pending",
+            "pool_store": "pending",
+            "simulations": "pending",
+            "indicator_cache": "pending",
+            "ready": False,
+        }
+        readiness = app.state.readiness
         if not selected_store.read_only:
             try:
                 split_tables = selected_store.ensure_state_database()
@@ -300,7 +311,10 @@ def create_app(
                         "状态表已拆到 %s：%s", selected_store.state_database_path, split_tables
                     )
             except Exception:  # noqa: BLE001 - 拆库失败退回单库即可
+                readiness["state_database"] = "failed"
                 logger.exception("状态表拆库失败，继续使用行情库")
+            else:
+                readiness["state_database"] = "ready"
         app.state.auto_sync_job_id = None
         auto_sync_task: asyncio.Task[None] | None = None
         maintenance_task: asyncio.Task[None] | None = None
@@ -311,8 +325,11 @@ def create_app(
         release_task: asyncio.Task[None] | None = None
         stale_job_task: asyncio.Task[None] | None = None
         selected_store.status()
+        readiness["market_store"] = "ready"
         selected_strategy_pool_store.initialize()
+        readiness["pool_store"] = "ready"
         pool_simulations.initialize()
+        readiness["simulations"] = "ready"
         PoolTrackingStore(selected_store).bootstrap()
         imported_strategy_jobs = selected_strategy_job_store.initialize(
             default_strategy_job_root(selected_store.database_path)
@@ -349,7 +366,10 @@ def create_app(
                 app.state.indicator_cache_maintenance = cache_stats
                 logger.info("启动时指标缓存维护: %s", cache_stats)
         except Exception:  # noqa: BLE001 - cache maintenance must not block the app
+            readiness["indicator_cache"] = "failed"
             logger.exception("启动时指标缓存维护失败")
+        else:
+            readiness["indicator_cache"] = "ready"
         if owns_runner:
             maintenance_scheduler = DatabaseMaintenanceScheduler(
                 selected_maintenance_service,
@@ -426,6 +446,7 @@ def create_app(
             simulation_task = asyncio.create_task(pool_simulations.run())
         if selected_release_checker.enabled:
             release_task = asyncio.create_task(selected_release_checker.run())
+        readiness["ready"] = True
         try:
             yield
         finally:
