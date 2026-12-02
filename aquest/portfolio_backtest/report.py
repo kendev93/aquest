@@ -38,6 +38,8 @@ PERFORMANCE_KEYS = (
     "max_win",
     "max_loss",
     "avg_holding_days",
+    "avg_holding_calendar_days",
+    "avg_holding_trading_days",
     "volatility",
 )
 TRADE_ACTIVITY_KEYS = (

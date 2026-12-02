@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from collections import deque
 from datetime import date
 
@@ -92,6 +93,7 @@ class PerformanceAnalyzer:
         else:
             calmar = 0.0
 
+        avg_calendar_days, avg_trading_days = self._average_holding_days()
         trades = self._trades
         if trades.empty or "direction" not in trades:
             sell_trades = trades.iloc[0:0]
@@ -148,7 +150,9 @@ class PerformanceAnalyzer:
             "avg_loss": float(np.mean(loss_returns)) if len(loss_returns) else 0.0,
             "max_win": float(np.max(win_returns)) if len(win_returns) else 0.0,
             "max_loss": float(np.min(loss_returns)) if len(loss_returns) else 0.0,
-            "avg_holding_days": self._average_holding_days(),
+            "avg_holding_days": avg_calendar_days,
+            "avg_holding_calendar_days": avg_calendar_days,
+            "avg_holding_trading_days": avg_trading_days,
             "volatility": float(np.std(daily_returns) * np.sqrt(self.ANNUAL_DAYS)),
             "sharpe_ratio": sharpe,
             "start_cash": float(total[0]),
@@ -175,11 +179,24 @@ class PerformanceAnalyzer:
         peak_index = int(np.argmax(total[: max_index + 1]))
         return max_index - peak_index
 
-    def _average_holding_days(self) -> float:
+    def _trading_dates(self) -> list[date]:
+        """资金曲线自带的交易日；没有日期列时交易日口径不可计算。"""
+
+        if "date" not in self._equity_curve:
+            return []
+        parsed = (parse_store_date(value) for value in self._equity_curve["date"])
+        return sorted({item for item in parsed if item is not None})
+
+    def _average_holding_days(self) -> tuple[float, float | None]:
+        """同时给出自然日与交易日；旧字段 avg_holding_days 保持自然日语义。"""
+
         if self._trades.empty or "datetime" not in self._trades:
-            return 0.0
+            return (0.0, 0.0)
+        calendar = self._trading_dates()
+        has_calendar = bool(calendar)
         queues: dict[str, deque[tuple[date, float]]] = {}
-        weighted_days = 0.0
+        weighted_calendar = 0.0
+        weighted_trading = 0.0
         total_size = 0.0
         for row in self._trades.to_dict(orient="records"):
             if bool(row.get("rejected", False)):
@@ -201,7 +218,17 @@ class PerformanceAnalyzer:
             while remaining > 0 and queue:
                 buy_date, buy_size = queue[0]
                 consumed = min(remaining, buy_size)
-                weighted_days += max((current_date - buy_date).days, 0) * consumed
+                calendar_days = max((current_date - buy_date).days, 0)
+                trading_days = (
+                    max(
+                        0,
+                        bisect_left(calendar, current_date) - bisect_left(calendar, buy_date),
+                    )
+                    if has_calendar
+                    else 0
+                )
+                weighted_calendar += calendar_days * consumed
+                weighted_trading += trading_days * consumed
                 total_size += consumed
                 remaining -= consumed
                 buy_size -= consumed
@@ -209,7 +236,12 @@ class PerformanceAnalyzer:
                     queue.popleft()
                 else:
                     queue[0] = (buy_date, buy_size)
-        return weighted_days / total_size if total_size else 0.0
+        if not total_size:
+            return (0.0, 0.0 if has_calendar else None)
+        return (
+            weighted_calendar / total_size,
+            weighted_trading / total_size if has_calendar else None,
+        )
 
     @staticmethod
     def _empty_metrics() -> dict[str, float | None]:
@@ -234,6 +266,8 @@ class PerformanceAnalyzer:
             "max_win": 0.0,
             "max_loss": 0.0,
             "avg_holding_days": 0.0,
+            "avg_holding_calendar_days": 0.0,
+            "avg_holding_trading_days": 0.0,
             "volatility": 0.0,
             "sharpe_ratio": 0.0,
             "start_cash": 0.0,

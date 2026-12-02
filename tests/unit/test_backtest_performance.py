@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -63,3 +64,59 @@ def test_zero_downside_and_drawdown_use_none_instead_of_sentinel() -> None:
 
     assert metrics["sortino"] is None
     assert metrics["calmar"] is None
+
+
+def test_holding_days_reports_both_calendar_and_trading_days() -> None:
+    dates = pd.bdate_range("2024-01-01", periods=30)
+    equity = pd.DataFrame({"date": dates, "total": np.linspace(100.0, 130.0, 30)})
+    trades = pd.DataFrame(
+        [
+            {
+                "datetime": dates[0],
+                "market": "SH",
+                "code": "600000",
+                "direction": "BUY",
+                "size": 100.0,
+            },
+            {
+                "datetime": dates[10],
+                "market": "SH",
+                "code": "600000",
+                "direction": "SELL",
+                "size": 100.0,
+            },
+        ]
+    )
+
+    metrics = PerformanceAnalyzer(equity, trades).compute()
+
+    assert metrics["avg_holding_days"] == pytest.approx((dates[10] - dates[0]).days)
+    assert metrics["avg_holding_calendar_days"] == metrics["avg_holding_days"]
+    assert metrics["avg_holding_trading_days"] == 10
+
+
+def test_trading_holding_days_is_none_without_a_calendar() -> None:
+    equity = pd.DataFrame({"total": np.linspace(100.0, 130.0, 30)})
+    trades = pd.DataFrame(
+        [
+            {
+                "datetime": "2024-01-02",
+                "market": "SH",
+                "code": "600000",
+                "direction": "BUY",
+                "size": 100.0,
+            },
+            {
+                "datetime": "2024-01-16",
+                "market": "SH",
+                "code": "600000",
+                "direction": "SELL",
+                "size": 100.0,
+            },
+        ]
+    )
+
+    metrics = PerformanceAnalyzer(equity, trades).compute()
+
+    assert metrics["avg_holding_days"] == 14
+    assert metrics["avg_holding_trading_days"] is None
