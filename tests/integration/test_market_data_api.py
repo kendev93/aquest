@@ -389,3 +389,47 @@ def test_health_repair_without_candidates_does_not_call_the_provider(tmp_path: P
     assert state["status"] == "completed"
     assert state["result"]["requested_codes"] == 0
     assert service.configs == []
+
+
+class FailingLocalMarketDataService:
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+
+    def list_instruments(self, vipdoc_path, *, market, keyword, page, page_size):
+        raise self.error
+
+    def get_chart(self, vipdoc_path, market, code, *, period, start_date, end_date, **kwargs):
+        raise self.error
+
+
+def test_local_data_validation_keeps_422_with_the_business_message() -> None:
+    app = create_app(
+        local_market_data_service=FailingLocalMarketDataService(
+            ValueError("SH 600000 没有可用日线数据")
+        ),
+        auto_sync_enabled=False,
+    )
+
+    with TestClient(app) as client:
+        response = client.get("/api/v1/market-data/local/instruments")
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "invalid_local_data_request"
+    assert "没有可用日线数据" in response.json()["error"]["message"]
+
+
+def test_local_data_backend_failure_is_503_without_the_raw_exception() -> None:
+    app = create_app(
+        local_market_data_service=FailingLocalMarketDataService(
+            OSError("/private/secret/market.duckdb: IO Error")
+        ),
+        auto_sync_enabled=False,
+    )
+
+    with TestClient(app) as client:
+        response = client.get("/api/v1/market-data/local/instruments")
+
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "local_data_unavailable"
+    assert "/private/secret" not in response.text
+    assert "IO Error" not in response.text

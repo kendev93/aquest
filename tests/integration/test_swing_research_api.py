@@ -333,4 +333,31 @@ def test_indicator_study_stream_reports_errors_as_events(tmp_path: Path) -> None
 
     events = _sse_events(body)
     assert events[-1]["type"] == "error"
+    assert events[-1]["code"] == "invalid_input"
     assert "不能用于波段研究" in str(events[-1]["detail"])
+
+
+def test_overview_stream_marks_unexpected_failures_as_internal(tmp_path: Path) -> None:
+    class FailingService:
+        def overview(self, config, progress_callback=None):
+            del config, progress_callback
+            raise RuntimeError("/private/secret/duckdb catalog error")
+
+    app = create_app(
+        market_data_store=_store(tmp_path),
+        auto_sync_enabled=False,
+        swing_research_service=FailingService(),
+    )
+    with TestClient(app) as client:
+        with client.stream(
+            "POST",
+            "/api/v1/swing-research/overview/stream",
+            json={"reversal_multiples": [2.0], "min_bars": 1},
+        ) as response:
+            assert response.status_code == 200
+            body = "".join(response.iter_text())
+
+    event = _sse_events(body)[-1]
+    assert event["type"] == "error"
+    assert event["code"] == "internal_error"
+    assert "/private/secret" not in str(event["detail"])

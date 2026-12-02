@@ -187,9 +187,14 @@ def _stream_events(
             if persist is not None:
                 outcome["history_id"] = persist(data)
         except ValueError as exc:
+            outcome["error_code"] = "invalid_input"
             outcome["error"] = str(exc)
         except Exception as exc:  # pragma: no cover - defensive
-            outcome["error"] = f"波段研究失败：{exc}"
+            # SSE 已经以 200 开了流，错误只能作为事件回传；至少把「参数错」和
+            # 「服务端故障」区分开，且不把异常原文（路径/SQL）发给浏览器。
+            logger.exception("波段研究流式任务失败", exc_info=exc)
+            outcome["error_code"] = "internal_error"
+            outcome["error"] = "波段研究服务暂时不可用，请稍后重试"
         finally:
             events.put(None)
 
@@ -210,7 +215,13 @@ def _stream_events(
         yield _sse(item)
 
     if "error" in outcome:
-        yield _sse({"type": "error", "detail": str(outcome["error"])})
+        yield _sse(
+            {
+                "type": "error",
+                "code": str(outcome.get("error_code") or "internal_error"),
+                "detail": str(outcome["error"]),
+            }
+        )
     else:
         event: dict[str, object] = {"type": "result", "data": outcome.get("data")}
         history_id = outcome.get("history_id")

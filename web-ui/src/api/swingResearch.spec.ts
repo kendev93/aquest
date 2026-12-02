@@ -107,6 +107,20 @@ describe('swing research API', () => {
     })
   })
 
+  it('maps an internal_error frame to a 503 instead of a validation error', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      sseResponse([
+        JSON.stringify({ type: 'error', code: 'internal_error', detail: '波段研究服务暂时不可用，请稍后重试' }),
+      ]),
+    )
+
+    await expect(runSwingIndicatorStudy({})).rejects.toMatchObject({
+      name: 'ApiError',
+      status: 503,
+      message: '波段研究服务暂时不可用，请稍后重试',
+    })
+  })
+
   it('fails loudly when the stream ends without a result', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(
       sseResponse([JSON.stringify({ type: 'progress', current: 2, total: 4, stage: '正在扫描' })]),

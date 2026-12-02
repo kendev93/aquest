@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import date
 from typing import Literal
 
@@ -19,6 +20,28 @@ from aquest.market_data.store import MarketDataStoreError
 from ._shared import _local_service, _resolved_vipdoc_path
 
 router = APIRouter(tags=["market-data"])
+logger = logging.getLogger(__name__)
+
+_LOCAL_DATA_UNAVAILABLE = "本地行情暂时不可用，请稍后重试"
+
+
+def _invalid_request(exc: ValueError) -> JSONResponse:
+    """参数/数据不合法是调用方能修的：保留业务文案，不给内部异常。"""
+
+    return JSONResponse(
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        content={"error": {"code": "invalid_local_data_request", "message": str(exc)}},
+    )
+
+
+def _unavailable(exc: BaseException) -> JSONResponse:
+    """IO / DuckDB 故障是服务端问题：记日志，但不要回显路径或 SQL。"""
+
+    logger.exception("读取本地行情失败", exc_info=exc)
+    return JSONResponse(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        content={"error": {"code": "local_data_unavailable", "message": _LOCAL_DATA_UNAVAILABLE}},
+    )
 
 
 @router.get("/local/instruments", response_model=None)
@@ -37,11 +60,10 @@ def local_instruments(
             page=page,
             page_size=page_size,
         )
-    except (OSError, ValueError, MarketDataStoreError, duckdb.Error) as exc:
-        return JSONResponse(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            content={"error": {"code": "local_data_error", "message": str(exc)}},
-        )
+    except ValueError as exc:
+        return _invalid_request(exc)
+    except (OSError, MarketDataStoreError, duckdb.Error) as exc:
+        return _unavailable(exc)
     payload = result.to_dict()
     return {
         "data": payload["items"],
@@ -87,9 +109,8 @@ def local_market_bars(
                 start_date=start_date,
                 end_date=end_date,
             )
-    except (OSError, ValueError, MarketDataStoreError, duckdb.Error) as exc:
-        return JSONResponse(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            content={"error": {"code": "local_data_error", "message": str(exc)}},
-        )
+    except ValueError as exc:
+        return _invalid_request(exc)
+    except (OSError, MarketDataStoreError, duckdb.Error) as exc:
+        return _unavailable(exc)
     return {"data": result.to_dict()}

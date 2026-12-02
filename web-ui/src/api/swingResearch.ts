@@ -71,6 +71,8 @@ interface StreamEvent {
   stage?: string
   data?: unknown
   detail?: string
+  /** 流已经开了 200，用 code 把参数错误和服务端故障分开。 */
+  code?: 'invalid_input' | 'internal_error'
   /** 只有第二步有：这次研究被存成的历史记录 id。 */
   history_id?: string
 }
@@ -116,6 +118,7 @@ async function streamRequest<T>(
   let result: T | null = null
   let historyId: string | null = null
   let failure: string | null = null
+  let failureStatus = 400
 
   const handle = (frame: string): void => {
     const line = frame.split('\n').find((item) => item.startsWith('data: '))
@@ -135,6 +138,7 @@ async function streamRequest<T>(
       historyId = typeof event.history_id === 'string' && event.history_id ? event.history_id : null
     } else if (event.type === 'error') {
       failure = event.detail ?? '波段研究失败，请检查参数后重试。'
+      failureStatus = event.code === 'internal_error' ? 503 : 400
     }
   }
 
@@ -151,7 +155,7 @@ async function streamRequest<T>(
   }
   handle(buffer)
 
-  if (failure !== null) throw new ApiError(failure, 400)
+  if (failure !== null) throw new ApiError(failure, failureStatus)
   if (result === null) throw new ApiError('波段研究没有返回结果，请重试。', 500)
   return { data: result, historyId }
 }
