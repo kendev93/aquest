@@ -1908,3 +1908,45 @@ def test_full_period_backfill_failure_writes_a_reason(tmp_path) -> None:
     annual = updated["annual_candidate"]
     assert annual["metrics"]["full_period"] is None
     assert annual["metrics"]["full_period_error"] == "replay_failed"
+
+
+def test_incremental_run_reports_the_four_phase_timings(tmp_path) -> None:
+    class WithDurations(FakeIndividualResearchService):
+        def run(self, config, progress_callback=None, abort_check=None):
+            result = super().run(config, progress_callback, abort_check)
+            result["stage_durations_seconds"] = {"risk_search": 0.012, "total": 0.02}
+            return result
+
+    store = DuckDbMarketDataStore(tmp_path / "phase-timings.duckdb")
+    store.replace_local_bars("SH", "600000", "stock", _bars("2020-01-01", 60))
+    pool_store = DuckDbStrategyPoolStore(store)
+    pool_store.initialize()
+    service = MarketStrategyPoolService(
+        store=store,
+        adapter=DuckDbMarketDataAdapter(store),
+        individual_service=WithDurations(),
+        pool_store=pool_store,
+        portfolio_service=FakePortfolioBacktestService(),
+    )
+    progress: list[dict[str, object]] = []
+    written: list[dict[str, object]] = []
+
+    result = service.run(
+        {"mode": "full", "risk_trials": 1_000, "horizon": 5},
+        job_id="phase-timings",
+        progress_callback=lambda _current, _total, _phase, metadata: progress.append(
+            dict(metadata)
+        ),
+        entry_writer=written.append,
+    )
+
+    phases = result["phase_durations_ms"]
+    assert set(phases) == {
+        "risk_search_ms",
+        "replacement_review_ms",
+        "progress_report_ms",
+        "persist_wait_ms",
+    }
+    assert phases["risk_search_ms"]["p50_ms"] >= 12
+    assert phases["persist_wait_ms"]["count"] >= 1
+    assert any("phase_durations_ms" in item for item in progress)

@@ -51,6 +51,7 @@ from aquest.screening.rules import RuleGroup
 from aquest.strategy_discovery.candidates import DEFAULT_MAX_HOLD_DAYS
 from aquest.strategy_discovery.catalog import IndicatorCatalog, default_indicator_catalog
 from aquest.strategy_discovery.evaluation_budget import EvaluationWorkerBudget
+from aquest.strategy_pool.phase_timing import PhaseTimings
 from aquest.web.schemas.screening import RuleGroupRequest
 
 from .quality import (
@@ -302,7 +303,9 @@ class _PoolProgressCoordinator:
         reused_symbols: int = 0,
         deferred_symbols: int = 0,
         next_eligible_date: str | None = None,
+        timings: PhaseTimings | None = None,
     ) -> None:
+        self._timings = timings
         self._total_symbols = total_symbols
         # 本轮被"还没够格"挡在队列外的标的：不占进度也不占预计时间，但要说清哪天回来。
         self._deferred_symbols = deferred_symbols
@@ -471,8 +474,20 @@ class _PoolProgressCoordinator:
             self._last_emit_at = time.monotonic()
 
     def _emit(self, current: int, phase: str, metadata: Mapping[str, object]) -> None:
-        if self._callback is not None:
-            self._callback(current, self._total_work, phase, metadata)
+        if self._callback is None:
+            return
+        payload = dict(metadata)
+        if self._timings is not None:
+            snapshot = self._timings.snapshot()
+            if snapshot:
+                payload["phase_durations_ms"] = snapshot
+        measurement = (
+            self._timings.measure("progress_report_ms")
+            if self._timings is not None
+            else nullcontext()
+        )
+        with measurement:
+            self._callback(current, self._total_work, phase, payload)
 
 
 class MarketStrategyPoolService:
@@ -533,6 +548,7 @@ class MarketStrategyPoolService:
         previous_market_fingerprint: str,
         progress: _TickerProgress,
         abort_check: Callable[[], bool] | None,
+        timings: PhaseTimings,
     ) -> tuple[dict[str, object], dict[str, object] | None]:
         registration = (
             self._evaluation_worker_budget.stock()
@@ -619,6 +635,9 @@ class MarketStrategyPoolService:
             # 无从回答。逐股一行 INFO：量小、可 grep，是后续优化取舍的依据。
             stage_durations = result.get("stage_durations_seconds")
             if isinstance(stage_durations, Mapping):
+                risk_seconds = stage_durations.get("risk_search")
+                if isinstance(risk_seconds, (int, float)):
+                    timings.record("risk_search_ms", float(risk_seconds) * 1000)
                 logger.info(
                     "个股研究阶段耗时（秒）%s:%s %s: %s",
                     ref.market,
@@ -817,6 +836,7 @@ class MarketStrategyPoolService:
         progress_callback: PoolProgressCallback | None,
         abort_check: Callable[[], bool] | None,
         entry_writer: PoolEntryWriter | None,
+        timings: PhaseTimings,
     ) -> tuple[int, int, int, list[dict[str, str]], int]:
         total = len(refs)
         post_launch = post_launch_summaries or {}
@@ -830,6 +850,7 @@ class MarketStrategyPoolService:
             next_eligible_date=min(deferred).isoformat() if deferred else None,
             callback=progress_callback,
             maximum_workers=self._max_pool_workers,
+            timings=timings,
         )
         errors: list[dict[str, str]] = []
         completed = 0
@@ -914,27 +935,28 @@ class MarketStrategyPoolService:
                                 if entry_writer is not None:
                                     entry_writer(updated)
                                 elif self._pool_store is not None:
-                                    self._pool_store.upsert_automatic(
-                                        market=ref.market,
-                                        code=ref.code,
-                                        name=str(updated["name"]),
-                                        annual_candidate=cast(
-                                            dict[str, object] | None,
-                                            updated["annual_candidate"],
-                                        ),
-                                        sharpe_candidate=cast(
-                                            dict[str, object] | None,
-                                            updated["sharpe_candidate"],
-                                        ),
-                                        data_fingerprint=str(updated["data_fingerprint"]),
-                                        market_fingerprint=str(updated["market_fingerprint"]),
-                                        config_fingerprint=str(updated["config_fingerprint"]),
-                                        source_job_id=job_id,
-                                        benchmark=cast(
-                                            Mapping[str, object] | None,
-                                            updated.get("benchmark"),
-                                        ),
-                                    )
+                                    with timings.measure("persist_wait_ms"):
+                                        self._pool_store.upsert_automatic(
+                                            market=ref.market,
+                                            code=ref.code,
+                                            name=str(updated["name"]),
+                                            annual_candidate=cast(
+                                                dict[str, object] | None,
+                                                updated["annual_candidate"],
+                                            ),
+                                            sharpe_candidate=cast(
+                                                dict[str, object] | None,
+                                                updated["sharpe_candidate"],
+                                            ),
+                                            data_fingerprint=str(updated["data_fingerprint"]),
+                                            market_fingerprint=str(updated["market_fingerprint"]),
+                                            config_fingerprint=str(updated["config_fingerprint"]),
+                                            source_job_id=job_id,
+                                            benchmark=cast(
+                                                Mapping[str, object] | None,
+                                                updated.get("benchmark"),
+                                            ),
+                                        )
                                 metrics_backfilled = True
                         if (
                             prior is not None
@@ -1089,6 +1111,7 @@ class MarketStrategyPoolService:
                         previous_market_fingerprint="",
                         progress=ticker_progress,
                         abort_check=abort_check,
+                        timings=timings,
                     )
                     active[future] = (index, ref)
                     next_index += 1
@@ -1117,14 +1140,15 @@ class MarketStrategyPoolService:
                         ) -> bool:
                             return self._replacement_is_worse(new, old, objective, comparisons)
 
-                        if (
-                            prior is not None
-                            and prior[1] == config_fingerprint
-                            and prior[2] in {"ready", "partial"}
-                        ):
-                            record = _keep_better_automatic_candidates(
-                                record, previous, is_worse=is_worse
-                            )
+                        with timings.measure("replacement_review_ms"):
+                            if (
+                                prior is not None
+                                and prior[1] == config_fingerprint
+                                and prior[2] in {"ready", "partial"}
+                            ):
+                                record = _keep_better_automatic_candidates(
+                                    record, previous, is_worse=is_worse
+                                )
                         if entry_writer is not None:
                             change = _research_change(record, previous, comparisons)
                             entry_writer({**record, "_research_change": change})
@@ -1221,6 +1245,16 @@ class MarketStrategyPoolService:
         entry_writer: PoolEntryWriter | None = None,
         research_snapshot_reader: Callable[[], Mapping[str, object]] | None = None,
     ) -> dict[str, object]:
+        timings = PhaseTimings()
+        timed_writer: PoolEntryWriter | None = None
+        if entry_writer is not None:
+            original_writer = entry_writer
+
+            def _timed_writer(item: Mapping[str, object]) -> None:
+                with timings.measure("persist_wait_ms"):
+                    original_writer(item)
+
+            timed_writer = _timed_writer
         mode = str(payload.get("mode") or "full")
         if mode not in {"full", "single", "signals", "portfolio"}:
             raise ValueError("策略池任务范围无效")
@@ -1283,8 +1317,8 @@ class MarketStrategyPoolService:
                 raise ValueError("只有全市场任务支持清空重建")
             if abort_check is not None and abort_check():
                 raise TaskCancelledError("全市场策略池研究已取消")
-            if entry_writer is not None:
-                entry_writer({"reset": True})
+            if timed_writer is not None:
+                timed_writer({"reset": True})
             elif self._pool_store is not None:
                 self._pool_store.persist_worker_entry({"reset": True}, source_job_id=job_id)
             else:
@@ -1441,7 +1475,8 @@ class MarketStrategyPoolService:
                 deferred=deferred,
                 progress_callback=progress_callback,
                 abort_check=abort_check,
-                entry_writer=entry_writer,
+                entry_writer=timed_writer,
+                timings=timings,
             )
             skipped += reused_count
         else:
@@ -1473,10 +1508,11 @@ class MarketStrategyPoolService:
                     previous_market_fingerprint="",
                     progress=ticker_progress,
                     abort_check=abort_check,
+                    timings=timings,
                 )
                 saved_to_pool = False
-                if entry_writer is not None:
-                    entry_writer(_record)
+                if timed_writer is not None:
+                    timed_writer(_record)
                     saved_to_pool = True
                 elif self._pool_store is not None:
                     annual_candidate = _record.get("annual_candidate")
@@ -1527,8 +1563,8 @@ class MarketStrategyPoolService:
                     "config_fingerprint": config_fingerprint,
                     "source_job_id": job_id,
                 }
-                if entry_writer is not None:
-                    entry_writer(checkpoint)
+                if timed_writer is not None:
+                    timed_writer(checkpoint)
                     saved_to_pool = True
                 elif self._pool_store is not None:
                     self._pool_store.persist_worker_entry(checkpoint, source_job_id=job_id)
@@ -1559,6 +1595,7 @@ class MarketStrategyPoolService:
             "skipped_symbols": skipped,
             "failed_symbols": failed,
             "full_period_failures": metrics_failed,
+            "phase_durations_ms": timings.snapshot(),
             # 排期出去的历史样本不足标的：本轮不占队列，但用户得知道它们哪天回来，
             # 否则「需重算 0 只」看着像任务什么都不用做（2026-10-19 用户要求）。
             "deferred_symbols": len(deferred),
