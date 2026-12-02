@@ -81,6 +81,7 @@ from .app_settings import (
     _resolve_strategy_tracking_interval,
     _resolve_strategy_worker_token,
 )
+from .body_limit import BodySizeLimitMiddleware
 
 logger = logging.getLogger(__name__)
 
@@ -508,6 +509,7 @@ def create_app(
     app.state.strategy_tracking_interval_seconds = selected_tracking_interval
     app.state.database_maintenance_service = selected_maintenance_service
     app.state.database_maintenance_result = None
+    app.add_middleware(BodySizeLimitMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],

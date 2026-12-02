@@ -140,6 +140,14 @@ class DuckDbHistoryStore(
                 for row in batch:
                     yield dict(zip(columns, row, strict=True))
 
+    def count_history_rows(self, table: str) -> int:
+        """Count rows without materialising the table (backup manifest)."""
+
+        _require_asset_table(table)
+        with self._asset_read(table) as connection:
+            row = connection.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()
+        return int(row[0]) if row is not None else 0
+
     def insert_history_rows(
         self,
         table: str,

@@ -65,8 +65,9 @@ class ExportSummary:
     schema_version: int
 
     def to_dict(self) -> dict[str, object]:
+        # 不把服务器上的临时路径回给浏览器：下载 URL 已经能定位文件，
+        # 路径只会泄露内部目录布局。
         return {
-            "path": str(self.path),
             "counts": dict(self.counts),
             "bytes_written": self.bytes_written,
             "schema_version": self.schema_version,

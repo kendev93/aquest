@@ -880,3 +880,18 @@ def test_unexpected_job_failure_does_not_expose_internal_stack_trace() -> None:
     assert state["status"] == "failed"
     assert "secret implementation detail" not in state["error"]
     assert "Traceback" not in str(state)
+
+
+def test_oversized_request_body_is_rejected_before_json_parsing() -> None:
+    app = create_app(engine=EmptyEngine(), auto_sync_enabled=False)
+    body = b"x" * (16 * 1024 * 1024 + 1)
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/v1/formula-screen/jobs",
+            content=body,
+            headers={"content-type": "application/json"},
+        )
+
+    assert response.status_code == 413
+    assert response.json()["error"]["code"] == "payload_too_large"

@@ -995,6 +995,9 @@ class DuckDbMarketDataStore(_DuckDbStoreBase):
     ) -> tuple[int, int]:
         return self._history.insert_history_rows(table, rows, batch_size=batch_size)
 
+    def count_history_rows(self, table: str) -> int:
+        return self._history.count_history_rows(table)
+
     def read_indicator_cache(
         self,
         *,

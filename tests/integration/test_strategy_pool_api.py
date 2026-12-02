@@ -1183,3 +1183,14 @@ def test_job_status_poll_is_cached_and_survives_state_db_lock(monkeypatch) -> No
     monkeypatch.setattr(router, "_pool_job_state", locked)
     assert router._cached_pool_job_state("job-1", request) is first
     router._job_state_cache.clear()
+
+
+def test_entry_paths_reject_invalid_market_and_code(tmp_path) -> None:
+    app = create_app(market_data_store=_store(tmp_path), auto_sync_enabled=False)
+
+    with TestClient(app) as client:
+        bad_market = client.get("/api/v1/strategy-pool/entries/XX/600000/detail")
+        bad_code = client.get("/api/v1/strategy-pool/entries/SH/60000/detail")
+
+    assert bad_market.status_code == 422
+    assert bad_code.status_code == 422

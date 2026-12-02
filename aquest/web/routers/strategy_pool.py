@@ -7,11 +7,11 @@ from collections.abc import Mapping, Sequence
 from datetime import date, datetime, time, timedelta
 from threading import Lock
 from time import monotonic
-from typing import Any, Literal, cast
+from typing import Annotated, Any, Literal, cast
 from zoneinfo import ZoneInfo
 
 import duckdb
-from fastapi import APIRouter, HTTPException, Query, Request, status
+from fastapi import APIRouter, HTTPException, Path, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from aquest.backtest.trades import count_closed_trades
@@ -31,6 +31,10 @@ from ._errors import store_guard
 
 router = APIRouter(prefix="/strategy-pool", tags=["strategy-pool"])
 JOB_DESCRIPTION = "全市场策略池研究"
+
+MarketPath = Annotated[Literal["SH", "SZ"], Path(description="交易所：SH 或 SZ")]
+CodePath = Annotated[str, Path(pattern=r"^\d{6}$", description="6 位证券代码")]
+VersionIdPath = Annotated[str, Path(min_length=1, max_length=64)]
 
 
 class PoolJobRequest(BaseModel):
@@ -491,7 +495,7 @@ def add_focus_member(payload: FocusMemberRequest, request: Request) -> dict[str,
 
 
 @router.delete("/focus/{market}/{code}")
-def remove_focus_member(market: str, code: str, request: Request) -> dict[str, object]:
+def remove_focus_member(market: MarketPath, code: CodePath, request: Request) -> dict[str, object]:
     """取消关注；没有关注过的代码同样幂等返回当前名单。"""
 
     try:
@@ -801,8 +805,8 @@ def cancel_strategy_pool_job(job_id: str, request: Request) -> dict[str, object]
 
 @router.post("/entries/{market}/{code}/overrides/{objective}")
 def update_strategy_pool_override(
-    market: str,
-    code: str,
+    market: MarketPath,
+    code: CodePath,
     objective: str,
     payload: PoolCandidateRequest,
     request: Request,
@@ -823,8 +827,8 @@ def update_strategy_pool_override(
 
 @router.delete("/entries/{market}/{code}/overrides/{objective}")
 def clear_strategy_pool_override(
-    market: str,
-    code: str,
+    market: MarketPath,
+    code: CodePath,
     objective: str,
     request: Request,
 ) -> dict[str, object]:
@@ -838,7 +842,7 @@ __all__ = ["router"]
 
 
 @router.get("/entries/{market}/{code}/detail")
-def pool_detail(market: str, code: str, request: Request) -> dict[str, object]:
+def pool_detail(market: MarketPath, code: CodePath, request: Request) -> dict[str, object]:
     item = _entry_or_404(market, code, request)
     tracks = PoolTrackingStore(_market_store(request))
     return {
@@ -859,9 +863,9 @@ def pool_detail(market: str, code: str, request: Request) -> dict[str, object]:
 
 @router.get("/entries/{market}/{code}/versions/{version_id}")
 def pool_version(
-    market: str,
-    code: str,
-    version_id: str,
+    market: MarketPath,
+    code: CodePath,
+    version_id: VersionIdPath,
     request: Request,
 ) -> dict[str, object]:
     """选中版本的完整内容（含买卖规则与风控配置）；列表接口不再携带。"""
@@ -1095,9 +1099,9 @@ def _window_stats(points: Sequence[Mapping[str, object]]) -> tuple[float | None,
 
 @router.get("/entries/{market}/{code}/versions/{version_id}/curve")
 def pool_curve(
-    market: str,
-    code: str,
-    version_id: str,
+    market: MarketPath,
+    code: CodePath,
+    version_id: VersionIdPath,
     request: Request,
     range_key: PoolCurveRange = Query("all", alias="range"),
 ) -> dict[str, object]:
@@ -1233,9 +1237,9 @@ def pool_curve(
 
 @router.get("/entries/{market}/{code}/versions/{version_id}/trades")
 def pool_trades(
-    market: str,
-    code: str,
-    version_id: str,
+    market: MarketPath,
+    code: CodePath,
+    version_id: VersionIdPath,
     request: Request,
     offset: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=200),

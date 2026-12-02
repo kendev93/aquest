@@ -10,14 +10,13 @@ from __future__ import annotations
 import logging
 import shutil
 import tempfile
-from collections.abc import Iterator
 from pathlib import Path
 
 from fastapi import APIRouter, File, Request, UploadFile, status
 from fastapi.responses import FileResponse, JSONResponse
 from starlette.background import BackgroundTask
 
-from aquest.market_data.store import DuckDbMarketDataStore, MarketDataStoreError
+from aquest.market_data.store import MarketDataStoreError
 from aquest.market_data.store_history import ASSET_TABLES
 from aquest.market_data.transfer import (
     default_export_name,
@@ -54,14 +53,10 @@ def data_transfer_manifest(request: Request) -> dict[str, object] | JSONResponse
 
     store = _store(request)
     try:
-        counts = {table: sum(1 for _ in _rows(store, table)) for table in ASSET_TABLES}
+        counts = {table: store.count_history_rows(table) for table in ASSET_TABLES}
     except (MarketDataStoreError, OSError, RuntimeError) as exc:
         return _error("data_manifest_failed", _message(exc), status.HTTP_503_SERVICE_UNAVAILABLE)
     return {"data": {"counts": counts, "total": sum(counts.values())}}
-
-
-def _rows(store: DuckDbMarketDataStore, table: str) -> Iterator[dict[str, object]]:
-    return store.iter_history_rows(table)
 
 
 @router.get("/export", response_model=None)
