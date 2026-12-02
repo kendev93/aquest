@@ -24,6 +24,7 @@ import pandas as pd
 
 from .day_format import classify_board
 from .maintenance import cleanup_database_backups, create_database_backup
+from .maintenance_lock import shared_write_lock
 from .models import (
     BacktestHistoryType,
     DataStoreStatus,
@@ -433,25 +434,27 @@ class _DuckDbStoreBase:
 
     @contextmanager
     def write_transaction(self) -> Iterator[duckdb.DuckDBPyConnection]:
-        """一个连接上跑完一个写事务；是否要与其他写者互斥由调用方自己套 `_WRITE_LOCK`。"""
+        """一个连接上跑完一个写事务；跨进程还要与整理换库互斥。"""
 
-        connection = self._connect()
-        connection.execute("BEGIN TRANSACTION")
-        try:
-            yield connection
-            connection.execute("COMMIT")
-        except BaseException:
-            connection.execute("ROLLBACK")
-            raise
-        finally:
-            connection.close()
+        with shared_write_lock(self.database_path):
+            connection = self._connect()
+            connection.execute("BEGIN TRANSACTION")
+            try:
+                yield connection
+                connection.execute("COMMIT")
+            except BaseException:
+                connection.execute("ROLLBACK")
+                raise
+            finally:
+                connection.close()
 
     @contextmanager
     def locked_write_connection(self) -> Iterator[duckdb.DuckDBPyConnection]:
         """进程内互斥的写连接，不隐式开事务；适合单条自动提交语句。"""
 
-        with _WRITE_LOCK, self._connect() as connection:
-            yield connection
+        with _WRITE_LOCK, shared_write_lock(self.database_path):
+            with self._connect() as connection:
+                yield connection
 
     @contextmanager
     def locked_write_transaction(self) -> Iterator[duckdb.DuckDBPyConnection]:

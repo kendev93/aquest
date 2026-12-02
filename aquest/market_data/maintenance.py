@@ -17,6 +17,12 @@ from typing import Literal, Protocol
 
 import duckdb
 
+from .maintenance_lock import (
+    DEFAULT_LOCK_WAIT_SECONDS,
+    MaintenanceBusy,
+    exclusive_maintenance_lock,
+)
+
 logger = logging.getLogger(__name__)
 
 BACKUP_RETENTION_DAYS = 3
@@ -261,6 +267,7 @@ def swap_in_compacted_database(
     validate: Callable[[Path], object],
     retention_days: int = BACKUP_RETENTION_DAYS,
     now: datetime | None = None,
+    lock_wait_seconds: float = DEFAULT_LOCK_WAIT_SECONDS,
 ) -> Path | None:
     """Replace the database with an already-validated compacted copy.
 
@@ -280,37 +287,40 @@ def swap_in_compacted_database(
     path = Path(database_path).expanduser()
     temp = Path(temp_path)
     backup_path = _backup_target(path, now)
-    try:
-        os.link(path, backup_path)
-    except OSError:
-        logger.info("文件系统不支持硬链接，回退为整库拷贝备份: %s", path)
-        shutil.copy2(path, backup_path)
+    # 换文件期间不允许第二个写者仍持有旧 inode：所有写会话都持有同一把共享锁，
+    # 这里拿不到排他锁就直接跳过，而不是把别人的写入悄悄丢掉。
+    with exclusive_maintenance_lock(path, wait_seconds=lock_wait_seconds):
+        try:
+            os.link(path, backup_path)
+        except OSError:
+            logger.info("文件系统不支持硬链接，回退为整库拷贝备份: %s", path)
+            shutil.copy2(path, backup_path)
 
-    os.replace(temp, path)
-    try:
-        validate(path)
-    except (OSError, duckdb.Error, RuntimeError, ValueError):
-        if backup_path.is_file():
-            shutil.copy2(backup_path, path)
-        raise
+        os.replace(temp, path)
+        try:
+            validate(path)
+        except (OSError, duckdb.Error, RuntimeError, ValueError):
+            if backup_path.is_file():
+                shutil.copy2(backup_path, path)
+            raise
 
-    if retention_days <= 0:
-        backup_path.unlink(missing_ok=True)
-        return None
+        if retention_days <= 0:
+            backup_path.unlink(missing_ok=True)
+            return None
 
-    created_timestamp = _utc_now(now).timestamp()
-    try:
-        os.utime(backup_path, (created_timestamp, created_timestamp))
-    except OSError:
-        logger.warning("备份时间戳写入失败: %s", backup_path, exc_info=True)
-    state_path = path.with_name("state.duckdb")
-    cleanup_database_backups(
-        path,
-        retention_days=retention_days,
-        now=now,
-        state_database_path=state_path if state_path.is_file() else None,
-    )
-    return backup_path
+        created_timestamp = _utc_now(now).timestamp()
+        try:
+            os.utime(backup_path, (created_timestamp, created_timestamp))
+        except OSError:
+            logger.warning("备份时间戳写入失败: %s", backup_path, exc_info=True)
+        state_path = path.with_name("state.duckdb")
+        cleanup_database_backups(
+            path,
+            retention_days=retention_days,
+            now=now,
+            state_database_path=state_path if state_path.is_file() else None,
+        )
+        return backup_path
 
 
 def resolve_backup_retention_days(raw: str | None = None) -> int:
@@ -621,6 +631,33 @@ class DatabaseMaintenanceService:
                 backup_path=str(backup_path) if backup_path else None,
                 deleted_backups=deleted_backups,
                 duration_seconds=duration,
+            )
+        except MaintenanceBusy as exc:
+            # 有别的写者时跳过文件级替换：这不是整理失败，也不该把记录写成 failed。
+            finished_at = _utc_now(self._clock())
+            self._write_record(
+                {
+                    **record,
+                    "version": MAINTENANCE_RECORD_VERSION,
+                    "status": "skipped",
+                    "reason": "busy",
+                    "last_checked_at": finished_at.isoformat(),
+                    "trigger": trigger,
+                    "duration_seconds": max(0.0, time.perf_counter() - started),
+                    "temp_path": None,
+                }
+            )
+            logger.info("DuckDB 整理跳过：%s", exc)
+            return self._result(
+                status="skipped",
+                reason="busy",
+                before_size_bytes=before_size_bytes,
+                after_size_bytes=before_size_bytes,
+                trigger=trigger,
+                started_at=started_at,
+                finished_at=finished_at.isoformat(),
+                deleted_backups=deleted_backups,
+                duration_seconds=max(0.0, time.perf_counter() - started),
             )
         except Exception as exc:  # noqa: BLE001 - maintenance must not take the app down
             finished_at = _utc_now(self._clock())
