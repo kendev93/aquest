@@ -14,6 +14,7 @@ import logging
 import os
 from collections import Counter
 from collections.abc import Callable
+from threading import local
 from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 __all__ = [
@@ -22,6 +23,8 @@ __all__ = [
     "fast_sim_stats",
     "njit",
     "record_outcome",
+    "last_outcome",
+    "classify_outcome",
 ]
 
 _F = TypeVar("_F", bound=Callable[..., Any])
@@ -29,6 +32,25 @@ _F = TypeVar("_F", bound=Callable[..., Any])
 _LOGGER = logging.getLogger(__name__)
 _OUTCOMES: Counter[str] = Counter()
 _WARNED: set[str] = set()
+_LAST_OUTCOMES = local()
+
+#: 这些回退是「形态本身不在内核覆盖范围内」或「明确拒绝有损转换」，属于正常
+#: 执行路径；只有 kernel_error 才是本该支持却抛了异常，需要单独盯。
+UNSUPPORTED_OUTCOMES = frozenset(
+    {
+        "disabled",
+        "no_numba",
+        "empty",
+        "no_positions",
+        "too_many_cells",
+        "too_many_trade_rows",
+        "checkpoint_unsupported",
+        "unsupported_inputs",
+        "details_requested",
+        "fitness_filter",
+        "abort_check",
+    }
+)
 
 try:  # pragma: no cover - 取决于环境是否安装 numba
     from numba import njit as _numba_njit
@@ -78,10 +100,34 @@ def record_outcome(path: str, outcome: str) -> None:
 
     key = f"{path}:{outcome}"
     _OUTCOMES[key] += 1
+    values = getattr(_LAST_OUTCOMES, "values", None)
+    if values is None:
+        values = {}
+        _LAST_OUTCOMES.values = values
+    values[path] = outcome
     if outcome == "hit" or key in _WARNED:
         return
     _WARNED.add(key)
     _LOGGER.warning("Numba 内核回退：%s（同类原因只告警一次）", key)
+
+
+def last_outcome(path: str) -> str | None:
+    """本次调用（当前线程）最后一次内核命中/回退原因。"""
+
+    values = getattr(_LAST_OUTCOMES, "values", None)
+    return values.get(path) if values else None
+
+
+def classify_outcome(outcome: str | None) -> str:
+    """把回退原因分成 hit / unsupported（明确路径）/ error（异常）。"""
+
+    if outcome == "hit":
+        return "hit"
+    if outcome is None:
+        return "unknown"
+    if outcome == "kernel_error":
+        return "error"
+    return "unsupported" if outcome in UNSUPPORTED_OUTCOMES else "error"
 
 
 def fast_sim_stats(*, reset: bool = False) -> dict[str, int]:

@@ -833,3 +833,45 @@ def test_empty_context_is_skipped_instead_of_crashing_the_kernel(
     )
 
     assert result is not None
+
+
+def test_engine_and_fallback_reason_are_recorded_without_converging_paths(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """两条生产路径都保留，但本次到底走哪条、为什么回退要能查出来。"""
+
+    from aquest.jit import classify_outcome, last_outcome
+
+    assert classify_outcome("hit") == "hit"
+    assert classify_outcome("kernel_error") == "error"
+    assert classify_outcome("checkpoint_unsupported") == "unsupported"
+    assert classify_outcome("details_requested") == "unsupported"
+
+    contexts = [make_context("600000", 41)]
+    dates = global_dates(contexts)
+    config = make_config()
+    service = _SimService()
+
+    monkeypatch.setenv("AQUEST_FAST_SIM", "1")
+    kernel = run_sim(service, contexts, dates, config, ranked=False)
+    assert kernel["engine"] == "numba_fast_sim"
+    assert kernel["engine_outcome"] == "hit"
+    assert last_outcome("portfolio") == "hit"
+
+    monkeypatch.setenv("AQUEST_FAST_SIM", "0")
+    python = run_sim(service, contexts, dates, config, ranked=False)
+    assert python["engine"] == "python_state_machine"
+    assert python["engine_outcome"] == "disabled"
+    assert python["engine_outcome_kind"] == "unsupported"
+
+    detailed = service._simulate(
+        contexts,
+        dates,
+        config,
+        None,
+        include_details=True,
+        data_fingerprint="test",
+    )
+    assert detailed["engine"] == "python_state_machine"
+    assert detailed["engine_outcome"] == "details_requested"
+    assert detailed["engine_outcome_kind"] == "unsupported"

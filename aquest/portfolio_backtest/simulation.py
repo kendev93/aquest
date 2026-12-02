@@ -207,7 +207,14 @@ class PortfolioSimulationMixin(_PortfolioServiceState):
                 lightweight=lightweight,
             )
             if fast_result is not None:
-                return fast_result
+                # 保留两条生产路径，只记录本次实际用的是哪条；不把 Python
+                # 实现删掉（拼接卖出原因等形态明确需要它）。
+                return {
+                    **fast_result,
+                    "engine": "numba_fast_sim",
+                    "engine_outcome": "hit",
+                    "engine_outcome_kind": "hit",
+                }
 
         by_symbol = {context.symbol: context for context in contexts}
         start_index = 0
@@ -389,7 +396,13 @@ class PortfolioSimulationMixin(_PortfolioServiceState):
             else {"as_of": None, "ranking_value": config.ranking_value, "total": 0, "rows": []}
         )
 
+        from aquest.jit import classify_outcome, last_outcome
+
+        outcome = last_outcome("portfolio")
         return {
+            "engine": "python_state_machine",
+            "engine_outcome": outcome,
+            "engine_outcome_kind": classify_outcome(outcome),
             "cash": cash,
             "equity": equity,
             "states": states,
