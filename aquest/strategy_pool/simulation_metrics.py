@@ -4,9 +4,9 @@
 避免同一口径在展示层再分叉。基准序列允许带一个早于首个净值日的期初点，
 区间与阶段收益都从同一窗口起点取基准，保证「同期」是同一个窗口。
 
-年化与比率类指标（年化收益、波动、夏普、Sortino、Calmar、Beta、信息比率、
-捕获率）至少需要 20 个净值日样本，样本更短时返回 None，展示层只显示回撤类
-与原始分布，不拿几天的噪声冒充统计结论。
+波动、夏普、Sortino、Calmar、Beta、相关系数、信息比率、捕获率等统计类指标
+至少需要 20 个净值日样本，样本更短时返回 None，不拿几天的噪声冒充统计结论；
+年化收益按当前样本机械折算但始终带出样本天数，回撤类与原始分布不受门槛限制。
 """
 
 from __future__ import annotations
@@ -365,22 +365,22 @@ def _relative(
         return empty
     strategy = [pair[0] for pair in pairs]
     bench = [pair[1] for pair in pairs]
-    mean_strategy = statistics.fmean(strategy)
-    mean_bench = statistics.fmean(bench)
-    variance_bench = statistics.variance(bench)
-    covariance = sum(
-        (left - mean_strategy) * (right - mean_bench)
-        for left, right in zip(strategy, bench, strict=True)
-    ) / (len(pairs) - 1)
-    beta = covariance / variance_bench if variance_bench > 0 else None
-    correlation = None
-    strategy_variance = statistics.variance(strategy)
-    if strategy_variance > 0 and variance_bench > 0:
-        correlation = covariance / math.sqrt(strategy_variance * variance_bench)
     gated = len(pairs) >= RISK_SAMPLE_MIN_DAYS
+    beta = correlation = None
     tracking_error = information_ratio = up_capture = down_capture = None
     alpha = treynor = None
     if gated:
+        mean_strategy = statistics.fmean(strategy)
+        mean_bench = statistics.fmean(bench)
+        variance_bench = statistics.variance(bench)
+        covariance = sum(
+            (left - mean_strategy) * (right - mean_bench)
+            for left, right in zip(strategy, bench, strict=True)
+        ) / (len(pairs) - 1)
+        beta = covariance / variance_bench if variance_bench > 0 else None
+        strategy_variance = statistics.variance(strategy)
+        if strategy_variance > 0 and variance_bench > 0:
+            correlation = covariance / math.sqrt(strategy_variance * variance_bench)
         if beta is not None:
             alpha = (mean_strategy - beta * mean_bench) * TRADING_DAYS_PER_YEAR
             if beta != 0:

@@ -94,8 +94,8 @@ def test_detail_metrics_cover_trading_risk_ranges_and_stages():
 
     relative = result["relative"]
     assert relative["days"] == 3
-    assert relative["beta"] is not None
-    assert relative["correlation"] is not None
+    # 贝塔、相关系数与跟踪误差同一条 20 日门槛：3 天的噪声不展示。
+    assert relative["beta"] is None and relative["correlation"] is None
     assert relative["excess_max_drawdown"] is not None
     assert relative["tracking_error"] is None
     assert relative["information_ratio"] is None
@@ -122,6 +122,40 @@ def test_detail_metrics_cover_trading_risk_ranges_and_stages():
     assert stages["5d"]["days"] == 2
     assert stages["5d"]["start"] == "2026-11-24"
     assert stages["5d"]["strategy"] == pytest.approx(0.05)
+
+
+def test_relative_metrics_unlock_at_twenty_aligned_days():
+    """满 20 个对齐交易日后，贝塔、相关系数与跟踪误差一起给出数值。"""
+
+    days = [date(2026, 1, 5) + timedelta(days=index) for index in range(20)]
+    equity = []
+    value = 100.0
+    for index, day in enumerate(days):
+        value *= 1 + (0.006 if index % 3 else -0.002)
+        equity.append({"date": day.isoformat(), "value": value})
+    totals = [4.0]
+    for index in range(20):
+        totals.append(totals[-1] * (1 + (0.004 if index % 4 else -0.003)))
+    benchmark = {
+        "dates": [(days[0] - timedelta(days=1)).isoformat(), *(day.isoformat() for day in days)],
+        "totals": totals,
+    }
+
+    relative = detail_metrics(
+        equity=equity,
+        initial_cash=100.0,
+        cash=0.0,
+        trades=[],
+        positions=[],
+        benchmark=benchmark,
+        holdings=None,
+    )["relative"]
+
+    assert relative["days"] == 20
+    assert relative["beta"] is not None
+    assert relative["correlation"] is not None
+    assert relative["tracking_error"] is not None
+    assert relative["alpha"] is not None and relative["treynor"] is not None
 
 
 def test_avg_holding_days_matches_buys_to_sells_fifo():

@@ -562,7 +562,7 @@ const detailCurve = computed<IndividualResearchFullBacktest | null>(() => {
             <div><dt>赫芬达尔指数</dt><dd>{{ formatNumber(detail.metrics.concentration.hhi, 3) }}</dd><TermHint class="metric-hint" term="hhi" /></div>
             <div><dt>现金占比</dt><dd>{{ formatPercent(detail.metrics.concentration.cash_ratio) }}</dd><TermHint class="metric-hint" term="cashRatio" /></div>
           </dl>
-          <p class="simulation-copy">年化收益按当前样本机械折算（当前 {{ detail.metrics.risk.sample_days }} 个净值日），样本很短时数值会很大；波动、夏普、索提诺、卡玛、欧米伽、收益痛苦比、马丁、偏度、峰度、尾部比、在险价值、贝塔、跟踪误差、信息比率、詹森阿尔法、特雷诺、捕获率要求至少 20 个净值日样本，不足时显示 —（沪深300 对齐 {{ detail.metrics.relative.days }} 日）。</p>
+          <p class="simulation-copy">年化收益按当前样本机械折算（当前 {{ detail.metrics.risk.sample_days }} 个净值日），样本很短时数值会很大；波动、夏普、索提诺、卡玛、欧米伽、收益痛苦比、马丁、偏度、峰度、尾部比、在险价值、贝塔、相关系数、跟踪误差、信息比率、詹森阿尔法、特雷诺、捕获率要求至少 20 个净值日样本，不足时显示 —（沪深300 对齐 {{ detail.metrics.relative.days }} 日）。</p>
         </template>
         <h3>当前持仓</h3>
         <div class="table-wrap">
