@@ -248,6 +248,17 @@ function equitySeries(item: Simulation): { date: string; value: number }[] {
   return series
 }
 
+// 持仓金额按最新收盘价算市值；占比以总资产为分母，与「最大单只权重」同一口径，
+// 总资产为 0 时返回 null 显示 —，不拿股数或成本去凑一个占比。
+function positionValue(position: Position): number {
+  return position.size * position.mark
+}
+
+function positionWeight(position: Position): number | null {
+  const total = detail.value?.value ?? 0
+  return total > 0 ? positionValue(position) / total : null
+}
+
 const chart = computed(() => {
   const seriesByItem = items.value.map(item => equitySeries(item))
   const values = seriesByItem.flatMap((series, index) => series.map(point => ({
@@ -567,10 +578,12 @@ const detailCurve = computed<IndividualResearchFullBacktest | null>(() => {
         <h3>当前持仓</h3>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>标的</th><th>建仓日</th><th>股数</th><th>成本价</th><th>收盘价</th><th>持仓价格收益</th></tr></thead>
+            <thead><tr><th>标的</th><th>建仓日</th><th>股数</th><th>成本价</th><th>收盘价</th><th>持仓金额</th><th>持仓占比</th><th>持仓价格收益</th></tr></thead>
             <tbody><tr v-for="pos in detail.positions" :key="pos.market + pos.code">
               <td>{{ pos.market }}{{ pos.code }} {{ pos.name }}</td><td>{{ pos.entry_date }}</td><td>{{ formatNumber(pos.size) }}</td>
-              <td>{{ formatNumber(pos.entry_price) }}</td><td>{{ formatNumber(pos.mark) }}</td><td>{{ formatSignedPercent(pos.entry_price > 0 ? pos.mark / pos.entry_price - 1 : null) }}</td>
+              <td>{{ formatNumber(pos.entry_price) }}</td><td>{{ formatNumber(pos.mark) }}</td>
+              <td>{{ formatNumber(positionValue(pos)) }}</td><td>{{ formatPercent(positionWeight(pos)) }}</td>
+              <td>{{ formatSignedPercent(pos.entry_price > 0 ? pos.mark / pos.entry_price - 1 : null) }}</td>
             </tr></tbody>
           </table>
         </div>

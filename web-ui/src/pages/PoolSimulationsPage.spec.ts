@@ -214,7 +214,9 @@ it('shows the detail return curve with range shortcuts and buy/sell markers', as
       { date: '2026-11-26', value: 1010000 },
       { date: '2026-11-27', value: 1020000 },
     ],
-    positions: [],
+    positions: [
+      { market: 'SH', code: '600000', name: '浦发银行', size: 10000, entry_price: 9, mark: 10, entry_date: '2026-11-26' },
+    ],
     trades: [
       { date: '2026-11-27', signal_date: '2026-11-26', symbol: 'SH600000', name: '浦发银行', direction: 'SELL', price: 11, size: 100, reason: '卖出条件', pnl: 90 },
     ],
@@ -296,6 +298,13 @@ it('shows the detail return curve with range shortcuts and buy/sell markers', as
     expect(wrapper.text()).toContain('已平仓')
     // 成交记录的标的一列要带中文名，不能只剩代码。
     expect(wrapper.text()).toContain('SH600000 浦发银行')
+    // 当前持仓要能直接看到持仓金额与占总资产的比例：10000 股 × 10 元 = 100000，
+    // 总资产 1020000 时占 9.80%。
+    const holdings = wrapper.findAll('table').find(table => table.text().includes('持仓金额'))
+    expect(holdings).toBeTruthy()
+    const holdingCells = holdings!.find('tbody tr').findAll('td').map(cell => cell.text())
+    expect(holdingCells).toContain('100000.00')
+    expect(holdingCells).toContain('9.80%')
     const metricLabels = wrapper.findAll('.simulation-metrics dt').map(node => node.text())
     expect(metricLabels).toContain('索提诺比率')
     expect(metricLabels).toContain('贝塔系数')
