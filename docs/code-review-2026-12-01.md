@@ -682,7 +682,56 @@
 
 **新增回归测试**：`test_backup_includes_state_database_and_cleans_the_pair`、`test_backup_refuses_when_disk_is_full`、`test_backup_rejects_an_unreadable_copy`、`test_path_inside/outside_allowed_root`、`test_symlink_cannot_escape_the_allowed_root`、`test_universe_file_requires_an_existing_file_inside_the_root`、`test_create_app_defers_state_split_to_startup`、`test_zero_downside_and_drawdown_use_none_instead_of_sentinel`、`test_import_rejects_an_archive_that_expands_past_the_limit`、`test_api_payload_limits` 中的 4 条；前端新增 `aborts a hung request…`、`pauses while KeepAlive…`、`pollUntil pauses…` 3 条。
 
-**下一批建议**：W-4 全局 body 上限、B-3 指标口径统一（需先定口径）、S-1 任务状态 owner 守卫、W-3 `/entries` 分页/ETag。
+**后续去向**：W-4 全局 body 上限、S-1 owner 守卫已在第三批落地（见 §十三）；B-3 仍需先定指标口径，W-3 `/entries` 分页/ETag 属于 API 契约变更，另行排期。
+
+---
+
+## 十三、第三批修复记录（2026-12-02）
+
+按「不需要先确认产品口径」筛选，完成 15 项、部分完成 1 项，分 8 次提交，避免多个改动挤在同一份文件里互相覆盖。验证结果：
+
+- Python：`ruff`、`mypy` 通过；`pytest` 2068 项通过，行覆盖率 86.74%。
+- 前端：`vue-tsc`、`vite build` 通过；`vitest` 826 项通过。
+
+| 条目 | 状态 | 落地内容 |
+| --- | --- | --- |
+| D-9 | 已修 | `upsert_online_bars_many()` 补 `_require_writer()`，只读实例不再允许批量写入；补齐上一批已修的 `prune_stale_generations()`。 |
+| D-10 | 已修 | 目录重试的单次请求超时收敛为「剩余预算」，45 秒预算不再被 150 秒默认超时一次耗尽。 |
+| D-11 | 已修 | `is_throttling_error()` 不再把 timeout/超时算作限流，避免 DNS 抖动导致请求间隔翻倍与限流误报。 |
+| B-9 | 已修 | `fast_sim._build_inputs()` 遇到空行情序列直接跳过该标的，不再抛 `IndexError` 后静默回退另一套引擎。 |
+| B-10 | 已修 | 新旧策略全区间复核失败改为保留旧策略，与验证段的「无法判定」方向一致。 |
+| B-12 | 已修 | 指标预计算改用 `inspect.signature` 判断批量读取是否支持窗口参数；真实 `TypeError` 不再悄悄换成全历史口径。 |
+| W-4 | 已修（补全） | 新增纯 ASGI `BodySizeLimitMiddleware`：默认 16 MiB，1 GiB 的备份导入路径豁免；`Content-Length` 与流式接收双重检查，超限返回 413。上一批已修解压体积与字段级上限。 |
+| W-7 | 已修 | `/data-transfer/manifest` 改用 `SELECT COUNT(*)`，不再为了计数流式读全表并 JSON 解码。 |
+| W-8 | 部分完成 | 备份导出响应不再回传服务器临时路径。**未做**任务失败原文脱敏：需要同时确定 `error_code → 用户文案` 映射与日志口径，避免把可操作的业务错误也抹掉。 |
+| W-11 | 已修 | 策略池路径参数统一 `Literal["SH","SZ"]`、`^\d{6}$` 与 `version_id` 长度约束；非法值现在由 OpenAPI 层 422 拦下。 |
+| S-1 | 已修 | 任务状态/结果写入改为条件 `UPDATE ... WHERE status='running' AND worker_id=? RETURNING`；旧 worker 的过期读不能覆盖被接管后的新属主。 |
+| W-5 | 已修 | 本地行情接口把 `ValueError` 留作 422，IO/DuckDB 故障改为 503 + 固定文案并记日志；SSE 错误事件带 `invalid_input` / `internal_error`，前端按 code 映射 400 / 503。 |
+| W-10 | 已修 | `LocalDayImportService` 在 `create_app()` 装配；策略池任务状态缓存改为按 app 实例持有，取消成功后主动清除。 |
+| E-4 | 已修 | `.env.example` 补齐 `AQUEST_DATA_DIR`、`AQUEST_VIPDOC_PATH`、worker 通信、研究资源与面板内存上限等 10 个变量；新增校验测试防止再次漂移。 |
+| F-9 | 已修 | 策略池大列表改 `shallowRef`；模拟盘图表极值改用单次遍历 `extent()`，避免 10 万级点数触发 spread 调用栈上限。 |
+| F-12 | 已修 | 策略池状态类型去掉 `| string`，同时把真实存在的 `insufficient_history`、`held_stale`、`cancelling` 补成字面量；后端新增状态时编译期会报错。 |
+
+**本批提交**：
+
+```
+d2aee21 fix: 收紧同步适配器的只读、超时与限流口径
+f28dfdd fix: 修复空上下文回退与复核失败方向
+193b67c fix: 限制请求体大小并收紧 Web 输入边界
+76a93ef fix: 任务写入增加 owner 与状态条件守卫
+cb10c88 fix: 区分本地行情与流式的参数错误和服务端故障
+4992b63 fix: 把共享状态收归 app 实例并主动失效取消缓存
+4a98ed1 docs: 补齐环境变量示例并加同步校验
+a539bf5 refactor: 收紧策略池状态类型并降低大数组开销
+```
+
+**新增/扩展回归测试**：`test_timeouts_are_not_counted_as_rate_limiting`、只读批量写入、空行情上下文、新旧策略复核失败、`_reader_accepts_window`、请求体上限与路径参数校验、owner 竞态（模拟 SELECT/UPDATE 之间被接管）、本地行情/流式错误分类、`app.state` 隔离与取消失效、环境变量同步校验、`extent()` 大数组用例；前端新增 `internal_error` 帧的 503 映射。
+
+**主动延后（需要口径确认或结构性设计）**：
+
+- **口径/产品决策**：B-3 指标年化与夏普口径、B-5 涨跌停暴露度、B-7 盘中顺序、B-8 float32 相等容差、B-13 `avg_holding_days` 改名、S-3 失败率阈值、S-5 `degraded` 状态文案、F-8 详情页是否自动建任务。
+- **API/UX 契约**：W-3 `/entries` 分页/ETag、W-12 响应模型、F-7 详情页统一 client、F-10 错误态对象、F-13 localStorage 封装、F-15 条件行稳定 key。
+- **结构性/环境**：B-4 单回测引擎、S-2 进程池取消、S-4 stale 周期清扫、S-6 / F-14 巨型文件拆分、W-8 任务错误脱敏、E-1 危险路径补测、E-2 `ruff py314`（会触发 40+ 条 UP 自动修复，适合单独一次机械迁移）、E-3 在 Python 3.14 下重编锁、E-6 Docker 健康检查状态化、F-16 前端 lint。
 
 ---
 
