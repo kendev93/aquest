@@ -1238,3 +1238,35 @@ def test_cancel_evicts_the_cached_job_state(tmp_path) -> None:
 
     assert cancelled.status_code == 200
     assert job_id not in app.state.strategy_pool_job_state_cache
+
+
+def test_entries_etag_skips_unchanged_responses(tmp_path) -> None:
+    app = create_app(market_data_store=_store(tmp_path), auto_sync_enabled=False)
+
+    with TestClient(app) as client:
+        first = client.get("/api/v1/strategy-pool/entries")
+        etag = first.headers.get("etag")
+        assert etag
+        second = client.get("/api/v1/strategy-pool/entries", headers={"If-None-Match": etag})
+
+    assert first.status_code == 200
+    assert second.status_code == 304
+
+
+def test_entries_etag_changes_when_market_closes_change(tmp_path, monkeypatch) -> None:
+    from aquest.web.routers import strategy_pool as router
+
+    app = create_app(market_data_store=_store(tmp_path), auto_sync_enabled=False)
+    with TestClient(app) as client:
+        first = client.get("/api/v1/strategy-pool/entries")
+        etag = first.headers["etag"]
+        monkeypatch.setattr(
+            router,
+            "_latest_closes",
+            lambda _request: {("SH", "600000"): (99.0, "2026-12-02")},
+        )
+        second = client.get("/api/v1/strategy-pool/entries", headers={"If-None-Match": etag})
+
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert second.headers["etag"] != etag

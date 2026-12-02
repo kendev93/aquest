@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Mapping, Sequence
 from datetime import date, datetime, time, timedelta
@@ -11,7 +12,7 @@ from typing import Annotated, Any, Literal, cast
 from zoneinfo import ZoneInfo
 
 import duckdb
-from fastapi import APIRouter, HTTPException, Path, Query, Request, status
+from fastapi import APIRouter, HTTPException, Path, Query, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from aquest.backtest.trades import count_closed_trades
@@ -337,17 +338,47 @@ def _project_benchmark_for_list(benchmark: object) -> object:
     return {"full_period": {"total_return": total_return}}
 
 
-@router.get("/entries")
+def _etag_matches(header: str | None, etag: str) -> bool:
+    if not header:
+        return False
+    return any(part.strip() in {etag, "*"} for part in header.split(","))
+
+
+@router.get("/entries", response_model=None)
 def list_strategy_pool_entries(
     request: Request,
+    response: Response,
     objective: str = Query(default="annual_return"),
-) -> dict[str, object]:
+) -> dict[str, object] | Response:
     selected = _objective(objective)
     items = _pool_store(request).list_entries(objective=selected)
     # 列表只要摘要：candidate_json 读出来会在投影里整个丢掉，所以干脆不读、不解析。
     tracks = PoolTrackingStore(_market_store(request)).current_versions(with_candidate=False)
     track_index = {(v["market"], v["code"], v["objective"], v["source"]): v for v in tracks}
     closes = _latest_closes(request)
+    # 弱 ETag：条目 updated_at + 跟踪版本 + 最新收盘价都参与，行情变了不能让
+    # 浏览器继续拿旧价。只做条件请求，响应形状与分页行为都不变。
+    fingerprint = {
+        "objective": selected,
+        "entries": [
+            (
+                str(item.get("market")),
+                str(item.get("code")),
+                str(item.get("status")),
+                str(item.get("updated_at")),
+            )
+            for item in items
+        ],
+        "tracks": tracks,
+        "closes": {f"{market}{code}": value for (market, code), value in closes.items()},
+    }
+    digest = hashlib.sha256(
+        json.dumps(fingerprint, sort_keys=True, default=str).encode("utf-8")
+    ).hexdigest()[:32]
+    etag = f'W/"{digest}"'
+    response.headers["ETag"] = etag
+    if _etag_matches(request.headers.get("if-none-match"), etag):
+        return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers={"ETag": etag})
     projected_items: list[dict[str, object]] = []
     for item in items:
         automatic = item.get("automatic_candidates")
