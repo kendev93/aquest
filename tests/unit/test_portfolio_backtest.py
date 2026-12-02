@@ -482,6 +482,9 @@ def test_run_stock_metrics_only_matches_full_report_performance() -> None:
     }
     for key, value in metrics.performance.items():
         if value is None:
+            if key == "avg_holding_trading_days":
+                # 仅指标模式不带资金曲线日期，交易日口径不可计算；完整报告有日历才算得出。
+                continue
             assert full.performance[key] is None
         else:
             assert value == pytest.approx(cast("float", full.performance[key]))
