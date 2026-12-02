@@ -691,3 +691,40 @@ def test_signal_days_backfills_result_flag_for_existing_database(tmp_path) -> No
     jobs.initialize()
     jobs.initialize()
     assert jobs.pool_signal_days() == [{"as_of_date": "2026-09-01", "job_id": "saved"}]
+
+
+def test_worker_writes_are_rejected_when_owner_changed_after_the_read(
+    tmp_path, monkeypatch
+) -> None:
+    """模拟 SELECT 与 UPDATE 之间的接管：旧 worker 不能靠过期读覆盖新属主。"""
+
+    jobs = _store(tmp_path)
+    jobs.create("job-1", operation="discovery", payload={}, description="竞态")
+    assert jobs.claim_next("worker-a") == "job-1"
+
+    with jobs._transaction() as connection:  # noqa: SLF001 - 模拟并发接管
+        connection.execute("UPDATE strategy_jobs SET worker_id = 'worker-b' WHERE job_id = 'job-1'")
+
+    original_select = DuckDbStrategyJobStore._select_state
+
+    def stale_select(connection, job_id):
+        row = original_select(connection, job_id)
+        if row is None:
+            return None
+        return (row[0], row[1], row[2], "worker-a", row[4])
+
+    monkeypatch.setattr(DuckDbStrategyJobStore, "_select_state", staticmethod(stale_select))
+
+    with pytest.raises(ValueError, match="owner"):
+        jobs.update_from_worker("job-1", "worker-a", phase="late")
+    with pytest.raises(ValueError, match="owner"):
+        jobs.write_result_from_worker("job-1", "worker-a", {"history_id": "job-1"})
+
+    with jobs._read_connection() as connection:  # noqa: SLF001
+        row = connection.execute(
+            "SELECT status, worker_id, state_json FROM strategy_jobs WHERE job_id = 'job-1'"
+        ).fetchone()
+    assert row is not None
+    assert row[0] == "running"
+    assert row[1] == "worker-b"
+    assert "late" not in str(row[2])

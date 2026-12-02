@@ -744,7 +744,13 @@ class DuckDbStrategyJobStore:
                 raise ValueError("策略任务 worker 不匹配或任务已结束")
             # 能走到这一行就说明 worker 还活着、并且在做这个任务：把续租痕迹写进状态，
             # stale 回收据此区分"真的开始跑过"与"认领响应根本没回到 worker"。
-            self._save_state(connection, job_id, row, {**fields, "renewed_at": now})
+            self._save_state(
+                connection,
+                job_id,
+                row,
+                {**fields, "renewed_at": now},
+                guarded=True,
+            )
         state = self.read_state(job_id)
         if state is None:
             raise ValueError("策略任务不存在")
@@ -779,7 +785,7 @@ class DuckDbStrategyJobStore:
                 "phase": final_status,
                 "finished_at": now,
             }
-            self._save_state(connection, job_id, row, updates)
+            self._save_state(connection, job_id, row, updates, guarded=True)
         state = self.read_state(job_id)
         if state is None:
             raise ValueError("策略任务不存在")
@@ -830,11 +836,18 @@ class DuckDbStrategyJobStore:
                         "strategy_changes": dict(changes),
                         "unpersisted_entries": result.get("unpersisted_entries"),
                     }
-            connection.execute(
-                """
+            # worker 提交结果时同样用条件 UPDATE 兜住 owner 变化：即便 SELECT
+            # 之后任务被 stale 回收/重新认领，旧 worker 的结果也不能覆盖新属主。
+            guard_sql = " AND status = 'running' AND worker_id = ?" if worker_id is not None else ""
+            guard_params: list[object] = (
+                [_validate_worker_id(worker_id)] if worker_id is not None else []
+            )
+            returning_sql = " RETURNING job_id" if worker_id is not None else ""
+            cursor = connection.execute(
+                f"""
                 UPDATE strategy_jobs
                 SET status = ?, state_json = ?, result_json = ?, has_result = ?, updated_at = ?
-                WHERE job_id = ?
+                WHERE job_id = ?{guard_sql}{returning_sql}
                 """,
                 [
                     final_status,
@@ -843,8 +856,11 @@ class DuckDbStrategyJobStore:
                     not cancel_requested,
                     now,
                     job_id,
+                    *guard_params,
                 ],
             )
+            if worker_id is not None and cursor.fetchone() is None:
+                raise ValueError("策略任务 owner 或状态已变化，已丢弃本次结果")
         if final_status == "completed" and row[4] == "market_strategy_pool_tracking":
             self._prune_signal_results(job_id)
         return self.read_state(job_id) if worker_id is not None else None
@@ -921,6 +937,8 @@ class DuckDbStrategyJobStore:
         job_id: str,
         row: tuple[object, ...],
         updates: Mapping[str, object],
+        *,
+        guarded: bool = False,
     ) -> None:
         state = _load_object(row[0])
         metadata = updates.get("metadata")
@@ -945,14 +963,22 @@ class DuckDbStrategyJobStore:
         cancel_requested = bool(row[2])
         merged["cancel_requested"] = cancel_requested
         heartbeat_at = _number(merged.get("heartbeat_at"), now)
-        connection.execute(
-            """
+        # worker 写入必须带上 SELECT 时看到的 owner/状态：stale 回收可以在
+        # 「读到旧行」与「写回」之间把任务交给别人，只有条件 UPDATE + 影响行数
+        # 才能挡住这种 TOCTOU；否则旧 worker 会把 completed 改回 running。
+        guard_sql = " AND status = ? AND worker_id = ?" if guarded else ""
+        guard_params: list[object] = [str(row[1]), row[3]] if guarded else []
+        returning_sql = " RETURNING job_id" if guarded else ""
+        cursor = connection.execute(
+            f"""
             UPDATE strategy_jobs
             SET state_json = ?, status = ?, heartbeat_at = ?, updated_at = ?
-            WHERE job_id = ?
+            WHERE job_id = ?{guard_sql}{returning_sql}
             """,
-            [_dump_json(merged), status, heartbeat_at, now, job_id],
+            [_dump_json(merged), status, heartbeat_at, now, job_id, *guard_params],
         )
+        if guarded and cursor.fetchone() is None:
+            raise ValueError("策略任务 owner 或状态已变化，已丢弃本次写入")
 
     @contextmanager
     def _read_connection(self) -> Iterator[duckdb.DuckDBPyConnection]:
