@@ -723,15 +723,33 @@ def create_strategy_pool_job(payload: PoolJobRequest, request: Request) -> dict[
         active_tracking = [
             j for j in backend.active_snapshots() if j.get("operation") == TRACKING_OPERATION
         ]
-        if active_tracking:
-            raise HTTPException(status_code=409, detail="已有策略池跟踪任务正在运行")
         target_ids = None
         if payload.market and payload.code:
+            # 同一标的 + 目标的初始化任务已经在队列里时直接复用：连点几次按钮
+            # 不应该塞进多份一模一样的回放，去重由后端按策略版本兜底。
+            for job in active_tracking:
+                meta = job.get("metadata")
+                if not isinstance(meta, Mapping):
+                    continue
+                if (
+                    meta.get("market") == payload.market
+                    and meta.get("code") == payload.code
+                    and meta.get("objective") == payload.objective
+                ):
+                    return {
+                        "data": {
+                            "job_id": str(job.get("job_id") or ""),
+                            "status": str(job.get("status") or "queued"),
+                            "deduplicated": True,
+                        }
+                    }
             target_ids = [
                 v["version_id"]
                 for v in PoolTrackingStore(_market_store(request)).current_versions()
                 if v["market"] == payload.market and v["code"] == payload.code
             ]
+        if active_tracking:
+            raise HTTPException(status_code=409, detail="已有策略池跟踪任务正在运行")
         job_payload = payload.model_dump(exclude_none=True)
         job_payload.pop("as_of_date", None)
         job_id = backend.submit(
@@ -745,7 +763,14 @@ def create_strategy_pool_job(payload: PoolJobRequest, request: Request) -> dict[
             },
             description="策略池双目标跟踪",
             worker_count=1,
-            metadata={"mode": "signals", "phase_label": "排队等待跟踪通道"},
+            metadata={
+                "mode": "signals",
+                "phase_label": "排队等待跟踪通道",
+                "market": payload.market,
+                "code": payload.code,
+                "objective": payload.objective,
+                "version_ids": list(target_ids or []),
+            },
         )
         return {"data": {"job_id": job_id, "status": "queued"}}
     # Serialize the durable daily check and submission, including simultaneous page entries.

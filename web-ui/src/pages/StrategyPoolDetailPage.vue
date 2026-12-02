@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onActivated, onDeactivated, onMounted, ref } from 'vue'
 import PageGuide from '../components/PageGuide.vue'
 import IndividualResearchBacktestDetail from '../components/IndividualResearchBacktestDetail.vue'
 import { fetchMetadata } from '../api/formulaScreen'
@@ -67,7 +67,11 @@ const holdings = computed(
   () => (Array.isArray(summary.value.holding) ? summary.value.holding as TrackedHolding[] : []),
 )
 const error = ref(''); const loading = ref(false); const offset = ref(0); const total = ref(0)
-const initializing = ref(false); const initError = ref(''); const autoInitFor = ref('')
+const initializing = ref(false); const initError = ref('')
+// KeepAlive 切走后不再轮询已经交给后端的初始化任务；任务本身继续跑完。
+const pageActive = ref(true)
+onActivated(() => { pageActive.value = true })
+onDeactivated(() => { pageActive.value = false })
 // 每页笔数与 /trades 请求里的 limit 用同一个常量，分页按钮的位移也按它算
 const TRADE_PAGE_SIZE = 50
 const tradePage = computed(() => Math.floor(offset.value / TRADE_PAGE_SIZE) + 1)
@@ -138,17 +142,6 @@ async function loadVersion() {
     analysis.value = curve.analysis ?? null
   } catch (e) { if (current === requestId) error.value = e instanceof Error ? e.message : '详情加载失败' }
   finally { if (current === requestId) loading.value = false }
-  // 研究只生成策略版本；当前版本还没有模拟账户快照时，打开详情就自动为这一只
-  // 补一次初始化（通常几秒），同一个版本每次打开只自动试一次，失败可手动重试。
-  if (
-    current === requestId
-    && !backtest.value
-    && selected.value?.is_current
-    && autoInitFor.value !== selected.value.version_id
-  ) {
-    autoInitFor.value = selected.value.version_id
-    void initializeAccount()
-  }
 }
 
 /** 只回放这一只股票，给刚研究完、还没有模拟账户快照的版本补一份。 */
@@ -164,6 +157,7 @@ async function initializeAccount(): Promise<void> {
     if (!created.job_id) throw new Error('初始化任务没有创建成功')
     let finished = false
     for (let attempt = 0; attempt < 120; attempt += 1) {
+      if (!pageActive.value) return
       const state = await get<{ status: string; error?: string }>(
         `/api/v1/strategy-pool/jobs/${created.job_id}`,
       )
@@ -172,6 +166,7 @@ async function initializeAccount(): Promise<void> {
         finished = true
         break
       }
+      if (!pageActive.value) return
       await new Promise((resolve) => window.setTimeout(resolve, 1_500))
     }
     if (!finished) throw new Error('初始化任务超时，请到策略池任务记录里查看进度')

@@ -220,7 +220,7 @@ it('does not claim the account is uninitialized while the first read is still in
   } finally { wrapper.unmount() }
 })
 
-it('initializes the account automatically when the detail opens without a snapshot', async () => {
+it('initializes the account only after the user clicks the button', async () => {
   window.history.replaceState({}, '', '/strategy-pool/SH/600000?objective=annual_return')
   const version = { version_id: 'v1', created_at: '2026-09-02T06:00:00+00:00', source: 'automatic',
     is_current: true, status: 'pending', summary: {},
@@ -261,6 +261,13 @@ it('initializes the account automatically when the detail opens without a snapsh
   vi.stubGlobal('fetch', fetch)
   const wrapper = mount(StrategyPoolDetailPage)
   try {
+    for (let round = 0; round < 5; round += 1) await flushPromises()
+
+    // 打开详情本身不再往队列里塞任务，只显示「账户尚未初始化」和显式按钮。
+    expect(fetch.mock.calls.find(([, init]) => init?.method === 'POST')).toBeUndefined()
+    expect(wrapper.find('[data-testid="pool-detail-not-initialized"]').exists()).toBe(true)
+
+    await wrapper.get('[data-testid="pool-init-account"]').trigger('click')
     for (let round = 0; round < 5; round += 1) await flushPromises()
 
     const posted = fetch.mock.calls.find(([, init]) => init?.method === 'POST')

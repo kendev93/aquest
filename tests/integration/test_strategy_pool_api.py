@@ -1270,3 +1270,43 @@ def test_entries_etag_changes_when_market_closes_change(tmp_path, monkeypatch) -
     assert first.status_code == 200
     assert second.status_code == 200
     assert second.headers["etag"] != etag
+
+
+def test_single_symbol_initialization_is_deduplicated_by_version(tmp_path) -> None:
+    """连点「初始化」不能往队列里塞多份同一策略版本的回放。"""
+
+    store = _store(tmp_path)
+    pool = DuckDbStrategyPoolStore(store)
+    pool.initialize()
+    pool.upsert_automatic(
+        market="SH",
+        code="600000",
+        name="浦发银行",
+        annual_candidate={
+            "candidate_id": "candidate-1",
+            "buy_rule": {"signals": ["technical.macd"]},
+            "sell_rule": {"signals": []},
+            "metrics": {},
+            "replayable": True,
+        },
+        sharpe_candidate=None,
+        data_fingerprint="d",
+        config_fingerprint="c",
+        source_job_id="seed",
+    )
+    app = create_app(market_data_store=store, auto_sync_enabled=False)
+    payload = {
+        "mode": "signals",
+        "objective": "annual_return",
+        "market": "SH",
+        "code": "600000",
+    }
+
+    with TestClient(app) as client:
+        first = client.post("/api/v1/strategy-pool/jobs", json=payload)
+        second = client.post("/api/v1/strategy-pool/jobs", json=payload)
+
+    assert first.status_code == 202
+    assert second.status_code == 202
+    assert second.json()["data"]["deduplicated"] is True
+    assert second.json()["data"]["job_id"] == first.json()["data"]["job_id"]
