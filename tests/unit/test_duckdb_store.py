@@ -399,6 +399,8 @@ def test_read_only_store_can_query_but_cannot_write(tmp_path: Path) -> None:
     assert len(read_only.read_bars("SH", "600000")) == 2
     with pytest.raises(RuntimeError, match="只读"):
         read_only.set_meta("test", "value")
+    with pytest.raises(RuntimeError, match="只读"):
+        read_only.upsert_online_bars_many([_bars(("SH", "600000", "2024-01-02", 10.0, "online"))])
 
 
 def test_store_retries_transient_duckdb_lock(tmp_path: Path, monkeypatch) -> None:

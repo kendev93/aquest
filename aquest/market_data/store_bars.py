@@ -845,6 +845,7 @@ class DuckDbBarsStore:
         同一批里重复的 (market, code, trade_date) 按「末次胜出」保留，与逐只写一致。
         """
 
+        self._store._require_writer()
         prepared = [self._prepare_online_frame(frame, provider) for frame in frames]
         results: list[tuple[int, int]] = [(0, 0)] * len(frames)
         active = [(index, item) for index, item in enumerate(prepared) if item is not None]

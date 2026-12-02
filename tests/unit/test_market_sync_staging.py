@@ -602,3 +602,14 @@ def test_drain_stage_events_publishes_the_running_download_count() -> None:
     assert details[0]["range_start"] is None
     assert details[0]["range_end"] is None
     assert details[0]["bar_count"] is None
+
+
+def test_timeouts_are_not_counted_as_rate_limiting() -> None:
+    """超时按普通失败重试，不该把请求间隔翻倍或计进限流报表。"""
+
+    from aquest.market_data.staging import is_throttling_error
+
+    assert is_throttling_error(RuntimeError("HTTP 429 Too Many Requests")) is True
+    assert is_throttling_error(RuntimeError("请求过于频繁")) is True
+    assert is_throttling_error(TimeoutError("connection timed out")) is False
+    assert is_throttling_error(RuntimeError("请求超时")) is False

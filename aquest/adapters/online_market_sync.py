@@ -1076,7 +1076,12 @@ class OnlineMarketClient:
             _check_cancelled(abort_check)
             candidate = candidates[attempt % len(candidates)]
             try:
-                response = self._request(candidate, params, timeout)
+                # 预算是硬上限：单次请求最多用掉剩余时间，不能拿 150 秒的默认
+                # 超时把 45 秒的目录重试预算整个跳过。
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                response = self._request(candidate, params, min(timeout, max(1.0, remaining)))
                 _check_cancelled(abort_check)
                 return response
             except OnlineProviderError as exc:

@@ -261,6 +261,13 @@ def rate_state_snapshot(state: Any) -> dict[str, object]:
 
 
 def is_throttling_error(error: BaseException) -> bool:
+    """是否明确被上游限流。
+
+    超时/断网不算限流：它们会由调用方按普通失败重试，但不应把该 provider 的
+    请求间隔翻倍，也不该计进 ``rate_limit_events``——否则一次 DNS 抖动就会
+    让后续请求越等越久，报表还会把超时误报成限流。
+    """
+
     message = str(error).lower()
     return any(
         marker in message
@@ -271,9 +278,6 @@ def is_throttling_error(error: BaseException) -> bool:
             "频繁",
             "限流",
             "请求过于频繁",
-            "timeout",
-            "timed out",
-            "超时",
         )
     )
 
