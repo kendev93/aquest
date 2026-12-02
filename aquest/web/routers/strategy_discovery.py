@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import logging
+from bisect import bisect_left, bisect_right
 from collections.abc import Mapping
+from datetime import date
 from typing import Literal, Protocol, cast
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse
 
-from aquest.market_data.store import MarketDataStoreError
+from aquest.backtest.performance import PerformanceAnalyzer
+from aquest.market_data.store import DuckDbMarketDataStore, MarketDataStoreError
 from aquest.strategy_discovery.job_backend import StrategyJobBackend
 from aquest.strategy_discovery.job_store import JobOperation
+from aquest.strategy_discovery.models import DiscoveryRequest
 from aquest.strategy_discovery.resources import (
     DiscoveryResourceBudgetError,
     DiscoveryResourceEstimate,
@@ -45,6 +49,28 @@ def _service(request: Request) -> StrategyDiscoveryServiceLike:
 
 def _backend(request: Request) -> StrategyJobBackend:
     return cast(StrategyJobBackend, request.app.state.strategy_job_backend)
+
+
+def _validate_annualization_windows(
+    store: DuckDbMarketDataStore, request: DiscoveryRequest
+) -> None:
+    minimum = PerformanceAnalyzer.MIN_ANNUALIZED_SAMPLE_DAYS + 1
+    dates = sorted(store.read_completed_trading_dates())
+    for phase, label in (("search", "搜索"), ("validation", "验证")):
+        window = request.splits[phase]
+        start = date.fromisoformat(window["start_date"])
+        end = date.fromisoformat(window["end_date"])
+        # 全市场日期并集只是单个候选可获得的行情上限，够天数也不保证个股有足够样本。
+        available = (
+            bisect_right(dates, end) - bisect_left(dates, start)
+            if dates
+            else (end - start).days + 1
+        )
+        if available < minimum:
+            raise ValueError(
+                f"{label}区间样本不足：至少需要 {minimum} 个净值点计算年化收益，"
+                f"所选区间最多只有 {available} 个，请扩大日期范围。"
+            )
 
 
 def _preflight_job(
@@ -157,6 +183,7 @@ def create_strategy_discovery(
             )
         else:
             discovery_request = payload.to_discovery_request()
+        _validate_annualization_windows(_store(request), discovery_request)
     except ValueError as exc:
         return JSONResponse(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -222,6 +249,7 @@ def create_portfolio_risk_optimization(
             )
         else:
             discovery_request = payload.to_discovery_request()
+        _validate_annualization_windows(_store(request), discovery_request)
     except ValueError as exc:
         return JSONResponse(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,

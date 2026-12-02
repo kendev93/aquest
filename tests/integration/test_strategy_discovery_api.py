@@ -287,14 +287,14 @@ def test_strategy_discovery_rejects_over_budget_before_creating_a_job(
         "stock",
         pd.DataFrame(
             {
-                "date": pd.date_range("2024-01-01", periods=5, freq="D"),
-                "open": [10, 11, 12, 13, 14],
-                "high": [10.2, 11.2, 12.2, 13.2, 14.2],
-                "low": [9.8, 10.8, 11.8, 12.8, 13.8],
-                "close": [10, 11, 12, 13, 14],
-                "volume": [1000] * 5,
-                "amount": [10000] * 5,
-                "bar_status": ["completed"] * 5,
+                "date": pd.date_range("2024-01-01", periods=180, freq="D"),
+                "open": [10.0] * 180,
+                "high": [10.2] * 180,
+                "low": [9.8] * 180,
+                "close": [10.0] * 180,
+                "volume": [1000] * 180,
+                "amount": [10000] * 180,
+                "bar_status": ["completed"] * 180,
             }
         ),
     )
@@ -305,7 +305,7 @@ def test_strategy_discovery_rejects_over_budget_before_creating_a_job(
             "/api/v1/strategy-discovery",
             json={
                 "start_date": "2024-01-01",
-                "end_date": "2024-01-05",
+                "end_date": "2024-06-28",
                 "max_positions": 2,
             },
         )
@@ -444,8 +444,8 @@ def test_strategy_discovery_api_defaults_to_the_recent_five_years(tmp_path) -> N
     store = __import__(
         "aquest.market_data.store", fromlist=["DuckDbMarketDataStore"]
     ).DuckDbMarketDataStore(tmp_path / "market.duckdb")
-    dates = pd.to_datetime(["2018-01-01", "2021-09-11", "2026-09-11"])
-    close = [10.0, 10.5, 11.0]
+    dates = pd.date_range("2018-01-01", "2026-09-11", freq="D")
+    close = [10.0] * len(dates)
     store.replace_local_bars(
         "SH",
         "600000",
@@ -457,9 +457,9 @@ def test_strategy_discovery_api_defaults_to_the_recent_five_years(tmp_path) -> N
                 "high": [value + 0.2 for value in close],
                 "low": [value - 0.2 for value in close],
                 "close": close,
-                "volume": [1000.0] * 3,
+                "volume": [1000.0] * len(dates),
                 "amount": [value * 1000 for value in close],
-                "bar_status": ["completed"] * 3,
+                "bar_status": ["completed"] * len(dates),
             }
         ),
     )
@@ -495,8 +495,8 @@ def test_strategy_discovery_api_allows_explicit_full_history_mode(tmp_path) -> N
     store = __import__(
         "aquest.market_data.store", fromlist=["DuckDbMarketDataStore"]
     ).DuckDbMarketDataStore(tmp_path / "market.duckdb")
-    dates = pd.to_datetime(["2018-01-01", "2021-09-11", "2026-09-11"])
-    close = [10.0, 10.5, 11.0]
+    dates = pd.date_range("2018-01-01", "2026-09-11", freq="D")
+    close = [10.0] * len(dates)
     store.replace_local_bars(
         "SH",
         "600000",
@@ -508,9 +508,9 @@ def test_strategy_discovery_api_allows_explicit_full_history_mode(tmp_path) -> N
                 "high": [value + 0.2 for value in close],
                 "low": [value - 0.2 for value in close],
                 "close": close,
-                "volume": [1000.0] * 3,
+                "volume": [1000.0] * len(dates),
                 "amount": [value * 1000 for value in close],
-                "bar_status": ["completed"] * 3,
+                "bar_status": ["completed"] * len(dates),
             }
         ),
     )
@@ -649,3 +649,37 @@ def test_portfolio_risk_optimization_api_can_cancel_a_running_job(tmp_path) -> N
     assert cancelled.json()["data"]["cancel_requested"] is True
     assert state["description"] == "组合风险寻优"
     assert state["status"] == "cancelled"
+
+
+def test_strategy_discovery_rejects_short_validation_window_before_queuing(tmp_path) -> None:
+    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    close = [10.0] * 30
+    store.replace_local_bars(
+        "SH",
+        "600000",
+        "stock",
+        pd.DataFrame(
+            {
+                "date": pd.bdate_range("2024-01-01", periods=30),
+                "open": close,
+                "high": close,
+                "low": close,
+                "close": close,
+                "volume": [1000.0] * 30,
+                "amount": [10000.0] * 30,
+                "bar_status": ["completed"] * 30,
+            }
+        ),
+    )
+    with TestClient(create_app(market_data_store=store, auto_sync_enabled=False)) as client:
+        response = client.post(
+            "/api/v1/strategy-discovery",
+            json={
+                "universe": "all",
+                "max_positions": 3,
+                "start_date": "2024-01-01",
+                "end_date": "2024-12-31",
+            },
+        )
+        assert response.status_code == 422
+        assert "验证区间样本不足" in response.json()["error"]["message"]
