@@ -1826,3 +1826,85 @@ def test_automatic_replacement_keeps_old_strategy_when_full_period_replay_fails(
     compare = pool_service.MarketStrategyPoolService._replacement_is_worse
 
     assert compare(Research(), new, old, "annual_return") is True
+
+
+def test_full_period_replay_failure_is_recorded_instead_of_silently_missing(tmp_path) -> None:
+    class FailingReplay(FakeIndividualResearchService):
+        def full_period_metrics(self, candidate, start_date, end_date):
+            del candidate, start_date, end_date
+            raise RuntimeError("/private/duckdb catalog error")
+
+    store = DuckDbMarketDataStore(tmp_path / "full-period-failure.duckdb")
+    store.replace_local_bars("SH", "600000", "stock", _bars("2020-01-01", 60))
+    pool_store = DuckDbStrategyPoolStore(store)
+    pool_store.initialize()
+    written: list[dict[str, object]] = []
+    service = MarketStrategyPoolService(
+        store=store,
+        adapter=DuckDbMarketDataAdapter(store),
+        individual_service=FailingReplay(),
+        pool_store=pool_store,
+        portfolio_service=FakePortfolioBacktestService(),
+    )
+
+    result = service.run(
+        {"mode": "full", "risk_trials": 1_000, "horizon": 5},
+        job_id="full-period-failure",
+        entry_writer=written.append,
+    )
+
+    assert result["full_period_failures"] >= 1
+    assert written and written[0]["full_period_errors"]
+    annual = written[0]["annual_candidate"]
+    assert annual["metrics"]["full_period"] is None
+    assert annual["metrics"]["full_period_error"] == "replay_failed"
+    assert "/private" not in str(annual["metrics"]["full_period_error"])
+
+
+def test_full_period_backfill_failure_writes_a_reason(tmp_path) -> None:
+    class FailingBackfill(FakeIndividualResearchService):
+        def full_period_metrics(self, candidate, start_date, end_date):
+            del candidate, start_date, end_date
+            raise RuntimeError("backfill boom")
+
+    store = DuckDbMarketDataStore(tmp_path / "full-period-backfill-failure.duckdb")
+    pool_store = DuckDbStrategyPoolStore(store)
+    pool_store.initialize()
+    service = MarketStrategyPoolService(
+        store=store,
+        adapter=DuckDbMarketDataAdapter(store),
+        individual_service=FailingBackfill(),
+        pool_store=pool_store,
+        portfolio_service=FakePortfolioBacktestService(),
+    )
+    entry = {
+        "market": "SH",
+        "code": "600000",
+        "name": "浦发银行",
+        "automatic_candidates": {
+            "annual_return": {
+                "candidate_id": "c1",
+                "candidate_hash": "h1",
+                "metrics": {"validation": {"annual_return": 0.2}},
+            },
+            "sharpe": {"candidate_ref": "annual_return"},
+        },
+        "data_fingerprint": "",
+        "market_fingerprint": "",
+        "config_fingerprint": "",
+    }
+    ref = StockRef(market="SH", code="600000", path=Path("SH600000"))
+
+    updated = service._backfill_full_period_metrics(
+        ref,
+        entry,
+        start_date=date(2020, 1, 1),
+        end_date=date(2020, 3, 1),
+        source_job_id="backfill-failure",
+    )
+
+    assert updated is not None
+    assert updated["full_period_errors"] == ["annual_return"]
+    annual = updated["annual_candidate"]
+    assert annual["metrics"]["full_period"] is None
+    assert annual["metrics"]["full_period_error"] == "replay_failed"

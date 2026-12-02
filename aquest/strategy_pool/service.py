@@ -125,6 +125,20 @@ RESEARCH_WARMUP_BARS = FORMULA_REGISTRY.max_recommended_bars()
 MIN_RESEARCH_BARS = 244
 
 
+def _mark_full_period_error(candidate: dict[str, object], code: str) -> None:
+    """全区间回放失败时留下可判定的原因，不把「没算出来」伪装成 0 收益。
+
+    只写稳定错误码；异常原文进日志，避免把内部路径/SQL 带进浏览器响应。
+    """
+
+    metrics = dict(_mapping(candidate.get("metrics")))
+    candidate["metrics"] = {
+        **metrics,
+        "full_period": None,
+        "full_period_error": code,
+    }
+
+
 def _entry_research_start(entry: Mapping[str, object] | None) -> date | None:
     """条目里自动候选实际使用的研究起点；老条目没有窗口信息时返回 None。"""
 
@@ -651,6 +665,7 @@ class MarketStrategyPoolService:
                     if annual_candidate is not None
                     else None,
                 }
+            full_period_failures: list[str] = []
             full_period_metrics = getattr(individual_service, "full_period_metrics", None)
             if callable(full_period_metrics):
                 calculated: set[str] = set()
@@ -673,6 +688,8 @@ class MarketStrategyPoolService:
                         )
                     except Exception:  # noqa: BLE001 - full-period display metrics do not discard a valid strategy
                         logger.exception("全区间策略收益回测失败: %s", ref.symbol)
+                        _mark_full_period_error(candidate, "replay_failed")
+                        full_period_failures.append(candidate_key)
                         continue
                     current_metrics = _mapping(candidate.get("metrics"))
                     candidate["metrics"] = {**current_metrics, "full_period": full_metrics}
@@ -687,6 +704,7 @@ class MarketStrategyPoolService:
                 "market_fingerprint": result_market_fingerprint,
                 "config_fingerprint": config_fingerprint,
                 "source_job_id": job_id,
+                "full_period_errors": full_period_failures,
                 "split_metadata": dict(split_metadata)
                 if isinstance(split_metadata, Mapping)
                 else None,
@@ -799,7 +817,7 @@ class MarketStrategyPoolService:
         progress_callback: PoolProgressCallback | None,
         abort_check: Callable[[], bool] | None,
         entry_writer: PoolEntryWriter | None,
-    ) -> tuple[int, int, int, list[dict[str, str]]]:
+    ) -> tuple[int, int, int, list[dict[str, str]], int]:
         total = len(refs)
         post_launch = post_launch_summaries or {}
         coordinator = _PoolProgressCoordinator(
@@ -817,6 +835,7 @@ class MarketStrategyPoolService:
         completed = 0
         skipped = 0
         failed = 0
+        metrics_failed = 0
         next_index = 0
         ramp = PoolConcurrencyRamp(interval_seconds=POOL_RAMP_INTERVAL_SECONDS)
         active: dict[
@@ -889,6 +908,9 @@ class MarketStrategyPoolService:
                                 source_job_id=job_id,
                             )
                             if updated is not None:
+                                updated_errors = updated.get("full_period_errors")
+                                if isinstance(updated_errors, (list, tuple)):
+                                    metrics_failed += len(updated_errors)
                                 if entry_writer is not None:
                                     entry_writer(updated)
                                 elif self._pool_store is not None:
@@ -1083,6 +1105,9 @@ class MarketStrategyPoolService:
                     symbol = f"{ref.market}:{ref.code}"
                     try:
                         record, _single_result = future.result()
+                        record_errors = record.get("full_period_errors")
+                        if isinstance(record_errors, (list, tuple)):
+                            metrics_failed += len(record_errors)
                         prior = prior_entries.get((ref.market, ref.code))
                         previous = (previous_entries or {}).get((ref.market, ref.code))
                         comparisons: dict[str, dict[str, float]] = {}
@@ -1184,7 +1209,7 @@ class MarketStrategyPoolService:
                     else:
                         completed += 1
                         coordinator.finish(index, symbol, "保存标的策略")
-        return completed, skipped, failed, errors
+        return completed, skipped, failed, errors, metrics_failed
 
     def run(
         self,
@@ -1399,7 +1424,7 @@ class MarketStrategyPoolService:
             refs = _sort_pending_oldest_first(refs, prior_entries)
             total = len(refs)
             total_work = total
-            completed, skipped, failed, errors = self._run_full_research(
+            completed, skipped, failed, errors, metrics_failed = self._run_full_research(
                 refs,
                 calendar=calendar,
                 settings=settings,
@@ -1420,6 +1445,7 @@ class MarketStrategyPoolService:
             )
             skipped += reused_count
         else:
+            metrics_failed = 0
             ref = refs[0]
             symbol = f"{ref.market}:{ref.code}"
             config = _individual_config(
@@ -1532,6 +1558,7 @@ class MarketStrategyPoolService:
             "completed_symbols": completed,
             "skipped_symbols": skipped,
             "failed_symbols": failed,
+            "full_period_failures": metrics_failed,
             # 排期出去的历史样本不足标的：本轮不占队列，但用户得知道它们哪天回来，
             # 否则「需重算 0 只」看着像任务什么都不用做（2026-10-19 用户要求）。
             "deferred_symbols": len(deferred),
@@ -2490,6 +2517,7 @@ class MarketStrategyPoolService:
         if not callable(calculator):
             return None
         changed = False
+        full_period_failures: list[str] = []
         # 两个目标可能选出完全相同的候选（同一套规则、同一个 candidate_id）：全区间指标
         # 只算一次，但必须复制给另一个目标。以前去重后直接跳过第二个目标，那个目标就
         # 永远缺 full_period，增量预估一直把它算作「待重算」，重跑多少次都清不掉。
@@ -2528,9 +2556,19 @@ class MarketStrategyPoolService:
                 full_metrics = calculator(candidate_value, start_date, end_date)
             except Exception:  # noqa: BLE001 - display metric backfill must not discard cached winners
                 logger.exception("全区间策略收益补算失败: %s %s", ref.symbol, objective)
+                failed_candidate = dict(candidate_value)
+                _mark_full_period_error(failed_candidate, "replay_failed")
+                automatic[objective] = failed_candidate
+                full_period_failures.append(objective)
+                changed = True
                 seen[candidate_key] = None
                 continue
             if not isinstance(full_metrics, Mapping):
+                failed_candidate = dict(candidate_value)
+                _mark_full_period_error(failed_candidate, "invalid_result")
+                automatic[objective] = failed_candidate
+                full_period_failures.append(objective)
+                changed = True
                 seen[candidate_key] = None
                 continue
             seen[candidate_key] = full_metrics
@@ -2547,6 +2585,7 @@ class MarketStrategyPoolService:
             "name": str(entry.get("name") or ref.name or ""),
             "annual_candidate": automatic.get("annual_return"),
             "sharpe_candidate": automatic.get("sharpe"),
+            "full_period_errors": full_period_failures,
             "benchmark": entry.get("benchmark"),
             "data_fingerprint": str(entry.get("data_fingerprint") or ""),
             "market_fingerprint": str(entry.get("market_fingerprint") or ""),
