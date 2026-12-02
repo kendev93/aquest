@@ -61,6 +61,7 @@ from aquest.strategy_discovery.job_backend import (
     StrategyJobBackend,
 )
 from aquest.strategy_discovery.job_store import default_strategy_job_root
+from aquest.strategy_discovery.job_sweeper import StaleJobSweeper
 from aquest.strategy_discovery.resources import resolve_discovery_workers
 from aquest.strategy_discovery.service import StrategyDiscoveryService
 from aquest.strategy_fitness.service import StrategyFitnessService
@@ -308,6 +309,7 @@ def create_app(
         pool_research_task: asyncio.Task[None] | None = None
         simulation_task: asyncio.Task[None] | None = None
         release_task: asyncio.Task[None] | None = None
+        stale_job_task: asyncio.Task[None] | None = None
         selected_store.status()
         selected_strategy_pool_store.initialize()
         pool_simulations.initialize()
@@ -416,6 +418,10 @@ def create_app(
                     ),
                 ).run()
             )
+        # 过期任务回收不再依赖有人来读状态接口：worker 重启期间也按心跳判死/退回队列。
+        if owns_runner:
+            app.state.stale_job_sweeper = StaleJobSweeper(selected_strategy_job_store)
+            stale_job_task = asyncio.create_task(app.state.stale_job_sweeper.run())
         if owns_runner:
             simulation_task = asyncio.create_task(pool_simulations.run())
         if selected_release_checker.enabled:
@@ -433,6 +439,7 @@ def create_app(
                         auto_sync_task,
                         tracking_task,
                         release_task,
+                        stale_job_task,
                     ]
                 )
             finally:

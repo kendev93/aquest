@@ -613,21 +613,24 @@ class DuckDbStrategyJobStore:
         if stale_after_seconds <= 0:
             raise ValueError("策略任务 stale 时间必须大于 0")
         now = time.time()
+        cutoff = now - stale_after_seconds
         with self._read_connection() as connection:
-            heartbeats = connection.execute(
-                "SELECT heartbeat_at FROM strategy_jobs WHERE status = 'running'"
-            ).fetchall()
-        if not any(
-            isinstance(row[0], (int, float)) and now - float(row[0]) > stale_after_seconds
-            for row in heartbeats
-        ):
+            # 只问「有没有过期行」，不把全部 running 的 heartbeat 读回 Python：
+            # 判定交给 SQL，续租中的任务连候选集都进不去。
+            expired = connection.execute(
+                "SELECT 1 FROM strategy_jobs WHERE status = 'running' AND heartbeat_at < ? LIMIT 1",
+                [cutoff],
+            ).fetchone()
+        if expired is None:
             return []
 
         recovered: list[str] = []
         with self._transaction() as connection:
             rows = connection.execute(
                 "SELECT job_id, state_json, heartbeat_at FROM strategy_jobs "
-                "WHERE status = 'running' ORDER BY created_at, job_id"
+                "WHERE status = 'running' AND heartbeat_at < ? "
+                "ORDER BY created_at, job_id",
+                [cutoff],
             ).fetchall()
             for raw_job_id, raw_state, heartbeat_at in rows:
                 if not isinstance(heartbeat_at, (int, float)):

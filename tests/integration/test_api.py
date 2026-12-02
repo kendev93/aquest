@@ -908,3 +908,13 @@ def test_app_assembly_owns_shared_per_request_state() -> None:
             engine=EmptyEngine(), auto_sync_enabled=False
         ).state.strategy_pool_job_state_cache
     )
+
+
+def test_app_starts_an_independent_stale_job_sweeper() -> None:
+    app = create_app(engine=EmptyEngine(), auto_sync_enabled=False)
+
+    with TestClient(app):
+        sweeper = getattr(app.state, "stale_job_sweeper", None)
+
+    assert sweeper is not None
+    assert sweeper.sweep_once() == []
