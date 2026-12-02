@@ -104,12 +104,7 @@ def cleanup_database_backups(
     now: datetime | None = None,
     state_database_path: str | Path | None = None,
 ) -> tuple[Path, ...]:
-    """Keep at most the newest backup, and remove it after the retention window.
-
-    给出 ``state_database_path`` 时，状态库备份按同一时间戳成对处理：删行情库
-    备份就删配套的状态库备份，孤立的状态库备份（行情库那份已经没了）也没有
-    恢复价值，一并清掉。
-    """
+    """分别保留最新的压缩回滚备份与完整双库备份，均受保留天数约束。"""
 
     if isinstance(retention_days, bool) or retention_days < 0:
         raise ValueError("数据库备份保留天数不能为负数")
@@ -122,14 +117,27 @@ def cleanup_database_backups(
                 candidates.append((backup, backup.stat().st_mtime_ns))
         except OSError:
             continue
-    if not candidates:
-        return ()
-    newest, newest_mtime_ns = max(candidates, key=lambda item: (item[1], item[0].name))
     cutoff = _utc_now(now).timestamp() - retention_days * 24 * 60 * 60
-    keep_newest = newest if newest_mtime_ns / 1_000_000_000 >= cutoff else None
+    fresh = sorted(
+        (item for item in candidates if item[1] / 1_000_000_000 >= cutoff),
+        key=lambda item: (item[1], item[0].name),
+        reverse=True,
+    )
+    kept: set[Path] = set()
+    kept_state = None
+    kept_unpaired = False
+    for backup, _ in fresh:
+        paired = _paired_state_backup(backup, path, state_path) if state_path else None
+        if paired is not None and paired.is_file():
+            if kept_state is None:
+                kept_state = paired
+                kept.add(backup)
+        elif not kept_unpaired:
+            kept.add(backup)
+            kept_unpaired = True
     removed: list[Path] = []
     for backup, _mtime_ns in candidates:
-        if backup == keep_newest:
+        if backup in kept:
             continue
         try:
             backup.unlink()
@@ -139,16 +147,11 @@ def cleanup_database_backups(
         except OSError:
             logger.warning("清理过期 DuckDB 备份失败: %s", backup, exc_info=True)
     if state_path is not None:
-        _cleanup_state_backups(state_path, path, keep_newest)
+        _cleanup_state_backups(state_path, kept_state)
     return tuple(sorted(removed, key=lambda item: item.name))
 
 
-def _cleanup_state_backups(state_path: Path, market_path: Path, keep_newest: Path | None) -> None:
-    kept_state = (
-        _paired_state_backup(keep_newest, market_path, state_path)
-        if keep_newest is not None
-        else None
-    )
+def _cleanup_state_backups(state_path: Path, kept_state: Path | None) -> None:
     for backup in state_path.parent.glob(_backup_pattern(state_path)):
         if kept_state is not None and backup == kept_state:
             continue
@@ -300,7 +303,13 @@ def swap_in_compacted_database(
         os.utime(backup_path, (created_timestamp, created_timestamp))
     except OSError:
         logger.warning("备份时间戳写入失败: %s", backup_path, exc_info=True)
-    cleanup_database_backups(path, retention_days=retention_days, now=now)
+    state_path = path.with_name("state.duckdb")
+    cleanup_database_backups(
+        path,
+        retention_days=retention_days,
+        now=now,
+        state_database_path=state_path if state_path.is_file() else None,
+    )
     return backup_path
 
 

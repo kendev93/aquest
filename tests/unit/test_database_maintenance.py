@@ -15,6 +15,8 @@ from aquest.market_data.maintenance import (
     DatabaseMaintenanceScheduler,
     DatabaseMaintenanceService,
     MaintenanceResult,
+    cleanup_database_backups,
+    create_database_backup,
     resolve_backup_retention_days,
     should_compact,
     swap_in_compacted_database,
@@ -229,6 +231,22 @@ def test_compaction_swap_keeps_the_previous_file_as_the_backup(tmp_path: Path) -
     assert _marker(database) == "new"
     assert _marker(backup_path) == "old"
     assert not temp.exists()
+
+
+def test_compaction_preserves_latest_complete_market_and_state_backup(tmp_path: Path) -> None:
+    database = tmp_path / "market.duckdb"
+    state = tmp_path / "state.duckdb"
+    compact = tmp_path / "market.compact.duckdb"
+    _make_database(database, "old")
+    _make_database(state, "state")
+    _make_database(compact, "new")
+    paired = create_database_backup(database, state_database_path=state, retention_days=3)
+    paired_state = paired.with_name(paired.name.replace("market.bak-", "state.bak-", 1))
+    rollback = swap_in_compacted_database(database, compact, validate=_marker, retention_days=3)
+    cleanup_database_backups(database, state_database_path=state, retention_days=3)
+    assert rollback is not None and _marker(rollback) == "old"
+    assert _marker(paired) == "old"
+    assert _marker(paired_state) == "state"
 
 
 @pytest.mark.skipif(
