@@ -61,6 +61,15 @@ export interface StrategyPoolFollowTarget {
   name?: string | null
 }
 
+export type StrategyPoolEntryStatus =
+  | 'pending' | 'ready' | 'partial' | 'no_strategy' | 'failed' | 'insufficient_history'
+
+/** 后端只有前五种；cancelling 是前端点击取消后的本地瞬态。 */
+export type StrategyPoolJobStatus =
+  | 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'cancelling'
+
+export type StrategyPoolHoldingStatus = 'held' | 'held_stale'
+
 export interface StrategyPoolEntry {
   created_at?: string | null
   created_return?: number | null
@@ -91,7 +100,7 @@ export interface StrategyPoolEntry {
   manual_overrides: Record<StrategyPoolObjective, StrategyPoolCandidate | null>
   active_candidate: StrategyPoolCandidate | null
   active_source: 'manual' | 'automatic'
-  status: 'pending' | 'ready' | 'partial' | 'no_strategy' | 'failed' | string
+  status: StrategyPoolEntryStatus
   last_error?: string
   data_fingerprint?: string
   market_fingerprint?: string
@@ -108,7 +117,7 @@ export interface StrategyPoolSignal extends StrategyPoolMetrics {
   symbol: string
   as_of_date?: string
   signal_type?: 'buy' | 'sell' | ''
-  status: 'buy' | 'sell' | 'buy_sell' | 'held' | 'flat' | 'no_strategy' | 'error' | string
+  status: 'buy' | 'sell' | 'buy_sell' | 'held' | 'flat' | 'no_strategy' | 'error'
   objective?: StrategyPoolObjective
   candidate_id?: string
   quality?: StrategyPoolCandidate['quality']
@@ -141,7 +150,7 @@ export interface StrategyPoolHolding extends HoldingRiskDisplay {
   market: 'SH' | 'SZ'
   code: string
   name?: string | null
-  status?: 'held' | string
+  status?: StrategyPoolHoldingStatus
   holding_return_pct?: number | null
 }
 
@@ -192,7 +201,7 @@ export interface StrategyPoolJobResult {
   as_of_date?: string | null
   data_lag?: StrategyPoolSignalLag | null
   signal_target?: { market: 'SH' | 'SZ'; code: string } | null
-  holding_scope?: 'per_stock_strategy' | string
+  holding_scope?: 'per_stock_strategy'
   holding_snapshot_complete?: boolean
   market_snapshot?: StrategyPoolMarketSnapshot
   strategy_snapshot?: StrategyPoolStrategySnapshotItem[]
@@ -201,7 +210,7 @@ export interface StrategyPoolJobResult {
   states?: StrategyPoolSignal[]
   model_portfolio?: {
     available?: boolean
-    holding_scope?: 'per_stock_strategy' | string
+    holding_scope?: 'per_stock_strategy'
     current_state?: Record<string, unknown> | null
     holdings?: StrategyPoolHolding[]
     risk_exit_signals?: Array<Record<string, unknown>>
@@ -214,7 +223,7 @@ export interface StrategyPoolJobResult {
 
 export interface StrategyPoolJobState {
   job_id: string
-  status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | string
+  status: StrategyPoolJobStatus
   description?: string
   progress?: number
   phase?: string
@@ -261,7 +270,7 @@ export interface StrategyPoolJobSummary {
   dual_objectives?: boolean
   rebuild?: boolean
   job_id: string
-  status: string
+  status: StrategyPoolJobStatus
   mode: StrategyPoolMode
   automatic?: boolean
   objective?: StrategyPoolObjective | null

@@ -65,7 +65,7 @@ describe('StrategyPoolPostLaunchBoard', () => {
   it('shows the holding snapshot and marks stale holdings', () => {
     const wrapper = mount(StrategyPoolPostLaunchBoard, { props: {
       entries: [entry(), entry({ code: '600001' })], objective: 'annual_return', holdingAsOf: '2026-09-03',
-      holdings: new Map([['SH600000', { market: 'SH' as const, code: '600000', status: 'held_stale', holding_return_pct: -0.07 }]]),
+      holdings: new Map([['SH600000', { market: 'SH' as const, code: '600000', status: 'held_stale' as const, holding_return_pct: -0.07 }]]),
     } })
     expect(wrapper.get('[data-testid="pool-board-holding-return-SH600000"]').text()).toContain('-7.00%旧持仓快照')
     expect(wrapper.get('[data-testid="pool-board-holding-return-SH600001"]').text()).toBe('—')

@@ -1279,7 +1279,7 @@ describe('StrategyPoolPage', () => {
         market: 'SH' as const,
         code,
         name: `持仓标的${index}`,
-        status: 'held',
+        status: 'held' as const,
         holding_return_pct: index / 100,
       }
     })

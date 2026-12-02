@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import ResearchWorkDetails from '../components/ResearchWorkDetails.vue'
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 
 import PageIntro from '../components/PageIntro.vue'
 import StrategyPoolEntryTable from '../components/StrategyPoolEntryTable.vue'
@@ -77,7 +77,9 @@ interface ActivePoolTickerProgress {
 }
 
 const objective = ref<StrategyPoolObjective | null>(null)
-const entries = ref<StrategyPoolEntry[]>([])
+// 数千行 × 30+ 字段的列表只读不改写：整体替换语义用 shallowRef 就够，
+// 不必把每个嵌套对象都包成 Proxy。
+const entries = shallowRef<StrategyPoolEntry[]>([])
 const history = ref<StrategyPoolJobSummary[]>([])
 const historyStats = ref<StrategyPoolJobStats | null>(null)
 // 显示哪一天的信号由 signalDate 决定：默认是最新行情那天（live 路径，全市场扫描结果

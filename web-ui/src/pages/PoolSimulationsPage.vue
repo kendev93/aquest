@@ -6,6 +6,7 @@ import PageGuide from '../components/PageGuide.vue'
 import TermHint from '../components/TermHint.vue'
 import { createRequestClient, ApiError } from '../api/client'
 import { formatNumber, formatPercent, formatSignedPercent } from '../utils/format'
+import { extent } from '../utils/numeric'
 import type { IndividualResearchFullBacktest } from '../types'
 
 const endpoint = '/api/v1/strategy-pool/simulations'
@@ -265,8 +266,10 @@ const chart = computed(() => {
     date: Date.parse(point.date), value: point.value / items.value[index]!.initial_cash - 1,
   })))
   if (!values.length) return null
-  const start = Math.min(...values.map(p => p.date)), end = Math.max(...values.map(p => p.date))
-  const low = Math.min(0, ...values.map(p => p.value)), high = Math.max(0, ...values.map(p => p.value))
+  // 净值点数会随账户数与交易日累积；spread 求极值在 10 万级输入上会触发
+  // RangeError，改用单次遍历，并把 0 作为收益轴的基准种子。
+  const { min: start, max: end } = extent(values.map(p => p.date))
+  const { min: low, max: high } = extent(values.map(p => p.value), 0)
   const span = Math.max(0.001, high - low)
   // 多日横轴只铺各条曲线里真实出现过的交易日，周末与节假日不占宽度；
   // 只有一天净值时把横轴前后各铺两天：日期照常按整段写，点位仍在中间。
