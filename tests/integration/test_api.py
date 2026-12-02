@@ -895,3 +895,16 @@ def test_oversized_request_body_is_rejected_before_json_parsing() -> None:
 
     assert response.status_code == 413
     assert response.json()["error"]["code"] == "payload_too_large"
+
+
+def test_app_assembly_owns_shared_per_request_state() -> None:
+    app = create_app(engine=EmptyEngine(), auto_sync_enabled=False)
+
+    assert app.state.local_day_import_service is not None
+    assert app.state.strategy_pool_job_state_cache == {}
+    assert (
+        app.state.strategy_pool_job_state_cache
+        is not create_app(
+            engine=EmptyEngine(), auto_sync_enabled=False
+        ).state.strategy_pool_job_state_cache
+    )

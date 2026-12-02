@@ -1153,14 +1153,15 @@ def test_job_status_poll_is_cached_and_survives_state_db_lock(monkeypatch) -> No
     退回上一份也比让页面报错有用。
     """
 
-    from typing import Any, cast
+    from types import SimpleNamespace
 
     from fastapi import HTTPException
 
     from aquest.web.routers import strategy_pool as router
 
     monkeypatch.setattr(router, "_JOB_STATE_CACHE_TTL_SECONDS", 60.0)
-    router._job_state_cache.clear()
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace()))
+    router._job_state_cache(request).clear()
     calls = {"count": 0}
 
     def fake_state(job_id: str, request: object) -> dict[str, object]:
@@ -1168,7 +1169,6 @@ def test_job_status_poll_is_cached_and_survives_state_db_lock(monkeypatch) -> No
         return {"job_id": job_id, "status": "running", "progress": calls["count"]}
 
     monkeypatch.setattr(router, "_pool_job_state", fake_state)
-    request = cast(Any, object())
     first = router._cached_pool_job_state("job-1", request)
     second = router._cached_pool_job_state("job-1", request)
     assert first is second
@@ -1182,7 +1182,7 @@ def test_job_status_poll_is_cached_and_survives_state_db_lock(monkeypatch) -> No
 
     monkeypatch.setattr(router, "_pool_job_state", locked)
     assert router._cached_pool_job_state("job-1", request) is first
-    router._job_state_cache.clear()
+    router._job_state_cache(request).clear()
 
 
 def test_entry_paths_reject_invalid_market_and_code(tmp_path) -> None:
@@ -1194,3 +1194,47 @@ def test_entry_paths_reject_invalid_market_and_code(tmp_path) -> None:
 
     assert bad_market.status_code == 422
     assert bad_code.status_code == 422
+
+
+def test_job_state_cache_is_scoped_to_each_app(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from aquest.web.routers import strategy_pool as router
+
+    monkeypatch.setattr(router, "_JOB_STATE_CACHE_TTL_SECONDS", 60.0)
+    calls = {"count": 0}
+
+    def fake_state(job_id: str, request: object) -> dict[str, object]:
+        del request
+        calls["count"] += 1
+        return {"job_id": job_id, "status": "running", "progress": calls["count"]}
+
+    monkeypatch.setattr(router, "_pool_job_state", fake_state)
+    first_request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace()))
+    second_request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace()))
+
+    assert router._cached_pool_job_state("job-x", first_request)["progress"] == 1
+    assert router._cached_pool_job_state("job-x", second_request)["progress"] == 2
+    assert calls["count"] == 2
+
+
+def test_cancel_evicts_the_cached_job_state(tmp_path) -> None:
+    app = create_app(
+        market_data_store=_store(tmp_path),
+        strategy_worker_token=TOKEN,
+        auto_sync_enabled=False,
+    )
+    with TestClient(app) as client:
+        created = client.post(
+            "/api/v1/strategy-pool/jobs",
+            json={"mode": "single", "market": "SH", "code": "600000"},
+        )
+        job_id = created.json()["data"]["job_id"]
+        polled = client.get(f"/api/v1/strategy-pool/jobs/{job_id}")
+        assert polled.status_code == 200
+        assert job_id in app.state.strategy_pool_job_state_cache
+
+        cancelled = client.post(f"/api/v1/strategy-pool/jobs/{job_id}/cancel")
+
+    assert cancelled.status_code == 200
+    assert job_id not in app.state.strategy_pool_job_state_cache

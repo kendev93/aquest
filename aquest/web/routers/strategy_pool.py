@@ -160,13 +160,24 @@ def _pool_job_state(job_id: str, request: Request) -> dict[str, object]:
 #: 上一份——写事务占着库的那几秒，页面只会慢一拍，不会变成 503。
 _JOB_STATE_CACHE_TTL_SECONDS = 4.0
 _JOB_STATE_CACHE_LIMIT = 8
-_job_state_cache: dict[str, tuple[float, dict[str, object]]] = {}
-_job_state_cache_lock = Lock()
+_JOB_STATE_CACHE_LOCK = Lock()
+
+
+def _job_state_cache(request: Request) -> dict[str, tuple[float, dict[str, object]]]:
+    """每个 app 实例一份缓存；锁只保护字典本身，不跨 app 共享状态。"""
+
+    with _JOB_STATE_CACHE_LOCK:
+        cache = getattr(request.app.state, "strategy_pool_job_state_cache", None)
+        if cache is None:
+            cache = {}
+            request.app.state.strategy_pool_job_state_cache = cache
+        return cast(dict[str, tuple[float, dict[str, object]]], cache)
 
 
 def _cached_pool_job_state(job_id: str, request: Request) -> dict[str, object]:
-    with _job_state_cache_lock:
-        cached = _job_state_cache.get(job_id)
+    cache = _job_state_cache(request)
+    with _JOB_STATE_CACHE_LOCK:
+        cached = cache.get(job_id)
     if cached is not None and monotonic() - cached[0] < _JOB_STATE_CACHE_TTL_SECONDS:
         return cached[1]
     try:
@@ -175,11 +186,11 @@ def _cached_pool_job_state(job_id: str, request: Request) -> dict[str, object]:
         if exc.status_code == status.HTTP_503_SERVICE_UNAVAILABLE and cached is not None:
             return cached[1]
         raise
-    with _job_state_cache_lock:
-        _job_state_cache[job_id] = (monotonic(), state)
-        while len(_job_state_cache) > _JOB_STATE_CACHE_LIMIT:
-            oldest = min(_job_state_cache, key=lambda key: _job_state_cache[key][0])
-            _job_state_cache.pop(oldest, None)
+    with _JOB_STATE_CACHE_LOCK:
+        cache[job_id] = (monotonic(), state)
+        while len(cache) > _JOB_STATE_CACHE_LIMIT:
+            oldest = min(cache, key=lambda key: cache[key][0])
+            cache.pop(oldest, None)
     return state
 
 
@@ -800,7 +811,14 @@ def get_strategy_pool_job(job_id: str, request: Request) -> dict[str, object]:
 def cancel_strategy_pool_job(job_id: str, request: Request) -> dict[str, object]:
     _pool_job_state(job_id, request)
     with store_guard("策略池取消请求暂不可用", include_runtime=False):
-        return {"data": {"cancelled": _job_backend(request).cancel(job_id)}}
+        cancelled = _job_backend(request).cancel(job_id)
+    if cancelled:
+        # 取消后别再让最长 4 秒的状态缓存把旧 running/cancel_requested=false
+        # 喂给前端，进度条会表现为「点了取消没反应」。
+        cache = _job_state_cache(request)
+        with _JOB_STATE_CACHE_LOCK:
+            cache.pop(job_id, None)
+    return {"data": {"cancelled": cancelled}}
 
 
 @router.post("/entries/{market}/{code}/overrides/{objective}")

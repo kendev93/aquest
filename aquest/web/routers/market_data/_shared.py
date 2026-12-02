@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 from datetime import date
+from threading import Lock
 from typing import Protocol, cast
 
 from fastapi import HTTPException, Request, status
@@ -100,11 +101,19 @@ def _market_status(request: Request) -> DataStoreStatus:
     return resolve_market_status(request)
 
 
+_LOCAL_IMPORT_LOCK = Lock()
+
+
 def _local_import_service(request: Request) -> LocalDayImportService:
+    """优先用 create_app 装配好的实例；兼容非标准 app 时也在锁内懒建一次。"""
+
     service = getattr(request.app.state, "local_day_import_service", None)
     if service is None:
-        service = LocalDayImportService(_store(request))
-        request.app.state.local_day_import_service = service
+        with _LOCAL_IMPORT_LOCK:
+            service = getattr(request.app.state, "local_day_import_service", None)
+            if service is None:
+                service = LocalDayImportService(_store(request))
+                request.app.state.local_day_import_service = service
     return cast(LocalDayImportService, service)
 
 
