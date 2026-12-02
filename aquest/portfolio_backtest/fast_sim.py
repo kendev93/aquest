@@ -1089,6 +1089,11 @@ def _build_inputs(
 
     for s, context in enumerate(contexts):
         ctx_dates = np.asarray(context.dates, dtype=np.int64)
+        if len(ctx_dates) == 0:
+            # 新上市/长期停牌/退市整理的标的可能一根 bar 都没有。内核按矩阵
+            # 计算，空序列应当整列留空跳过，而不是让 searchsorted 的 -1 下标
+            # 抛 IndexError、把整次模拟逼回 Python 实现。
+            continue
         pos = np.searchsorted(ctx_dates, dates_arr)
         clipped = np.minimum(pos, len(ctx_dates) - 1)
         valid = (pos < len(ctx_dates)) & (ctx_dates[clipped] == dates_arr)

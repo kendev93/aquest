@@ -2461,9 +2461,11 @@ class MarketStrategyPoolService:
         try:
             new_full = replay(candidate, *full)
             old_full = replay(previous, *full)
-        except Exception:  # noqa: BLE001 - 全段复核失败时按验证段结论处理
-            logger.exception("新旧策略全段复核失败，按验证段结论接受新策略")
-            return False
+        except Exception:  # noqa: BLE001 - 复核失败时保留可运行的现有策略
+            # 和验证段保持一致：无法判定就不替换。若这里返回 False，同一个底层
+            # 故障（例如某类候选在全段必崩）会用“崩掉的新策略”顶掉还能跑的旧策略。
+            logger.exception("新旧策略全段复核失败，保留现有策略")
+            return True
         new_full_score = _finite_metric(new_full.get(objective))
         old_full_score = _finite_metric(old_full.get(objective))
         if new_full_score is None or old_full_score is None:

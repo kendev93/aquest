@@ -794,3 +794,42 @@ def test_lightweight_assembly_keeps_summary_metrics_identical(
     detailed_summary = service._build_search_summary(config, detailed, "test")
     lightweight_summary = service._build_search_summary(config, lightweight, "test")
     assert lightweight_summary == detailed_summary
+
+
+def test_empty_context_is_skipped_instead_of_crashing_the_kernel(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    empty = _StockSeries(
+        market="SH",
+        code="600002",
+        instrument_type="stock",
+        board="main",
+        dates=np.asarray([], dtype=np.int64),
+        opens=np.asarray([], dtype=np.float64),
+        highs=np.asarray([], dtype=np.float64),
+        lows=np.asarray([], dtype=np.float64),
+        closes=np.asarray([], dtype=np.float64),
+        atrs=np.asarray([], dtype=np.float64),
+        buy_mask=np.asarray([], dtype=np.bool_),
+        sell_mask=np.asarray([], dtype=np.bool_),
+        signals={},
+        values={},
+        date_to_index=SortedDateIndex(np.asarray([], dtype=np.int64)),
+        data_fingerprint="empty",
+        name="空标的",
+    )
+    contexts = [make_context("600000", 31), empty]
+    dates = global_dates(contexts)
+    service = _SimService()
+    monkeypatch.setenv("AQUEST_FAST_SIM", "1")
+
+    result = fast_sim.try_fast_portfolio_simulation(
+        service,
+        contexts,
+        dates,
+        make_config(),
+        data_fingerprint="test",
+        ranked_candidate_index=None,
+    )
+
+    assert result is not None

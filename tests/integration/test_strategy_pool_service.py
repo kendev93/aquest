@@ -1794,3 +1794,35 @@ def test_automatic_replacement_vetoes_candidate_that_weakens_over_the_full_perio
     # 全段只低 8 个百分点：落在噪声范围内，接受新策略
     scores[("new", *full)] = 0.22
     assert not compare(Research(), new, old, "annual_return")
+
+
+def test_automatic_replacement_keeps_old_strategy_when_full_period_replay_fails() -> None:
+    full_start = date(2016, 2, 1)
+
+    class Replay:
+        def full_period_metrics(self, candidate, start, end):
+            if candidate["candidate_id"] == "new" and start == full_start:
+                raise RuntimeError("full period boom")
+            return {
+                "annual_return": 0.25 if candidate["candidate_id"] == "new" else 0.15,
+                "closed_trades": 8,
+            }
+
+    class Research:
+        def _individual_service_for_thread(self):
+            return Replay()
+
+    new = {
+        "candidate_id": "new",
+        "split_metadata": {
+            "observed_windows": {
+                "train": {"start_date": "2016-02-01", "end_date": "2022-12-30"},
+                "validation": {"start_date": "2025-01-02", "end_date": "2025-06-30"},
+                "holdout": {"start_date": "2025-07-01", "end_date": "2026-10-30"},
+            }
+        },
+    }
+    old = {"candidate_id": "old"}
+    compare = pool_service.MarketStrategyPoolService._replacement_is_worse
+
+    assert compare(Research(), new, old, "annual_return") is True

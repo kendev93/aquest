@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import logging
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
@@ -107,6 +108,18 @@ class IndicatorPrecomputeReport:
             "cache_hits": self.cache_hits,
             "failure_reasons": dict(self.failure_reasons),
         }
+
+
+def _reader_accepts_window(reader: Callable[..., pd.DataFrame]) -> bool:
+    """批量读取是否显式支持窗口/预热参数（或接受 ``**kwargs``）。"""
+
+    try:
+        parameters = inspect.signature(reader).parameters
+    except (TypeError, ValueError):  # 某些 C 扩展/内置函数取不到签名
+        return False
+    if any(parameter.kind is inspect.Parameter.VAR_KEYWORD for parameter in parameters.values()):
+        return True
+    return {"start_date", "end_date", "warmup_bars"} <= set(parameters)
 
 
 class IndicatorPrecomputeService:
@@ -504,11 +517,15 @@ class IndicatorPrecomputeService:
                         if not selected.empty:
                             frames[(ref.market, ref.code)] = selected
             return frames
-        try:
+        # 用签名判断能力，而不是捕获 TypeError：reader 内部真实的类型错误会被
+        # 后者误当成“旧签名”，悄悄退化成读全历史（无窗口、无预热），指标值
+        # 仍然是合法数字，只是含义变了。
+        if _reader_accepts_window(reader):
             combined = reader(
                 refs, start_date=start_date, end_date=end_date, warmup_bars=warmup_bars
             )
-        except TypeError:
+        else:
+            logger.debug("批量行情读取不支持窗口参数，退回全历史读取")
             combined = reader(refs)
         yearly: dict[tuple[str, str], pd.DataFrame] = {}
         if combined.empty:
