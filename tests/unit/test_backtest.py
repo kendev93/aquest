@@ -129,7 +129,12 @@ def test_summary_backtest_preserves_metrics_and_trades_without_daily_details() -
     complete = service.run_prepared(prepared)
     summary = service.run_prepared(prepared, summary_only=True)
 
-    assert summary.performance == complete.performance
+    # 交易日口径要读资金曲线的日期；summary_only 不带明细时算不出来，其余指标必须逐键一致。
+    summary_metrics = dict(summary.performance)
+    complete_metrics = dict(complete.performance)
+    assert summary_metrics.pop("avg_holding_trading_days") is None
+    assert complete_metrics.pop("avg_holding_trading_days") is not None
+    assert summary_metrics == complete_metrics
     assert summary.trades == complete.trades
     assert summary.equity_curve == ()
     assert summary.positions == ()
