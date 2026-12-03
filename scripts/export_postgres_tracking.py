@@ -1,4 +1,4 @@
-"""Stream tracking state from an offline DuckDB copy as a PostgreSQL psql script."""
+"""Stream tracking state and signal archives from offline DuckDB into PostgreSQL."""
 
 from __future__ import annotations
 
@@ -44,6 +44,18 @@ TABLES = {
         "last_error text NOT NULL DEFAULT ''",
         "updated_at text NOT NULL",
     ),
+    "pool_simulation_signals": (
+        "trade_date date NOT NULL",
+        "objective text NOT NULL",
+        "source_job text NOT NULL",
+        "entries_json text NOT NULL",
+        "archived_at timestamp NOT NULL",
+    ),
+    "pool_simulations": (
+        "simulation_id text PRIMARY KEY",
+        "config_json text NOT NULL",
+        "state_json text NOT NULL",
+    ),
 }
 
 
@@ -59,7 +71,12 @@ def export(source: Path, output: TextIO) -> None:
         for table, definitions in TABLES.items():
             columns = ", ".join(definition.split()[0] for definition in definitions)
             # Intentionally require an empty destination instead of updating existing rows.
-            output.write(f"CREATE TABLE public.{table} ({', '.join(definitions)});\n")
+            constraints = (
+                (*definitions, "PRIMARY KEY (trade_date, objective)")
+                if table == "pool_simulation_signals"
+                else definitions
+            )
+            output.write(f"CREATE TABLE public.{table} ({', '.join(constraints)});\n")
             output.write(f"COPY public.{table} ({columns}) FROM STDIN WITH (FORMAT csv);\n")
             connection.execute(f"SELECT {columns} FROM {table}")
             while rows := connection.fetchmany(128):
@@ -68,7 +85,13 @@ def export(source: Path, output: TextIO) -> None:
                         "\\x" + value.hex() if isinstance(value, bytes) else value for value in row
                     )
             output.write("\\.\n")
-        output.write("COMMIT;\n")
+        output.write(
+            "CREATE INDEX strategy_jobs_claim_idx "
+            "ON public.strategy_jobs (created_at, job_id) WHERE status = 'queued';\n"
+            "CREATE INDEX pool_tracking_current_idx "
+            "ON public.pool_tracking_versions (market, code) WHERE is_current;\n"
+            "COMMIT;\n"
+        )
 
 
 def main() -> None:

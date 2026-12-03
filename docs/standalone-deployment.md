@@ -267,3 +267,20 @@ docker compose start backend
 已完成日线的开盘价推进，不会自动开启原本关闭的策略池信号调度。缺失完整信号会等待补齐；
 开盘后生成的历史信号不用于模拟已经过去的开盘。交易使用现有费用与整手规则，缺少开盘报价
 时不会成交；和现有回测一样，不模拟盘口、涨跌停排队或成交量冲击。
+
+## PostgreSQL 迁移演练
+
+迁移演练使用独立的 Compose 项目和命名卷。数据库容器没有网络，演练命令通过
+`docker compose exec` 调用容器内的 `psql`。输入使用已离线备份的状态库副本。
+
+```bash
+docker compose -f scripts/postgres-rehearsal.compose.yml up -d --wait
+set -o pipefail
+.venv/bin/python scripts/export_postgres_tracking.py /path/to/offline/state.duckdb \
+  | docker compose -f scripts/postgres-rehearsal.compose.yml exec -T postgres \
+      psql -X -U postgres -d aquest_rehearsal
+```
+
+导入在单事务中创建策略任务、跟踪版本、榜单信号和模拟盘四张表，目标表必须为空库中尚未创建的表。
+建议为每次独立演练使用不同的 Compose 项目名，并对所有 Compose 命令指定相同的 `-p` 值。
+运行中的任务状态按源库原样导入，演练容器只用于数据对照。正式切换还需要应用存储接入和在途任务处理。

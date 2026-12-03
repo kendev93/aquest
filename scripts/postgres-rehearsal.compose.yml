@@ -1,0 +1,20 @@
+# Isolated migration target. Run with this file alone, never as a production override.
+name: aquest-postgres-rehearsal
+
+services:
+  postgres:
+    image: ${AQUEST_REHEARSAL_POSTGRES_IMAGE:-postgres:18.1-alpine}
+    network_mode: none
+    environment:
+      POSTGRES_HOST_AUTH_METHOD: trust
+      POSTGRES_DB: aquest_rehearsal
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "aquest_rehearsal"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+    volumes:
+      - postgres-rehearsal-data:/var/lib/postgresql
+
+volumes:
+  postgres-rehearsal-data:
