@@ -7,6 +7,7 @@ repositories.
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import time
@@ -527,20 +528,53 @@ class _DuckDbStoreBase:
             connection.close()
 
     @contextmanager
-    def state_write_transaction(self) -> Iterator[duckdb.DuckDBPyConnection]:
+    def state_write_transaction(
+        self, *, operation: str = "其他状态写入"
+    ) -> Iterator[duckdb.DuckDBPyConnection]:
         """状态库写事务：独立写锁 + 独立连接，行情合并时池的写入不再跟着排队。"""
 
+        started = time.monotonic()
+        phases: dict[str, float] = {}
         with STATE_WRITE_LOCK:
-            connection = self.state_connect()
-            connection.execute("BEGIN TRANSACTION")
+            phase = "等锁"
+            phase_started = started
             try:
-                yield connection
-                connection.execute("COMMIT")
-            except BaseException:
-                connection.execute("ROLLBACK")
-                raise
+                phases[phase] = time.monotonic() - phase_started
+                phase = "连接"
+                phase_started = time.monotonic()
+                connection = self.state_connect()
+                try:
+                    connection.execute("BEGIN TRANSACTION")
+                    phases[phase] = time.monotonic() - phase_started
+                    phase = "执行"
+                    phase_started = time.monotonic()
+                    try:
+                        yield connection
+                        phases[phase] = time.monotonic() - phase_started
+                        phase = "提交"
+                        phase_started = time.monotonic()
+                        connection.execute("COMMIT")
+                    except BaseException:
+                        phases[phase] = time.monotonic() - phase_started
+                        phase = "回滚"
+                        phase_started = time.monotonic()
+                        connection.execute("ROLLBACK")
+                        raise
+                finally:
+                    phases[phase] = time.monotonic() - phase_started
+                    phase = "关闭连接"
+                    phase_started = time.monotonic()
+                    connection.close()
             finally:
-                connection.close()
+                phases[phase] = time.monotonic() - phase_started
+                elapsed = time.monotonic() - started
+                if elapsed >= 1.0:
+                    logging.getLogger(__name__).warning(
+                        "状态库慢写入 %s 耗时 %.2fs（%s）",
+                        operation,
+                        elapsed,
+                        "，".join(f"{name} {duration:.2f}s" for name, duration in phases.items()),
+                    )
 
     def ensure_state_database(self) -> dict[str, int]:
         """把状态表拆到同目录的 ``state.duckdb``；只拷贝，不动行情库里的旧表。

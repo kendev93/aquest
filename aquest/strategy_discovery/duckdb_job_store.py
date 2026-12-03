@@ -741,7 +741,7 @@ class DuckDbStrategyJobStore:
         StrategyJobStore._validate_job_id(job_id)
         selected_worker = _validate_worker_id(worker_id)
         now = time.time()
-        with self._transaction() as connection:
+        with self._store.state_write_transaction(operation="策略任务进度或心跳") as connection:
             row = self._select_state(connection, job_id)
             if row is None or row[3] != selected_worker or row[1] != "running":
                 raise ValueError("策略任务 worker 不匹配或任务已结束")

@@ -308,6 +308,6 @@ def test_pool_tracking_batch_retries_transport_errors_and_reports_transient(
                 [{"version_id": "v1", "signature": "s", "snapshot_blob": "AA==", "summary": {}}],
             )
 
-    # 批量写有自己的预算：60 秒、只重试一次。沿用 10 秒会让一次卡顿把整批拆成逐只往返。
+    # 批量写有自己的预算：每次 10 秒，只重试一次。
     assert attempts == 2
-    assert timeouts == [60.0, 60.0]
+    assert timeouts == [10.0, 10.0]

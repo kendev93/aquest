@@ -654,7 +654,7 @@ class PoolTrackingStore:
         # 快照块在回放进程里已经压好；这里只做 base64 解码与摘要序列化（摘要只有 KB 级）。
         prepared = [(_decode_blob(blob), dumps(dict(summary))) for _, _, blob, summary in items]
         saved: list[bool] = []
-        with self.store.state_write_transaction() as connection:
+        with self.store.state_write_transaction(operation="批量跟踪快照") as connection:
             rows = connection.execute(
                 "SELECT version_id, signature, is_current, summary_json "
                 f"FROM pool_tracking_versions WHERE version_id IN ({placeholders})",

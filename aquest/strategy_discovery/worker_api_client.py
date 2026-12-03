@@ -25,7 +25,7 @@ _WORKER_RETRY_DELAYS_SECONDS = (0.1, 0.25, 0.5, 1.0)
 #: 一超时就把整批退回逐只写（一次 32 张往返），反而把锁压力和总耗时放大——2026-11-05
 #: 实测 13 批超时被拆成 832 次逐只上报，写库等待从 249 秒涨到 2,062 秒。这里给足 60 秒，
 #: 且只重试一次：批量写本来就在后台线程，多等不会挡住回放。
-_SNAPSHOT_BATCH_TIMEOUT_SECONDS = 60.0
+_SNAPSHOT_BATCH_TIMEOUT_SECONDS = 10.0
 _SNAPSHOT_BATCH_ATTEMPTS = 2
 logger = logging.getLogger(__name__)
 JsonRequester = Callable[
