@@ -81,6 +81,15 @@ MARKET_TABLES = {
     ),
 }
 
+OPERATION_TABLES = {
+    "data_meta": (
+        "key text PRIMARY KEY",
+        "value text NOT NULL",
+        "updated_at timestamp NOT NULL",
+    ),
+}
+
+
 MARKET_CONSTRAINTS = {
     "instruments": ("PRIMARY KEY (market, code)",),
     "daily_bars": ("UNIQUE (market, code, trade_date, price_basis)",),
@@ -93,7 +102,9 @@ MARKET_CONSTRAINTS = {
 }
 
 
-def export_market(source: Path, output: TextIO, *, include_history: bool = False) -> None:
+def export_market(
+    source: Path, output: TextIO, *, include_history: bool = False, include_runtime: bool = False
+) -> None:
     with duckdb.connect(str(source), read_only=True) as connection:
         connection.execute("BEGIN TRANSACTION")
         output.write("\\set ON_ERROR_STOP on\nBEGIN;\n")
@@ -103,7 +114,22 @@ def export_market(source: Path, output: TextIO, *, include_history: bool = False
             if include_history
             else (MARKET_CONSTRAINTS)
         )
+        if include_runtime:
+            tables = {**tables, **OPERATION_TABLES}
         copy_tables(connection, output, tables, constraints)
+        if include_runtime:
+            schema = (
+                Path(__file__).resolve().parents[1]
+                / "aquest/market_data/postgres_indicator_schema.sql"
+            )
+            output.write(schema.read_text(encoding="utf-8"))
+            output.write(
+                "CREATE INDEX daily_bars_completed_symbol_date_idx "
+                "ON public.daily_bars (market, code, trade_date DESC) "
+                "INCLUDE (close) WHERE price_basis = 'raw' AND bar_status = 'completed';\n"
+                "CREATE INDEX daily_bars_completed_date_idx ON public.daily_bars (trade_date) "
+                "WHERE bar_status = 'completed';\n"
+            )
         output.write("COMMIT;\n")
 
 
@@ -113,8 +139,14 @@ def main() -> None:
     parser.add_argument(
         "--include-history", action="store_true", help="Include saved assets and history"
     )
+    parser.add_argument("--include-runtime", action="store_true", help="Include operational tables")
     args = parser.parse_args()
-    export_market(args.source, sys.stdout, include_history=args.include_history)
+    export_market(
+        args.source,
+        sys.stdout,
+        include_history=args.include_history,
+        include_runtime=args.include_runtime,
+    )
 
 
 if __name__ == "__main__":

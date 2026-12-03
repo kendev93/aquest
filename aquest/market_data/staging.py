@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import json
 import shutil
 import time
@@ -431,6 +432,26 @@ class StageWriter:
             return [dict(zip(columns, row, strict=True)) for row in result.fetchall()]
 
 
+class CsvStageWriter:
+    """Write downloaded bars to a flat file that PostgreSQL can stream through COPY."""
+
+    def __init__(self, path: str) -> None:
+        self._output = Path(path).open("w", encoding="utf-8", newline="")
+        self._writer = csv.writer(self._output, lineterminator="\n")
+
+    def write_target(self, target: StageTarget, frame: pd.DataFrame, **details: Any) -> int:
+        del details
+        incoming = _stage_frame(target, frame)
+        self._writer.writerows(incoming.iloc[:, :-1].itertuples(index=False, name=None))
+        return len(incoming)
+
+    def __enter__(self) -> CsvStageWriter:
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        self._output.close()
+
+
 def _stage_frame(target: StageTarget, frame: pd.DataFrame) -> pd.DataFrame:
     if frame.empty:
         return pd.DataFrame(columns=_STAGE_COLUMNS)
@@ -550,7 +571,12 @@ def run_stage_worker(request: StageWorkerRequest) -> StageWorkerResult:
     staged_rows = 0
     failures: Counter[str] = Counter()
     history_sources: Counter[str] = Counter()
-    with StageWriter(request.stage_path) as writer:
+    stage = (
+        CsvStageWriter(request.stage_path)
+        if request.stage_path.endswith(".csv")
+        else StageWriter(request.stage_path)
+    )
+    with stage as writer:
         provider = OnlineMarketSync(
             store=None,
             clock=lambda: request.as_of,

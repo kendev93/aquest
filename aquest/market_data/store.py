@@ -79,11 +79,15 @@ class DuckDbMarketDataStore(_DuckDbStoreBase):
         self._bars = DuckDbBarsStore(self)
         self._history = DuckDbHistoryStore(self)
         self._health = DuckDbHealthStore(self)
-        self._indicator_cache_backend = resolve_indicator_cache_backend(indicator_cache_backend)
+        self._indicator_cache_backend = (
+            "postgres"
+            if self.postgres_market_enabled
+            else resolve_indicator_cache_backend(indicator_cache_backend)
+        )
         self._indicator_cache: _IndicatorCacheStore = (
-            DuckDbIndicatorCacheStore(self)
-            if self._indicator_cache_backend == DUCKDB_INDICATOR_CACHE
-            else SqliteIndicatorCacheStore(self)
+            SqliteIndicatorCacheStore(self)
+            if self._indicator_cache_backend == SQLITE_INDICATOR_CACHE
+            else DuckDbIndicatorCacheStore(self)
         )
 
     @property

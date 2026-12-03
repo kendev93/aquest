@@ -18,6 +18,8 @@ services:
   backend:
     environment:
       AQUEST_POSTGRES_STATE_DSN: "${AQUEST_POSTGRES_STATE_DSN:?请设置 PostgreSQL 状态库 DSN}"
+      AQUEST_POSTGRES_HISTORY_ENABLED: "${AQUEST_POSTGRES_HISTORY_ENABLED:-0}"
+      AQUEST_POSTGRES_MARKET_ENABLED: "${AQUEST_POSTGRES_MARKET_ENABLED:-0}"
     depends_on:
       postgres:
         condition: service_healthy
@@ -25,6 +27,8 @@ services:
   strategy-worker:
     environment:
       AQUEST_POSTGRES_STATE_DSN: "${AQUEST_POSTGRES_STATE_DSN:?请设置 PostgreSQL 状态库 DSN}"
+      AQUEST_POSTGRES_HISTORY_ENABLED: "${AQUEST_POSTGRES_HISTORY_ENABLED:-0}"
+      AQUEST_POSTGRES_MARKET_ENABLED: "${AQUEST_POSTGRES_MARKET_ENABLED:-0}"
 
 volumes:
   aquest-postgres:

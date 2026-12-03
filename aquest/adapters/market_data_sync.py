@@ -305,7 +305,8 @@ class MarketDataSync:
                 buckets[index % worker_count].append(target)
             requests: list[StageWorkerRequest] = []
             for worker_id, targets in enumerate(buckets):
-                path = stage_root / f"worker-{worker_id}.duckdb"
+                extension = "csv" if self._store.postgres_market_enabled else "duckdb"
+                path = stage_root / f"worker-{worker_id}.{extension}"
                 stage_paths.append(path)
                 requests.append(
                     StageWorkerRequest(

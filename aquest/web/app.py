@@ -353,7 +353,9 @@ def create_app(
             )
         try:
             cleanup_stale_staging(staging_directory(selected_store.database_path))
-            if selected_runner.has_active_jobs() or has_active_strategy_jobs():
+            if selected_store.postgres_market_enabled:
+                app.state.database_maintenance_result = {"status": "skipped", "reason": "postgres"}
+            elif selected_runner.has_active_jobs() or has_active_strategy_jobs():
                 app.state.database_maintenance_result = {
                     "status": "skipped",
                     "reason": "active_jobs",
@@ -382,7 +384,7 @@ def create_app(
             logger.exception("启动时指标缓存维护失败")
         else:
             readiness["indicator_cache"] = "ready"
-        if owns_runner:
+        if owns_runner and not selected_store.postgres_market_enabled:
             maintenance_scheduler = DatabaseMaintenanceScheduler(
                 selected_maintenance_service,
                 selected_runner,

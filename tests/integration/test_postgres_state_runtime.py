@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import os
+from datetime import date
 
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
 from test_pool_tracking_replay import bars, candidate
 
+from aquest.market_data.models import StockRef
 from aquest.market_data.pool_simulation_schema import ARCHIVE_DDL, SIMULATION_DDL
+from aquest.market_data.staging import CsvStageWriter, StageTarget
 from aquest.market_data.store import DuckDbMarketDataStore
 from aquest.strategy_discovery.duckdb_job_store import DuckDbStrategyJobStore
 from aquest.strategy_discovery.evaluation_budget import EvaluationWorkerBudget
@@ -17,6 +20,7 @@ from aquest.strategy_pool.store import DuckDbStrategyPoolStore
 from aquest.strategy_pool.tracking_runner import PoolTrackingRunner
 from aquest.strategy_pool.tracking_store import PoolTrackingStore
 from aquest.web.app import create_app
+from scripts.export_postgres_market import MARKET_CONSTRAINTS, MARKET_TABLES, OPERATION_TABLES
 from scripts.export_postgres_tracking import TABLES
 from scripts.postgres_history_schema import HISTORY_CONSTRAINTS, HISTORY_TABLES
 
@@ -68,9 +72,11 @@ def test_postgres_state_tracking_matches_duckdb(tmp_path, monkeypatch) -> None:
             with cursor.copy(f"COPY public.{table} ({columns}) FROM STDIN") as copy:
                 for row in source.execute(f"SELECT {columns} FROM {table}").fetchall():
                     copy.write_row(row)
-        for table, definitions in HISTORY_TABLES.items():
+        market_tables = {**MARKET_TABLES, **HISTORY_TABLES, **OPERATION_TABLES}
+        market_constraints = {**MARKET_CONSTRAINTS, **HISTORY_CONSTRAINTS}
+        for table, definitions in market_tables.items():
             columns = ", ".join(definition.split()[0] for definition in definitions)
-            constraints = (*definitions, *HISTORY_CONSTRAINTS.get(table, ()))
+            constraints = (*definitions, *market_constraints.get(table, ()))
             cursor.execute(f"CREATE TABLE public.{table} ({', '.join(constraints)})")
             with cursor.copy(f"COPY public.{table} ({columns}) FROM STDIN") as copy:
                 for row in market.execute(f"SELECT {columns} FROM {table}").fetchall():
@@ -78,6 +84,9 @@ def test_postgres_state_tracking_matches_duckdb(tmp_path, monkeypatch) -> None:
         schema_dir = Path(__file__).resolve().parents[2] / "aquest/strategy_discovery/sql"
         for name in ("postgres_state_compat.sql", "postgres_queue.sql"):
             cursor.execute((schema_dir / name).read_text(encoding="utf-8"))
+
+        indicator_schema = schema_dir.parents[1] / "market_data/postgres_indicator_schema.sql"
+        cursor.execute(indicator_schema.read_text(encoding="utf-8"))
 
     payload = {"mode": "signals", "objective": "annual_return", "as_of_date": "2026-09-03"}
 
@@ -163,3 +172,62 @@ def test_postgres_state_tracking_matches_duckdb(tmp_path, monkeypatch) -> None:
             assert connection.execute(
                 "SELECT count(*) FROM pool_simulation_signals"
             ).fetchone() == (2,)
+
+    # The PostgreSQL-only database paths must also work with no local market file.
+    monkeypatch.setenv("AQUEST_POSTGRES_MARKET_ENABLED", "1")
+    unused = tmp_path / "postgres-only.duckdb"
+    full_store = DuckDbMarketDataStore(unused)
+    try:
+        assert full_store.status().bar_count == 3
+        stock = StockRef(market="SH", code="600000", path=tmp_path)
+        assert full_store.read_many_bars([stock])["close"].tolist() == [10, 12, 15]
+
+        stage = tmp_path / "sync.csv"
+        target = StageTarget(
+            "tencent",
+            "SH",
+            "600000",
+            "stock",
+            "main",
+            "测试标的",
+            (),
+            None,
+            None,
+            3,
+            (),
+        )
+        with CsvStageWriter(str(stage)) as writer:
+            assert writer.write_target(target, bars(4).tail(1)) == 1
+        assert full_store.merge_online_stages([stage]).merged_rows == 1
+        assert full_store.read_bars("SH", "600000")["close"].tolist() == [10, 12, 15, 14]
+        full_store.set_meta("last_online_provider", "tencent")
+        assert full_store.get_meta("last_online_provider") == "tencent"
+
+        revision = full_store.data_revision("SH", "600000")
+        assert revision
+        cache = {
+            "market": "SH",
+            "code": "600000",
+            "timeframe": "day",
+            "price_basis": "raw",
+            "formula_id": "probe",
+            "formula_version": "1",
+            "data_fingerprint": revision,
+        }
+        full_store.write_indicator_cache(
+            **cache,
+            data_start=date(2026, 9, 1),
+            data_end=date(2026, 9, 4),
+            data_length=4,
+            values_blob=b"values",
+            signals_blob=b"signals",
+        )
+        assert full_store.read_indicator_cache(**cache)[0]["values_blob"] == b"values"
+        assert full_store.read_screen_preset("pg-only")["name"] == "新方案"
+        full_result = run_tracking(full_store)
+        assert full_result["completed_symbols"] > 0
+        assert full_result["results_by_objective"] == next_duckdb["results_by_objective"]
+        assert not unused.exists()
+        assert not unused.with_name("postgres-only-indicator-cache.sqlite").exists()
+    finally:
+        full_store.close_postgres_state()

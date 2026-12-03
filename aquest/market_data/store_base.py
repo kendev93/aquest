@@ -213,6 +213,8 @@ def drain_result(connection: duckdb.DuckDBPyConnection) -> None:
     留下这个尾巴，所以注册与注销前显式收尾；没有打开结果集时什么也不做。
     """
 
+    if not isinstance(connection, duckdb.DuckDBPyConnection):
+        return
     try:
         connection.fetchall()
     except duckdb.Error:
@@ -372,6 +374,9 @@ class _DuckDbStoreBase:
         self.postgres_history_enabled = os.getenv("AQUEST_POSTGRES_HISTORY_ENABLED") == "1"
         if self.postgres_history_enabled and not self.postgres_state_enabled:
             raise ValueError("启用 PostgreSQL 历史库需要 AQUEST_POSTGRES_STATE_DSN")
+        self.postgres_market_enabled = os.getenv("AQUEST_POSTGRES_MARKET_ENABLED") == "1"
+        if self.postgres_market_enabled and not self.postgres_history_enabled:
+            raise ValueError("启用 PostgreSQL 行情库需要启用 PostgreSQL 历史库")
         self._postgres_state: PostgresStateStore | None = None
         self._postgres_state_lock = RLock()
 
@@ -468,6 +473,11 @@ class _DuckDbStoreBase:
     def read_session(self) -> Iterator[duckdb.DuckDBPyConnection]:
         """读会话：只读优先 + 打不开就退回实例模式等待；开池时按线程复用同一条。"""
 
+        if self.postgres_market_enabled:
+            with self._postgres_state_session(write=False) as connection:
+                yield connection
+            return
+
         self._ensure_initialized()
         if not self.pool_read_connections:
             connection = self._open_read()
@@ -486,6 +496,12 @@ class _DuckDbStoreBase:
     def write_transaction(self) -> Iterator[duckdb.DuckDBPyConnection]:
         """一个连接上跑完一个写事务；跨进程还要与整理换库互斥。"""
 
+        if self.postgres_market_enabled:
+            self._require_writer()
+            with self._postgres_state_session(write=True) as connection:
+                yield connection
+            return
+
         with shared_write_lock(self.database_path):
             connection = self._connect()
             connection.execute("BEGIN TRANSACTION")
@@ -501,6 +517,12 @@ class _DuckDbStoreBase:
     @contextmanager
     def locked_write_connection(self) -> Iterator[duckdb.DuckDBPyConnection]:
         """进程内互斥的写连接，不隐式开事务；适合单条自动提交语句。"""
+
+        if self.postgres_market_enabled:
+            self._require_writer()
+            with self._postgres_state_session(write=False) as connection:
+                yield connection
+            return
 
         with _WRITE_LOCK, shared_write_lock(self.database_path):
             with self._connect() as connection:
@@ -1963,7 +1985,7 @@ class _DuckDbStoreBase:
 
     def set_meta(self, key: str, value: str) -> None:
         self._require_writer()
-        with _WRITE_LOCK, self._connect() as connection:
+        with self.locked_write_connection() as connection:
             connection.execute(
                 """
                 INSERT INTO data_meta (key, value, updated_at)

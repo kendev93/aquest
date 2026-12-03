@@ -1091,21 +1091,39 @@ class DuckDbBarsStore:
         done = 0
         attached: list[str] = []
         with self._store.locked_write_connection() as connection:
+            staged_columns = (
+                "market, code, instrument_type, board, trade_date,"
+                " open, high, low, close, volume, amount, source,"
+                " provider, price_basis, bar_status, imported_at"
+            )
             try:
-                for index, path in enumerate(paths):
-                    alias = f"sync_stage_{index}"
-                    connection.execute(f"ATTACH {_sql_path_literal(path)} AS {alias} (READ_ONLY)")
-                    attached.append(alias)
-                    done += 1
-                    if progress is not None:
-                        progress(done, steps)
-                union = " UNION ALL ".join(
-                    "SELECT market, code, instrument_type, board, trade_date,"
-                    " open, high, low, close, volume, amount, source,"
-                    " provider, price_basis, bar_status, imported_at"
-                    f" FROM {alias}.staged_bars"
-                    for alias in attached
-                )
+                if self._store.postgres_market_enabled:
+                    from .postgres_state import PostgresStateSession
+
+                    pg = cast(PostgresStateSession, connection)
+                    connection.execute(
+                        f"CREATE TEMP TABLE _postgres_stage_input AS "
+                        f"SELECT {staged_columns} FROM daily_bars WITH NO DATA"
+                    )
+                    for path in paths:
+                        pg.copy_csv("_postgres_stage_input", path)
+                        done += 1
+                        if progress is not None:
+                            progress(done, steps)
+                    union = f"SELECT {staged_columns} FROM _postgres_stage_input"
+                else:
+                    for index, path in enumerate(paths):
+                        alias = f"sync_stage_{index}"
+                        connection.execute(
+                            f"ATTACH {_sql_path_literal(path)} AS {alias} (READ_ONLY)"
+                        )
+                        attached.append(alias)
+                        done += 1
+                        if progress is not None:
+                            progress(done, steps)
+                    union = " UNION ALL ".join(
+                        f"SELECT {staged_columns} FROM {alias}.staged_bars" for alias in attached
+                    )
                 # daily_bars 的唯一键是 (market, code, trade_date, price_basis)，
                 # 而 DELETE ... USING 对重复的 incoming 行只删一次：不去重的话，
                 # 上游目标列表或跨 provider 出现重复键就会让整批 INSERT 撞约束回滚，
@@ -1114,7 +1132,7 @@ class DuckDbBarsStore:
                 connection.execute(
                     f"""
                     CREATE TEMP TABLE _staged_online AS
-                    SELECT * EXCLUDE (_rn) FROM (
+                    SELECT {staged_columns} FROM (
                         SELECT *, row_number() OVER (
                             PARTITION BY market, code, trade_date, price_basis
                             ORDER BY imported_at DESC NULLS LAST
@@ -1307,6 +1325,8 @@ class DuckDbBarsStore:
                     raise
             finally:
                 connection.execute("DROP TABLE IF EXISTS _staged_online")
+                if self._store.postgres_market_enabled:
+                    connection.execute("DROP TABLE IF EXISTS _postgres_stage_input")
                 for alias in attached:
                     connection.execute(f"DETACH {alias}")
         return StageMergeReport(
@@ -2203,11 +2223,11 @@ class DuckDbBarsStore:
         with self._store.read_session() as connection:
             rows = connection.execute(
                 """
-                SELECT market, code, arg_max(close, trade_date) AS last_close,
-                    max(trade_date) AS last_date
+                SELECT DISTINCT ON (market, code) market, code, close AS last_close,
+                    trade_date AS last_date
                 FROM daily_bars
                 WHERE price_basis = ? AND bar_status = 'completed'
-                GROUP BY market, code
+                ORDER BY market, code, trade_date DESC
                 """,
                 [DEFAULT_PRICE_BASIS],
             ).fetchall()
@@ -2277,10 +2297,10 @@ class DuckDbBarsStore:
         # 的行情对不上。
         query = (
             "WITH latest AS ("
-            "SELECT market, code, arg_max(close, trade_date) AS last_close "
+            "SELECT DISTINCT ON (market, code) market, code, close AS last_close "
             "FROM daily_bars "
             "WHERE price_basis = ? AND bar_status = 'completed' "
-            "GROUP BY market, code) "
+            "ORDER BY market, code, trade_date DESC) "
             "SELECT instruments.market, instruments.code, instruments.name, "
             "instruments.instrument_type, instruments.board, instruments.source_path, "
             "instruments.last_provider, instruments.bar_count, instruments.first_date, "

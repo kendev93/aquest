@@ -78,10 +78,11 @@ expected AS (
 missing AS (
     SELECT expected.market, expected.code, expected.trade_date, expected.day_index
     FROM expected
-    ANTI JOIN bars_one
+    LEFT JOIN bars_one
       ON bars_one.market = expected.market
      AND bars_one.code = expected.code
      AND bars_one.trade_date = expected.trade_date
+    WHERE bars_one.trade_date IS NULL
 ),
 runs AS (
     SELECT market, code, trade_date,
@@ -307,13 +308,14 @@ LIMIT ?
 #: 与体检其余项同口径：只有其它口径的残留行、研究视图里是空的，这些代码必须报成
 #: 「仍然没有行情」，否则修复后只剩 hfq 行的标的会被误判为已恢复。
 _CODES_WITHOUT_BARS_SQL = f"""
-WITH wanted AS (SELECT UNNEST(?) AS code)
+WITH wanted AS (SELECT UNNEST(CAST(? AS VARCHAR[])) AS code)
 SELECT wanted.code
 FROM wanted
-ANTI JOIN (
+LEFT JOIN (
     SELECT DISTINCT code FROM daily_bars WHERE price_basis = '{DEFAULT_PRICE_BASIS}'
 ) AS stored
   ON stored.code = wanted.code
+WHERE stored.code IS NULL
 ORDER BY wanted.code
 """
 
@@ -356,7 +358,7 @@ class DuckDbHealthStore:
     def overview(self) -> dict[str, object]:
         """Total counts plus the trading calendar derived from the stored bars."""
 
-        with self._store._connect() as connection:
+        with self._store.read_session() as connection:
             row = connection.execute(_OVERVIEW_SQL, [CALENDAR_COVERAGE_RATIO]).fetchone()
         if row is None:
             return {}
@@ -374,7 +376,7 @@ class DuckDbHealthStore:
         """Missing trading days inside each instrument's own first/last range."""
 
         summary = self._summary(_GAP_SUMMARY_SQL, [CALENDAR_COVERAGE_RATIO])
-        with self._store._connect() as connection:
+        with self._store.read_session() as connection:
             rows = connection.execute(
                 _GAP_EXAMPLES_SQL, [CALENDAR_COVERAGE_RATIO, example_limit]
             ).fetchall()
@@ -400,7 +402,7 @@ class DuckDbHealthStore:
     ) -> tuple[int, int, tuple[HealthIssueRow, ...]]:
         params = [CALENDAR_COVERAGE_RATIO, min_days]
         summary = self._summary(_LONG_GAP_SUMMARY_SQL, params)
-        with self._store._connect() as connection:
+        with self._store.read_session() as connection:
             rows = connection.execute(_LONG_GAP_EXAMPLES_SQL, [*params, example_limit]).fetchall()
         issues = tuple(
             HealthIssueRow(
@@ -418,7 +420,7 @@ class DuckDbHealthStore:
 
     def ohlc(self, *, example_limit: int) -> tuple[int, int, tuple[HealthIssueRow, ...]]:
         summary = self._summary(_OHLC_SUMMARY_SQL, [])
-        with self._store._connect() as connection:
+        with self._store.read_session() as connection:
             rows = connection.execute(_OHLC_EXAMPLES_SQL, [example_limit]).fetchall()
         issues = tuple(
             HealthIssueRow(
@@ -441,7 +443,7 @@ class DuckDbHealthStore:
         """无事件解释的超限跳变；判据与排除口径见 ``_JUMP_WHERE`` 的注释。"""
 
         summary = self._summary(_JUMP_SUMMARY_SQL, [])
-        with self._store._connect() as connection:
+        with self._store.read_session() as connection:
             rows = connection.execute(_JUMP_EXAMPLES_SQL, [example_limit]).fetchall()
         issues = tuple(
             HealthIssueRow(
@@ -545,7 +547,7 @@ class DuckDbHealthStore:
 
     def zero_volume(self, *, example_limit: int) -> tuple[int, int, tuple[HealthIssueRow, ...]]:
         summary = self._summary(_ZERO_VOLUME_SUMMARY_SQL, [])
-        with self._store._connect() as connection:
+        with self._store.read_session() as connection:
             rows = connection.execute(_ZERO_VOLUME_EXAMPLES_SQL, [example_limit]).fetchall()
         issues = tuple(
             HealthIssueRow(
@@ -566,7 +568,7 @@ class DuckDbHealthStore:
     ) -> tuple[int, int, tuple[HealthIssueRow, ...]]:
         params = [CALENDAR_COVERAGE_RATIO, min_days]
         summary = self._summary(_STALE_SUMMARY_SQL, params)
-        with self._store._connect() as connection:
+        with self._store.read_session() as connection:
             rows = connection.execute(_STALE_EXAMPLES_SQL, [*params, example_limit]).fetchall()
         issues = tuple(
             HealthIssueRow(
@@ -661,7 +663,7 @@ class DuckDbHealthStore:
             )
         collected: list[tuple[str, str]] = []
         seen: set[tuple[str, str]] = set()
-        with self._store._connect() as connection:
+        with self._store.read_session() as connection:
             for sql, params in queries:
                 for market, code in connection.execute(sql, params).fetchall():
                     key = (str(market), str(code))
@@ -679,12 +681,12 @@ class DuckDbHealthStore:
 
         if not codes:
             return ()
-        with self._store._connect() as connection:
+        with self._store.read_session() as connection:
             rows = connection.execute(_CODES_WITHOUT_BARS_SQL, [list(codes)]).fetchall()
         return tuple(str(row[0]) for row in rows)
 
     def _summary(self, sql: str, params: Sequence[object]) -> tuple[int, int]:
-        with self._store._connect() as connection:
+        with self._store.read_session() as connection:
             row = connection.execute(sql, params).fetchone()
         if row is None:
             return 0, 0
