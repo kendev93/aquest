@@ -696,6 +696,7 @@ def main() -> None:
                 finally:
                     stop_event.set()
                     thread.join()
+                    store.close_postgres_state()
 
 
 if __name__ == "__main__":

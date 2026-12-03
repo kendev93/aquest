@@ -303,7 +303,11 @@ def create_app(
             "ready": False,
         }
         readiness = app.state.readiness
-        if not selected_store.read_only:
+        if selected_store.postgres_state_enabled:
+            with selected_store.state_read_session() as connection:
+                connection.execute("SELECT 1 FROM strategy_jobs LIMIT 0")
+            readiness["state_database"] = "ready"
+        elif not selected_store.read_only:
             try:
                 split_tables = selected_store.ensure_state_database()
                 if split_tables:
@@ -466,6 +470,7 @@ def create_app(
             finally:
                 if owns_runner:
                     selected_runner.shutdown()
+                selected_store.close_postgres_state()
 
     app = FastAPI(
         title="AQuest",

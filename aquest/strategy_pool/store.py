@@ -34,7 +34,7 @@ class DuckDbStrategyPoolStore:
 
     def initialize(self) -> None:
         # Main database initialization creates the table; this additive DDL upgrades old pools.
-        with self._connection() as connection:
+        with self._transaction() as connection:
             connection.execute("SELECT 1 FROM strategy_pool_entries LIMIT 0")
             connection.execute(
                 "ALTER TABLE strategy_pool_entries ADD COLUMN IF NOT EXISTS benchmark_json VARCHAR"
@@ -646,14 +646,6 @@ class DuckDbStrategyPoolStore:
             reference = candidate["candidate_ref"]
             candidate = automatic.get(reference)
         return dict(candidate) if isinstance(candidate, Mapping) else None
-
-    @contextmanager
-    def _connection(self) -> Iterator[duckdb.DuckDBPyConnection]:
-        connection = self._store.state_connect()
-        try:
-            yield connection
-        finally:
-            connection.close()
 
     @contextmanager
     def _read_connection(self) -> Iterator[duckdb.DuckDBPyConnection]:

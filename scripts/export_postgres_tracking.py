@@ -145,14 +145,9 @@ def export(source: Path, output: TextIO) -> None:
             "CREATE INDEX pool_tracking_current_idx "
             "ON public.pool_tracking_versions (market, code) WHERE is_current;\n"
         )
-        queue_schema = (
-            Path(__file__).resolve().parents[1]
-            / "aquest"
-            / "strategy_discovery"
-            / "sql"
-            / "postgres_queue.sql"
-        )
-        output.write(queue_schema.read_text(encoding="utf-8"))
+        schema_dir = Path(__file__).resolve().parents[1] / "aquest" / "strategy_discovery" / "sql"
+        for schema in ("postgres_state_compat.sql", "postgres_queue.sql"):
+            output.write((schema_dir / schema).read_text(encoding="utf-8"))
         output.write("COMMIT;\n")
 
 

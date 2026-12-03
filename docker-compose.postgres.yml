@@ -1,0 +1,30 @@
+# Opt-in PostgreSQL state storage. Import the offline state database before starting the app.
+services:
+  postgres:
+    image: postgres:19.0-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: aquest
+      POSTGRES_USER: aquest
+      POSTGRES_PASSWORD: "${AQUEST_POSTGRES_PASSWORD:?请设置 PostgreSQL 密码}"
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "aquest", "-d", "aquest"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    volumes:
+      - aquest-postgres:/var/lib/postgresql
+
+  backend:
+    environment:
+      AQUEST_POSTGRES_STATE_DSN: "${AQUEST_POSTGRES_STATE_DSN:?请设置 PostgreSQL 状态库 DSN}"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  strategy-worker:
+    environment:
+      AQUEST_POSTGRES_STATE_DSN: "${AQUEST_POSTGRES_STATE_DSN:?请设置 PostgreSQL 状态库 DSN}"
+
+volumes:
+  aquest-postgres:

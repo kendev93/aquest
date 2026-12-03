@@ -285,3 +285,27 @@ set -o pipefail
 榜单信号和模拟盘。提交前校验各表的源与目标行数。请使用尚未创建这些表的演练库。
 建议为每次独立演练使用不同的 Compose 项目名，并对所有 Compose 命令指定相同的 `-p` 值。
 运行中的任务状态按源库原样导入，演练容器只用于数据对照。正式切换还需要应用存储接入和在途任务处理。
+
+### 切换策略状态库
+
+`docker-compose.postgres.yml` 是正式编排的可选叠加文件。它使用 PostgreSQL 19.0 和独立
+命名卷，数据库通过容器内网络访问。基础编排继续使用 DuckDB。这个阶段切换范围是状态库
+九张表，行情及指标缓存仍由现有存储管理。
+
+切换前安排停机窗口。确认策略任务已结束，停止 backend 和 strategy-worker，再备份
+`state.duckdb` 及其 WAL（如果存在）。用可读的离线副本导入。配置
+`AQUEST_POSTGRES_PASSWORD` 和 `AQUEST_POSTGRES_STATE_DSN`，DSN 中的主机使用
+`postgres`，用户和数据库均为 `aquest`。用户名和密码中的 URI 保留字符需要百分号编码。
+
+```bash
+set -o pipefail
+docker compose -f docker-compose.yml -f docker-compose.postgres.yml up -d --wait postgres
+.venv/bin/python scripts/export_postgres_tracking.py /path/to/offline/state.duckdb \
+  | docker compose -f docker-compose.yml -f docker-compose.postgres.yml exec -T postgres \
+      psql -X -U aquest -d aquest
+docker compose -f docker-compose.yml -f docker-compose.postgres.yml up -d backend strategy-worker
+```
+
+导入成功后再启动使用新镜像的应用。启动时连接指定的 PostgreSQL 状态库，连接或校验失败
+会阻止服务就绪。切换完成前保留离线备份。若 PostgreSQL 已接收业务写入，回退前须先处理
+这部分新增状态，再恢复旧部署。

@@ -17,11 +17,14 @@ from datetime import date, datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 from threading import RLock, local
-from typing import get_args
+from typing import TYPE_CHECKING, cast, get_args
 
 import duckdb
 import numpy as np
 import pandas as pd
+
+if TYPE_CHECKING:
+    from .postgres_state import PostgresStateStore
 
 from .day_format import classify_board
 from .maintenance import cleanup_database_backups, create_database_backup
@@ -365,6 +368,27 @@ class _DuckDbStoreBase:
         # 批次刷新」消掉，复用连接在这里没有收益，只有把偶发锁冲突变成常驻的风险。
         self.pool_read_connections = pool_read_connections
         self._read_sessions = local()
+        self.postgres_state_enabled = bool(os.getenv("AQUEST_POSTGRES_STATE_DSN"))
+        self._postgres_state: PostgresStateStore | None = None
+        self._postgres_state_lock = RLock()
+
+    @contextmanager
+    def _postgres_state_session(self, *, write: bool) -> Iterator[duckdb.DuckDBPyConnection]:
+        from .postgres_state import PostgresStateStore
+
+        with self._postgres_state_lock:
+            if self._postgres_state is None:
+                self._postgres_state = PostgresStateStore(os.environ["AQUEST_POSTGRES_STATE_DSN"])
+            store = self._postgres_state
+        with store.session(write=write) as connection:
+            # State repositories share execute/fetch operations during the migration.
+            yield cast(duckdb.DuckDBPyConnection, connection)
+
+    def close_postgres_state(self) -> None:
+        with self._postgres_state_lock:
+            if self._postgres_state is not None:
+                self._postgres_state.close()
+                self._postgres_state = None
 
     def _connect(self, *, read_only: bool | None = None) -> duckdb.DuckDBPyConnection:
         mode = self.read_only if read_only is None else read_only
@@ -521,6 +545,10 @@ class _DuckDbStoreBase:
     def state_read_session(self) -> Iterator[duckdb.DuckDBPyConnection]:
         """状态表的读会话；拆库后走 state.duckdb，没拆就是行情库。"""
 
+        if self.postgres_state_enabled:
+            with self._postgres_state_session(write=False) as connection:
+                yield connection
+            return
         connection = self._open_state_read()
         try:
             yield connection
@@ -532,6 +560,13 @@ class _DuckDbStoreBase:
         self, *, operation: str = "其他状态写入"
     ) -> Iterator[duckdb.DuckDBPyConnection]:
         """状态库写事务：独立写锁 + 独立连接，行情合并时池的写入不再跟着排队。"""
+
+        if self.postgres_state_enabled:
+            if self.read_only:
+                raise MarketDataStoreError("只读进程不能写入 PostgreSQL 状态库")
+            with self._postgres_state_session(write=True) as connection:
+                yield connection
+            return
 
         started = time.monotonic()
         phases: dict[str, float] = {}

@@ -72,8 +72,11 @@ class DuckDbStrategyJobStore:
 
         with self._transaction() as connection:
             connection.execute(ARCHIVE_DDL)
-            columns = connection.execute("PRAGMA table_info('strategy_jobs')").fetchall()
-            if not any(row[1] == "has_result" for row in columns):
+            columns = connection.execute(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_name = 'strategy_jobs' AND table_schema = current_schema()"
+            ).fetchall()
+            if not any(row[0] == "has_result" for row in columns):
                 connection.execute(
                     "ALTER TABLE strategy_jobs ADD COLUMN has_result BOOLEAN DEFAULT FALSE"
                 )
@@ -455,6 +458,12 @@ class DuckDbStrategyJobStore:
                 replay_state = _load_object(replay_row[1])
                 if replay_state.get("renewed_at") is None:
                     return str(replay_row[0])
+            if self._store.postgres_state_enabled:
+                claimed = connection.execute(
+                    "SELECT public.aquest_claim_strategy_job(?, ?, ?)",
+                    [selected_worker, operations or [], now],
+                ).fetchone()
+                return str(claimed[0]) if claimed and claimed[0] else None
             row = connection.execute(
                 "SELECT job_id,state_json FROM strategy_jobs WHERE status='queued'"
                 + operation_clause
@@ -629,7 +638,8 @@ class DuckDbStrategyJobStore:
             rows = connection.execute(
                 "SELECT job_id, state_json, heartbeat_at FROM strategy_jobs "
                 "WHERE status = 'running' AND heartbeat_at < ? "
-                "ORDER BY created_at, job_id",
+                "ORDER BY created_at, job_id"
+                + (" FOR UPDATE SKIP LOCKED" if self._store.postgres_state_enabled else ""),
                 [cutoff],
             ).fetchall()
             for raw_job_id, raw_state, heartbeat_at in rows:
@@ -742,6 +752,20 @@ class DuckDbStrategyJobStore:
         selected_worker = _validate_worker_id(worker_id)
         now = time.time()
         with self._store.state_write_transaction(operation="策略任务进度或心跳") as connection:
+            if self._store.postgres_state_enabled:
+                progress = {
+                    key: value
+                    for key, value in fields.items()
+                    if key not in {"status", "heartbeat_at"}
+                }
+                updated = connection.execute(
+                    "SELECT state_json FROM "
+                    "public.aquest_update_strategy_progress(?, ?, ?::jsonb, ?)",
+                    [job_id, selected_worker, _dump_json(progress), now],
+                ).fetchone()
+                if updated is None:
+                    raise ValueError("策略任务 worker 不匹配或任务已结束")
+                return _load_object(updated[0])
             row = self._select_state(connection, job_id)
             if row is None or row[3] != selected_worker or row[1] != "running":
                 raise ValueError("策略任务 worker 不匹配或任务已结束")
@@ -922,14 +946,15 @@ class DuckDbStrategyJobStore:
             ).fetchall()
         return len(rows)
 
-    @staticmethod
     def _select_state(
+        self,
         connection: duckdb.DuckDBPyConnection,
         job_id: str,
     ) -> tuple[object, ...] | None:
         row = connection.execute(
             "SELECT state_json, status, cancel_requested, worker_id, operation "
-            "FROM strategy_jobs WHERE job_id = ?",
+            "FROM strategy_jobs WHERE job_id = ?"
+            + (" FOR UPDATE" if self._store.postgres_state_enabled else ""),
             [job_id],
         ).fetchone()
         return cast(tuple[object, ...] | None, row)

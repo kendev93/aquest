@@ -257,7 +257,7 @@ def enrich_archive_holdings(connection: duckdb.DuckDBPyConnection) -> None:
         WHERE j.result_json IS NOT NULL
           AND json_extract(s.entries_json, '$.holdings') IS NULL
           AND s.trade_date >= (
-              (SELECT MAX(trade_date) FROM pool_simulation_signals) - INTERVAL 45 DAY
+              (SELECT MAX(trade_date) FROM pool_simulation_signals) - INTERVAL '45 days'
           )
         """
     ).fetchall()

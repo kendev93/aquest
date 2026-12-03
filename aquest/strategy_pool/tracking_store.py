@@ -16,7 +16,6 @@ import duckdb
 
 from aquest.formulas.registry import FORMULA_REGISTRY
 from aquest.market_data.store import DuckDbMarketDataStore
-from aquest.market_data.store_base import STATE_WRITE_LOCK
 
 # Strategy signatures describe trading intent and remain stable across replay fixes. Snapshot
 # engines version the serialized simulation semantics independently so old checkpoints rebuild.
@@ -353,65 +352,59 @@ class PoolTrackingStore:
         # 按几千次扫描的总时长举着，全市场研究的只读读者就是这么被等到超时的。
         data_dates = launch_data_dates(self.store, symbols)
         now = datetime.now(timezone.utc).isoformat()
-        with STATE_WRITE_LOCK, self.store.state_connect() as connection:
-            connection.execute("BEGIN TRANSACTION")
-            try:
-                # 当前版本与池条目各只读一次：逐只调 sync_entry 会按标的做 4 次全表查找，
-                # 4,409 只启动要 8 秒；一次预加载后逐条比对，写事务里只剩有变化的行。
-                current_rows = connection.execute(
-                    """SELECT version_id, market, code, objective, source, signature,
-                              candidate_json
-                       FROM pool_tracking_versions WHERE is_current"""
-                ).fetchall()
-                known: dict[tuple[str, str, str, str], tuple[str, str, str]] = {}
-                for (
-                    version_id,
-                    market,
-                    code,
-                    objective,
-                    source,
-                    fingerprint,
-                    candidate_json,
-                ) in current_rows:
-                    known.setdefault(
-                        (str(market), str(code), str(objective), str(source)),
-                        (str(version_id), str(fingerprint), str(candidate_json)),
-                    )
-                entry_rows = connection.execute(
-                    """SELECT market, code, annual_candidate_json, sharpe_candidate_json,
-                              manual_annual_json, manual_sharpe_json
-                       FROM strategy_pool_entries"""
-                ).fetchall()
-                for market, code, *raw_candidates in entry_rows:
-                    candidates = [json.loads(value) if value else None for value in raw_candidates]
-                    data_date = data_dates.get((str(market), str(code)))
-                    for index, objective in enumerate(OBJECTIVES):
-                        automatic = candidates[index]
-                        if automatic and automatic.get("candidate_ref"):
-                            automatic = candidates[
-                                0 if automatic["candidate_ref"] == "annual_return" else 1
-                            ]
-                        for source, candidate in (
-                            ("automatic", automatic),
-                            ("manual", candidates[index + 2]),
-                        ):
-                            key = (str(market), str(code), objective, source)
-                            PoolTrackingStore._sync_version(
-                                connection,
-                                known,
-                                market=str(market),
-                                code=str(code),
-                                objective=objective,
-                                source=source,
-                                candidate=candidate,
-                                old=known.get(key),
-                                now=now,
-                                data_date=data_date,
-                            )
-                connection.execute("COMMIT")
-            except BaseException:
-                connection.execute("ROLLBACK")
-                raise
+        with self.store.state_write_transaction() as connection:
+            # 当前版本与池条目各只读一次：逐只调 sync_entry 会按标的做 4 次全表查找，
+            # 4,409 只启动要 8 秒；一次预加载后逐条比对，写事务里只剩有变化的行。
+            current_rows = connection.execute(
+                """SELECT version_id, market, code, objective, source, signature,
+                          candidate_json
+                   FROM pool_tracking_versions WHERE is_current"""
+            ).fetchall()
+            known: dict[tuple[str, str, str, str], tuple[str, str, str]] = {}
+            for (
+                version_id,
+                market,
+                code,
+                objective,
+                source,
+                fingerprint,
+                candidate_json,
+            ) in current_rows:
+                known.setdefault(
+                    (str(market), str(code), str(objective), str(source)),
+                    (str(version_id), str(fingerprint), str(candidate_json)),
+                )
+            entry_rows = connection.execute(
+                """SELECT market, code, annual_candidate_json, sharpe_candidate_json,
+                          manual_annual_json, manual_sharpe_json
+                   FROM strategy_pool_entries"""
+            ).fetchall()
+            for market, code, *raw_candidates in entry_rows:
+                candidates = [json.loads(value) if value else None for value in raw_candidates]
+                data_date = data_dates.get((str(market), str(code)))
+                for index, objective in enumerate(OBJECTIVES):
+                    automatic = candidates[index]
+                    if automatic and automatic.get("candidate_ref"):
+                        automatic = candidates[
+                            0 if automatic["candidate_ref"] == "annual_return" else 1
+                        ]
+                    for source, candidate in (
+                        ("automatic", automatic),
+                        ("manual", candidates[index + 2]),
+                    ):
+                        key = (str(market), str(code), objective, source)
+                        PoolTrackingStore._sync_version(
+                            connection,
+                            known,
+                            market=str(market),
+                            code=str(code),
+                            objective=objective,
+                            source=source,
+                            candidate=candidate,
+                            old=known.get(key),
+                            now=now,
+                            data_date=data_date,
+                        )
 
     @staticmethod
     def archive_all(connection: duckdb.DuckDBPyConnection) -> None:
@@ -654,10 +647,11 @@ class PoolTrackingStore:
         # 快照块在回放进程里已经压好；这里只做 base64 解码与摘要序列化（摘要只有 KB 级）。
         prepared = [(_decode_blob(blob), dumps(dict(summary))) for _, _, blob, summary in items]
         saved: list[bool] = []
+        row_lock = " ORDER BY version_id FOR UPDATE" if self.store.postgres_state_enabled else ""
         with self.store.state_write_transaction(operation="批量跟踪快照") as connection:
             rows = connection.execute(
                 "SELECT version_id, signature, is_current, summary_json "
-                f"FROM pool_tracking_versions WHERE version_id IN ({placeholders})",
+                f"FROM pool_tracking_versions WHERE version_id IN ({placeholders}){row_lock}",
                 version_ids,
             ).fetchall()
             known = {str(row[0]): row for row in rows}
@@ -704,7 +698,7 @@ class PoolTrackingStore:
         return saved
 
     def record_error(self, version_id: str, message: str) -> None:
-        with STATE_WRITE_LOCK, self.store.state_connect() as connection:
+        with self.store.state_write_transaction() as connection:
             connection.execute(
                 "UPDATE pool_tracking_versions SET status='failed',last_error=? "
                 "WHERE version_id=? AND is_current",
