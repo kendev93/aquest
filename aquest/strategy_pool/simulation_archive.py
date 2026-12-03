@@ -289,18 +289,23 @@ def backfill_simulation_signals(connection: duckdb.DuckDBPyConnection) -> None:
 
     rows = connection.execute(
         """
-        WITH recent AS (
-            SELECT job_id, TRY_CAST(json_extract_string(request_json, '$.payload.as_of_date')
-                   AS DATE) AS signal_date
+        WITH candidates AS (
+            SELECT job_id, updated_at,
+                   TRY_CAST(json_extract_string(request_json, '$.payload.as_of_date')
+                            AS DATE) AS signal_date
             FROM strategy_jobs
             WHERE operation = 'market_strategy_pool_tracking' AND status = 'completed'
               AND has_result AND json_extract_string(request_json, '$.payload.mode') = 'signals'
               AND json_extract_string(request_json, '$.payload.market') IS NULL
-            QUALIFY row_number() OVER (PARTITION BY signal_date ORDER BY updated_at DESC) = 1
+        ), recent AS (
+            SELECT job_id, signal_date,
+                   row_number() OVER (PARTITION BY signal_date ORDER BY updated_at DESC) AS rank
+            FROM candidates
+            WHERE signal_date IS NOT NULL
         )
         SELECT j.job_id, j.request_json, j.state_json, j.result_json
         FROM (
-            SELECT job_id FROM recent r WHERE signal_date IS NOT NULL
+            SELECT job_id FROM recent r WHERE rank = 1
               AND (SELECT count(*) FROM pool_simulation_signals s
                    WHERE s.trade_date = r.signal_date) < 2
             ORDER BY signal_date DESC LIMIT 10

@@ -26,6 +26,47 @@ TABLES = {
         "heartbeat_at double precision NOT NULL",
         "updated_at double precision NOT NULL",
     ),
+    "strategy_pool_entries": (
+        "market text NOT NULL",
+        "code text NOT NULL",
+        "name text NOT NULL DEFAULT ''",
+        "annual_candidate_json text",
+        "sharpe_candidate_json text",
+        "manual_annual_json text",
+        "manual_sharpe_json text",
+        "status text NOT NULL DEFAULT 'pending'",
+        "last_error text NOT NULL DEFAULT ''",
+        "data_fingerprint text NOT NULL DEFAULT ''",
+        "market_fingerprint text NOT NULL DEFAULT ''",
+        "config_fingerprint text NOT NULL DEFAULT ''",
+        "source_job_id text NOT NULL DEFAULT ''",
+        "updated_at timestamp NOT NULL",
+        "benchmark_json text",
+    ),
+    "strategy_pool_focus": (
+        "market text NOT NULL",
+        "code text NOT NULL",
+        "name text NOT NULL DEFAULT ''",
+        "created_at timestamp NOT NULL",
+    ),
+    "strategy_pool_focus_groups": (
+        "group_id text PRIMARY KEY",
+        "name text NOT NULL UNIQUE",
+        "created_at timestamp NOT NULL",
+    ),
+    "strategy_pool_focus_members": (
+        "group_id text NOT NULL",
+        "market text NOT NULL",
+        "code text NOT NULL",
+        "name text NOT NULL DEFAULT ''",
+        "created_at timestamp NOT NULL",
+    ),
+    "strategy_pool_research_settings": (
+        "id integer PRIMARY KEY",
+        "boards_json text NOT NULL",
+        "exclude_st boolean NOT NULL DEFAULT false",
+        "updated_at timestamp NOT NULL",
+    ),
     "pool_tracking_versions": (
         "version_id text PRIMARY KEY",
         "market text NOT NULL",
@@ -59,6 +100,14 @@ TABLES = {
 }
 
 
+COMPOSITE_PRIMARY_KEYS = {
+    "strategy_pool_entries": "market, code",
+    "strategy_pool_focus": "market, code",
+    "strategy_pool_focus_members": "group_id, market, code",
+    "pool_simulation_signals": "trade_date, objective",
+}
+
+
 def export(source: Path, output: TextIO) -> None:
     with duckdb.connect(str(source), read_only=True) as connection:
         connection.execute("BEGIN TRANSACTION")
@@ -71,20 +120,25 @@ def export(source: Path, output: TextIO) -> None:
         for table, definitions in TABLES.items():
             columns = ", ".join(definition.split()[0] for definition in definitions)
             # Intentionally require an empty destination instead of updating existing rows.
-            constraints = (
-                (*definitions, "PRIMARY KEY (trade_date, objective)")
-                if table == "pool_simulation_signals"
-                else definitions
-            )
+            key = COMPOSITE_PRIMARY_KEYS.get(table)
+            constraints = (*definitions, f"PRIMARY KEY ({key})") if key else definitions
             output.write(f"CREATE TABLE public.{table} ({', '.join(constraints)});\n")
             output.write(f"COPY public.{table} ({columns}) FROM STDIN WITH (FORMAT csv);\n")
             connection.execute(f"SELECT {columns} FROM {table}")
+            row_count = 0
             while rows := connection.fetchmany(128):
+                row_count += len(rows)
                 for row in rows:
                     writer.writerow(
                         "\\x" + value.hex() if isinstance(value, bytes) else value for value in row
                     )
             output.write("\\.\n")
+            output.write(
+                "DO $$ BEGIN "
+                f"IF (SELECT count(*) FROM public.{table}) <> {row_count} THEN "
+                f"RAISE EXCEPTION 'Imported row count differs for {table}'; "
+                "END IF; END $$;\n"
+            )
         output.write(
             "CREATE INDEX strategy_jobs_claim_idx "
             "ON public.strategy_jobs (created_at, job_id) WHERE status = 'queued';\n"

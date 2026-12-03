@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 from pathlib import Path
 
@@ -15,10 +16,12 @@ import pandas as pd
 import pytest
 
 from aquest.market_data import store_base as store_base_module
+from aquest.market_data.pool_simulation_schema import ARCHIVE_DDL, SIMULATION_DDL
 from aquest.market_data.store import DuckDbMarketDataStore
 from aquest.strategy_discovery.duckdb_job_store import DuckDbStrategyJobStore
 from aquest.strategy_pool.store import DuckDbStrategyPoolStore
 from aquest.strategy_pool.tracking_store import PoolTrackingStore
+from scripts.export_postgres_tracking import TABLES, export
 
 
 def _bars() -> pd.DataFrame:
@@ -95,6 +98,32 @@ def test_state_tables_move_to_their_own_file(tmp_path: Path) -> None:
     PoolTrackingStore(store).bootstrap()
     assert PoolTrackingStore(store).current_versions() == []
     assert _count(state_path, "pool_tracking_versions") == 0
+
+
+def test_postgres_export_covers_the_complete_state_schema(tmp_path: Path) -> None:
+    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    DuckDbStrategyPoolStore(store).initialize()
+    with store.state_write_transaction() as connection:
+        connection.execute(ARCHIVE_DDL)
+        connection.execute(SIMULATION_DDL)
+    store.ensure_state_database()
+    assert set(TABLES) == set(store_base_module.STATE_TABLES)
+    with store.state_read_session() as connection:
+        for table, definitions in TABLES.items():
+            actual = {
+                str(row[0])
+                for row in connection.execute(
+                    "SELECT column_name FROM information_schema.columns "
+                    "WHERE table_schema = 'main' AND table_name = ?",
+                    [table],
+                ).fetchall()
+            }
+            assert actual == {definition.split()[0] for definition in definitions}, table
+
+    output = io.StringIO()
+    export(store.state_database_path, output)
+    assert output.getvalue().count("WITH (FORMAT csv)") == len(TABLES)
+    assert output.getvalue().endswith("COMMIT;\n")
 
 
 def test_old_state_database_focus_is_preserved_and_exportable(tmp_path: Path) -> None:
