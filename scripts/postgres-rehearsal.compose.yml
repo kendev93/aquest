@@ -3,7 +3,7 @@ name: aquest-postgres-rehearsal
 
 services:
   postgres:
-    image: ${AQUEST_REHEARSAL_POSTGRES_IMAGE:-postgres:18.1-alpine}
+    image: ${AQUEST_REHEARSAL_POSTGRES_IMAGE:-postgres:19.0-alpine}
     network_mode: none
     environment:
       POSTGRES_HOST_AUTH_METHOD: trust
