@@ -30,7 +30,7 @@ class StrategyHistoryMixin:
         normalized = name.strip()
         if not normalized:
             return False
-        with self._store.read_session() as connection:
+        with self._store.history_read_session() as connection:
             row = connection.execute(
                 f"SELECT 1 FROM {SAVED_STRATEGY_TABLE} WHERE name = ? AND strategy_id <> ? LIMIT 1",
                 [normalized, exclude_strategy_id.strip()],
@@ -75,7 +75,7 @@ class StrategyHistoryMixin:
             "request": dict(request),
             "summary": dict(summary),
         }
-        with self._store.locked_write_connection() as connection:
+        with self._store.history_write_connection() as connection:
             connection.execute("BEGIN")
             try:
                 connection.execute(
@@ -112,7 +112,7 @@ class StrategyHistoryMixin:
     def list_strategies(self) -> list[dict[str, object]]:
         """Return every saved strategy, most recently updated first."""
 
-        with self._store.read_session() as connection:
+        with self._store.history_read_session() as connection:
             rows = connection.execute(
                 f"""
                 SELECT {_STRATEGY_COLUMNS}
@@ -131,7 +131,7 @@ class StrategyHistoryMixin:
     def read_strategy(self, strategy_id: str) -> dict[str, object] | None:
         """Read one saved strategy including its replayable request."""
 
-        with self._store.read_session() as connection:
+        with self._store.history_read_session() as connection:
             row = connection.execute(
                 f"""
                 SELECT {_STRATEGY_COLUMNS}
@@ -181,7 +181,7 @@ class StrategyHistoryMixin:
         assignments.append("updated_at = ?")
         parameters.append(_now())
         parameters.append(normalized_id)
-        with self._store.locked_write_connection() as connection:
+        with self._store.history_write_connection() as connection:
             connection.execute("BEGIN")
             try:
                 updated = connection.execute(
@@ -204,7 +204,7 @@ class StrategyHistoryMixin:
         normalized_id = strategy_id.strip()
         if not normalized_id:
             return False
-        with self._store.locked_write_connection() as connection:
+        with self._store.history_write_connection() as connection:
             connection.execute("BEGIN")
             try:
                 deleted = connection.execute(

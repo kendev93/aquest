@@ -18,6 +18,7 @@ from aquest.strategy_pool.tracking_runner import PoolTrackingRunner
 from aquest.strategy_pool.tracking_store import PoolTrackingStore
 from aquest.web.app import create_app
 from scripts.export_postgres_tracking import TABLES
+from scripts.postgres_history_schema import HISTORY_CONSTRAINTS, HISTORY_TABLES
 
 
 @pytest.mark.skipif(
@@ -27,6 +28,7 @@ from scripts.export_postgres_tracking import TABLES
 def test_postgres_state_tracking_matches_duckdb(tmp_path, monkeypatch) -> None:
     dsn = os.environ["AQUEST_TEST_POSTGRES_STATE_DSN"]
     monkeypatch.delenv("AQUEST_POSTGRES_STATE_DSN", raising=False)
+    monkeypatch.delenv("AQUEST_POSTGRES_HISTORY_ENABLED", raising=False)
     market_path = tmp_path / "market.duckdb"
     old_store = DuckDbMarketDataStore(market_path)
     old_store.replace_local_bars("SH", "600000", "stock", bars(3))
@@ -43,6 +45,7 @@ def test_postgres_state_tracking_matches_duckdb(tmp_path, monkeypatch) -> None:
     with old_store.state_write_transaction() as connection:
         connection.execute(ARCHIVE_DDL)
         connection.execute(SIMULATION_DDL)
+    old_store.save_screen_preset("old-preset", name="旧方案", payload={"formula": "a"})
     old_store.ensure_state_database()
 
     # The export bundle includes psql COPY input. Load the same native schema
@@ -53,6 +56,7 @@ def test_postgres_state_tracking_matches_duckdb(tmp_path, monkeypatch) -> None:
 
     with (
         old_store.state_read_session() as source,
+        old_store.read_session() as market,
         psycopg.connect(dsn) as destination,
         destination.cursor() as cursor,
     ):
@@ -63,6 +67,13 @@ def test_postgres_state_tracking_matches_duckdb(tmp_path, monkeypatch) -> None:
             cursor.execute(f"CREATE TABLE public.{table} ({', '.join(constraints)})")
             with cursor.copy(f"COPY public.{table} ({columns}) FROM STDIN") as copy:
                 for row in source.execute(f"SELECT {columns} FROM {table}").fetchall():
+                    copy.write_row(row)
+        for table, definitions in HISTORY_TABLES.items():
+            columns = ", ".join(definition.split()[0] for definition in definitions)
+            constraints = (*definitions, *HISTORY_CONSTRAINTS.get(table, ()))
+            cursor.execute(f"CREATE TABLE public.{table} ({', '.join(constraints)})")
+            with cursor.copy(f"COPY public.{table} ({columns}) FROM STDIN") as copy:
+                for row in market.execute(f"SELECT {columns} FROM {table}").fetchall():
                     copy.write_row(row)
         schema_dir = Path(__file__).resolve().parents[2] / "aquest/strategy_discovery/sql"
         for name in ("postgres_state_compat.sql", "postgres_queue.sql"):
@@ -90,6 +101,7 @@ def test_postgres_state_tracking_matches_duckdb(tmp_path, monkeypatch) -> None:
 
     expected = run_tracking(old_store)
     monkeypatch.setenv("AQUEST_POSTGRES_STATE_DSN", dsn)
+    monkeypatch.setenv("AQUEST_POSTGRES_HISTORY_ENABLED", "1")
     new_store = DuckDbMarketDataStore(market_path)
     app = create_app(
         market_data_store=new_store,
@@ -99,6 +111,24 @@ def test_postgres_state_tracking_matches_duckdb(tmp_path, monkeypatch) -> None:
     )
     with TestClient(app) as client:
         assert client.get("/readyz").status_code == 200
+        assert new_store.read_screen_preset("old-preset") == old_store.read_screen_preset(
+            "old-preset"
+        )
+        new_store.save_screen_preset("pg-only", name="新方案", payload={"formula": "b"})
+        assert new_store.read_screen_preset("pg-only")["name"] == "新方案"
+        assert old_store.read_screen_preset("pg-only") is None
+        new_store.save_backtest_history(
+            "pg-backtest",
+            backtest_type="portfolio",
+            request={},
+            result={},
+            started_at="2026-09-03",
+            finished_at="2026-09-03",
+        )
+        assert new_store.read_backtest_history("pg-backtest")["history_id"] == "pg-backtest"
+        assert old_store.read_backtest_history("pg-backtest") is None
+        assert new_store.delete_backtest_history("pg-backtest")
+        assert new_store.read_backtest_history("pg-backtest") is None
         jobs = DuckDbStrategyJobStore(new_store)
         jobs.create(
             "rehearsal-job",

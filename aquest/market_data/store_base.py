@@ -369,6 +369,9 @@ class _DuckDbStoreBase:
         self.pool_read_connections = pool_read_connections
         self._read_sessions = local()
         self.postgres_state_enabled = bool(os.getenv("AQUEST_POSTGRES_STATE_DSN"))
+        self.postgres_history_enabled = os.getenv("AQUEST_POSTGRES_HISTORY_ENABLED") == "1"
+        if self.postgres_history_enabled and not self.postgres_state_enabled:
+            raise ValueError("启用 PostgreSQL 历史库需要 AQUEST_POSTGRES_STATE_DSN")
         self._postgres_state: PostgresStateStore | None = None
         self._postgres_state_lock = RLock()
 
@@ -383,6 +386,28 @@ class _DuckDbStoreBase:
         with store.session(write=write) as connection:
             # State repositories share execute/fetch operations during the migration.
             yield cast(duckdb.DuckDBPyConnection, connection)
+
+    @contextmanager
+    def history_read_session(self) -> Iterator[duckdb.DuckDBPyConnection]:
+        manager = (
+            self._postgres_state_session(write=False)
+            if self.postgres_history_enabled
+            else self.read_session()
+        )
+        with manager as connection:
+            yield connection
+
+    @contextmanager
+    def history_write_connection(self) -> Iterator[duckdb.DuckDBPyConnection]:
+        self._require_writer()
+        # Existing history commands own their explicit BEGIN/COMMIT where needed.
+        manager = (
+            self._postgres_state_session(write=False)
+            if self.postgres_history_enabled
+            else self.locked_write_connection()
+        )
+        with manager as connection:
+            yield connection
 
     def close_postgres_state(self) -> None:
         with self._postgres_state_lock:

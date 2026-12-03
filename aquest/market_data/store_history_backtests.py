@@ -7,6 +7,8 @@ import math
 from collections.abc import Iterable, Mapping
 from datetime import datetime
 
+import duckdb
+
 from .store_base import (
     _BACKTEST_HISTORY_TYPES,
     BACKTEST_HISTORY_LIMIT,
@@ -65,7 +67,7 @@ class BacktestHistoryMixin:
         request_payload = dict(request)
         result_payload = dict(result)
         summary = _backtest_history_summary(result_payload, backtest_type)
-        with self._store.locked_write_connection() as connection:
+        with self._store.history_write_connection() as connection:
             connection.execute("BEGIN")
             try:
                 connection.execute(
@@ -147,7 +149,7 @@ class BacktestHistoryMixin:
         if count < 0:
             raise ValueError("检验条件数不能为负数")
         created = _normalize_timestamp(created_at, _now())
-        with self._store.locked_write_connection() as connection:
+        with self._store.history_write_connection() as connection:
             connection.execute("BEGIN")
             try:
                 connection.execute(
@@ -185,7 +187,7 @@ class BacktestHistoryMixin:
     def list_research_trials(self) -> list[dict[str, object]]:
         """Return every recorded trial, oldest first."""
 
-        with self._store.read_session() as connection:
+        with self._store.history_read_session() as connection:
             rows = connection.execute(
                 """
                 SELECT history_id, created_at, data_fingerprint,
@@ -213,7 +215,7 @@ class BacktestHistoryMixin:
         """
 
         self._store._require_writer()
-        with self._store.locked_write_connection() as connection:
+        with self._store.history_write_connection() as connection:
             connection.execute("BEGIN")
             try:
                 total = connection.execute(
@@ -231,7 +233,7 @@ class BacktestHistoryMixin:
         """Return recent summaries for one kind of backtest."""
 
         _validate_backtest_history_type(backtest_type)
-        with self._store.read_session() as connection:
+        with self._store.history_read_session() as connection:
             rows = connection.execute(
                 f"""
                 SELECT {_BACKTEST_HISTORY_LIST_COLUMNS}
@@ -242,7 +244,7 @@ class BacktestHistoryMixin:
                 """,
                 [backtest_type, BACKTEST_HISTORY_LIMIT],
             ).fetchall()
-            instrument_names = _instrument_name_map(connection)
+            instrument_names = self._history_instrument_names(connection)
         return [_decode_backtest_history_row(row, instrument_names, backtest_type) for row in rows]
 
     def list_backtest_history_all(
@@ -257,7 +259,7 @@ class BacktestHistoryMixin:
         """
 
         limit = max(1, limit_per_type)
-        with self._store.read_session() as connection:
+        with self._store.history_read_session() as connection:
             rows = connection.execute(
                 f"""
                 SELECT {_BACKTEST_HISTORY_LIST_COLUMNS}
@@ -265,7 +267,7 @@ class BacktestHistoryMixin:
                 ORDER BY finished_at DESC, history_id DESC
                 """
             ).fetchall()
-            instrument_names = _instrument_name_map(connection)
+            instrument_names = self._history_instrument_names(connection)
         kept: dict[str, int] = {}
         decoded: list[dict[str, object]] = []
         for row in rows:
@@ -300,7 +302,7 @@ class BacktestHistoryMixin:
         if not ids:
             return []
         placeholders = ", ".join("?" for _ in ids)
-        with self._store.read_session() as connection:
+        with self._store.history_read_session() as connection:
             rows = connection.execute(
                 f"""
                 SELECT {_BACKTEST_HISTORY_FULL_COLUMNS}
@@ -309,11 +311,19 @@ class BacktestHistoryMixin:
                 """,
                 ids,
             ).fetchall()
-            instrument_names = _instrument_name_map(connection)
+            instrument_names = self._history_instrument_names(connection)
         records = [_decode_full_backtest_history_row(row, instrument_names) for row in rows]
         order = {value: index for index, value in enumerate(ids)}
         records.sort(key=lambda item: order.get(str(item["history_id"]), len(order)))
         return records
+
+    def _history_instrument_names(
+        self, connection: duckdb.DuckDBPyConnection
+    ) -> dict[tuple[str, str], str]:
+        if self._store.postgres_history_enabled:
+            with self._store.read_session() as market:
+                return _instrument_name_map(market)
+        return _instrument_name_map(connection)
 
     def delete_backtest_history(self, history_id: str) -> bool:
         """Delete one backtest history record."""
@@ -322,7 +332,7 @@ class BacktestHistoryMixin:
         normalized_id = history_id.strip()
         if not normalized_id:
             return False
-        with self._store.locked_write_connection() as connection:
+        with self._store.history_write_connection() as connection:
             deleted = connection.execute(
                 "DELETE FROM backtest_history WHERE history_id = ? RETURNING history_id",
                 [normalized_id],

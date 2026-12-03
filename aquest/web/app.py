@@ -306,6 +306,14 @@ def create_app(
         if selected_store.postgres_state_enabled:
             with selected_store.state_read_session() as connection:
                 connection.execute("SELECT 1 FROM strategy_jobs LIMIT 0")
+            if selected_store.postgres_history_enabled:
+                from aquest.market_data.store_base import STATE_TABLES
+                from aquest.market_data.store_history import ASSET_TABLES
+
+                with selected_store.history_read_session() as connection:
+                    for table in ASSET_TABLES:
+                        if table not in STATE_TABLES:
+                            connection.execute(f"SELECT 1 FROM {table} LIMIT 0")
             readiness["state_database"] = "ready"
         elif not selected_store.read_only:
             try:

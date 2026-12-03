@@ -207,14 +207,14 @@ class DuckDbHistoryStore(
             with self._store.state_read_session() as connection:
                 yield connection
             return
-        with self._store.read_session() as connection:
+        with self._store.history_read_session() as connection:
             yield connection
 
     @contextmanager
     def _asset_write(self, table: str) -> Iterator[duckdb.DuckDBPyConnection]:
         if table in {"strategy_pool_focus_groups", "strategy_pool_focus_members"}:
             self._ensure_focus_group_tables()
-        if table in STATE_TABLES:
+        if table in STATE_TABLES or self._store.postgres_history_enabled:
             with self._store.state_write_transaction() as connection:
                 yield connection
             return
