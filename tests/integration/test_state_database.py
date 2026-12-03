@@ -21,6 +21,7 @@ from aquest.market_data.store import DuckDbMarketDataStore
 from aquest.strategy_discovery.duckdb_job_store import DuckDbStrategyJobStore
 from aquest.strategy_pool.store import DuckDbStrategyPoolStore
 from aquest.strategy_pool.tracking_store import PoolTrackingStore
+from scripts.export_postgres_market import MARKET_TABLES, export_market
 from scripts.export_postgres_tracking import TABLES, export
 
 
@@ -124,6 +125,26 @@ def test_postgres_export_covers_the_complete_state_schema(tmp_path: Path) -> Non
     export(store.state_database_path, output)
     assert output.getvalue().count("WITH (FORMAT csv)") == len(TABLES)
     assert output.getvalue().endswith("COMMIT;\n")
+
+
+def test_postgres_market_export_matches_supported_columns(tmp_path: Path) -> None:
+    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store.replace_local_bars("SH", "600000", "stock", _bars())
+    with store.read_session() as connection:
+        for table, definitions in MARKET_TABLES.items():
+            columns = connection.execute(
+                "SELECT column_name FROM information_schema.columns WHERE table_name = ?", [table]
+            ).fetchall()
+            assert {row[0] for row in columns} == {
+                definition.split()[0] for definition in definitions
+            }, table
+    output = io.StringIO()
+    export_market(store.database_path, output)
+    sql = output.getvalue()
+    assert sql.count("WITH (FORMAT csv)") == len(MARKET_TABLES)
+    assert "FROM public.daily_bars) <> 3" in sql
+    assert "UNIQUE (market, code, trade_date, price_basis)" in sql
+    assert sql.endswith("COMMIT;\n")
 
 
 def test_old_state_database_focus_is_preserved_and_exportable(tmp_path: Path) -> None:

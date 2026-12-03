@@ -311,3 +311,22 @@ docker compose --env-file .env --env-file .env.postgres \
 ```
 
 切换完成前保留离线备份。若 PostgreSQL 已接收业务写入，回退前须先处理新增状态，再恢复旧部署。
+
+### 行情迁移演练
+
+4.0 的全量 PostgreSQL 迁移还在开发中。可将离线 `market.duckdb` 副本中的证券目录、
+日线、交易日历及其覆盖范围、基准日线和公司行动导入 PostgreSQL 19 演练库：
+
+```bash
+set -o pipefail
+.venv/bin/python scripts/export_postgres_market.py /path/to/offline/market.duckdb \
+  | docker compose -f scripts/postgres-rehearsal.compose.yml exec -T postgres \
+      psql -X -U postgres -d aquest_rehearsal
+```
+
+这六张表可和策略状态表共存。导入前目标库不能已有这六张表。导入在一个事务里完成，
+提交前逐表核对行数，并由目标约束校验唯一键和日历覆盖范围。旧行情库中的策略状态副本
+不在本次导入范围内，已切换的部署继续以 PostgreSQL 状态库里的任务和信号为准。
+
+正式 4.0 还需要迁移保存策略、历史记录、预设等业务数据，切换行情和指标读写，替换行情
+同步的 DuckDB 分片暂存，并验证全市场信号与回测结果。旧数据库的读取工具用于离线升级。

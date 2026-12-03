@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import csv
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 from typing import TextIO
 
@@ -108,37 +109,50 @@ COMPOSITE_PRIMARY_KEYS = {
 }
 
 
+def copy_tables(
+    connection: duckdb.DuckDBPyConnection,
+    output: TextIO,
+    tables: Mapping[str, tuple[str, ...]],
+    table_constraints: Mapping[str, tuple[str, ...]],
+) -> None:
+    for table, definitions in tables.items():
+        columns = ", ".join(definition.split()[0] for definition in definitions)
+        connection.execute(f"SELECT {columns} FROM {table} LIMIT 0")
+
+    writer = csv.writer(output, quoting=csv.QUOTE_NOTNULL, lineterminator="\r\n")
+    for table, definitions in tables.items():
+        columns = ", ".join(definition.split()[0] for definition in definitions)
+        # Intentionally require an empty destination instead of updating existing rows.
+        constraints = (*definitions, *table_constraints.get(table, ()))
+        output.write(f"CREATE TABLE public.{table} ({', '.join(constraints)});\n")
+        output.write(f"COPY public.{table} ({columns}) FROM STDIN WITH (FORMAT csv);\n")
+        connection.execute(f"SELECT {columns} FROM {table}")
+        row_count = 0
+        while rows := connection.fetchmany(128):
+            row_count += len(rows)
+            for row in rows:
+                writer.writerow(
+                    "\\x" + value.hex() if isinstance(value, bytes) else value for value in row
+                )
+        output.write("\\.\n")
+        output.write(
+            "DO $$ BEGIN "
+            f"IF (SELECT count(*) FROM public.{table}) <> {row_count} THEN "
+            f"RAISE EXCEPTION 'Imported row count differs for {table}'; "
+            "END IF; END $$;\n"
+        )
+
+
 def export(source: Path, output: TextIO) -> None:
     with duckdb.connect(str(source), read_only=True) as connection:
         connection.execute("BEGIN TRANSACTION")
-        for table, definitions in TABLES.items():
-            columns = ", ".join(definition.split()[0] for definition in definitions)
-            connection.execute(f"SELECT {columns} FROM {table} LIMIT 0")
-
         output.write("\\set ON_ERROR_STOP on\nBEGIN;\n")
-        writer = csv.writer(output, quoting=csv.QUOTE_NOTNULL, lineterminator="\r\n")
-        for table, definitions in TABLES.items():
-            columns = ", ".join(definition.split()[0] for definition in definitions)
-            # Intentionally require an empty destination instead of updating existing rows.
-            key = COMPOSITE_PRIMARY_KEYS.get(table)
-            constraints = (*definitions, f"PRIMARY KEY ({key})") if key else definitions
-            output.write(f"CREATE TABLE public.{table} ({', '.join(constraints)});\n")
-            output.write(f"COPY public.{table} ({columns}) FROM STDIN WITH (FORMAT csv);\n")
-            connection.execute(f"SELECT {columns} FROM {table}")
-            row_count = 0
-            while rows := connection.fetchmany(128):
-                row_count += len(rows)
-                for row in rows:
-                    writer.writerow(
-                        "\\x" + value.hex() if isinstance(value, bytes) else value for value in row
-                    )
-            output.write("\\.\n")
-            output.write(
-                "DO $$ BEGIN "
-                f"IF (SELECT count(*) FROM public.{table}) <> {row_count} THEN "
-                f"RAISE EXCEPTION 'Imported row count differs for {table}'; "
-                "END IF; END $$;\n"
-            )
+        copy_tables(
+            connection,
+            output,
+            TABLES,
+            {table: (f"PRIMARY KEY ({key})",) for table, key in COMPOSITE_PRIMARY_KEYS.items()},
+        )
         output.write(
             "CREATE INDEX strategy_jobs_claim_idx "
             "ON public.strategy_jobs (created_at, job_id) WHERE status = 'queued';\n"
