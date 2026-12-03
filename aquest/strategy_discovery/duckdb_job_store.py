@@ -609,12 +609,18 @@ class DuckDbStrategyJobStore:
             now=now,
         )
 
-    def cancel_from_worker(self, job_id: str, worker_id: str) -> dict[str, object]:
+    def cancel_from_worker(
+        self, job_id: str, worker_id: str, metadata: Mapping[str, object] | None = None
+    ) -> dict[str, object]:
         return self._finish_from_worker(
             job_id,
             worker_id,
             status="cancelled",
-            fields={"error": "策略实验已取消", "error_code": "cancelled"},
+            fields={
+                "error": "策略实验已取消",
+                "error_code": "cancelled",
+                **({"metadata": dict(metadata)} if metadata is not None else {}),
+            },
             now=time.time(),
         )
 
@@ -855,14 +861,14 @@ class DuckDbStrategyJobStore:
                         archive_simulation_signals(
                             connection, job_id, _load_object(envelope[0]), result
                         )
-                changes = result.get("strategy_changes")
-                if row[4] == "market_strategy_pool" and isinstance(changes, Mapping):
-                    # 随结果一起提交，避免最终进度上报超时时历史缺少已落库成果。
-                    state["metadata"] = {
-                        **_mapping_or_empty(state.get("metadata")),
-                        "strategy_changes": dict(changes),
-                        "unpersisted_entries": result.get("unpersisted_entries"),
-                    }
+            changes = result.get("strategy_changes")
+            if row[4] == "market_strategy_pool" and isinstance(changes, Mapping):
+                # 随结果一起提交，避免最终进度上报超时时历史缺少已落库成果。
+                state["metadata"] = {
+                    **_mapping_or_empty(state.get("metadata")),
+                    "strategy_changes": dict(changes),
+                    "unpersisted_entries": result.get("unpersisted_entries"),
+                }
             # worker 提交结果时同样用条件 UPDATE 兜住 owner 变化：即便 SELECT
             # 之后任务被 stale 回收/重新认领，旧 worker 的结果也不能覆盖新属主。
             guard_sql = " AND status = 'running' AND worker_id = ?" if worker_id is not None else ""

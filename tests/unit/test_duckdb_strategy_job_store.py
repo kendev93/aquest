@@ -707,13 +707,13 @@ def test_worker_writes_are_rejected_when_owner_changed_after_the_read(
 
     original_select = DuckDbStrategyJobStore._select_state
 
-    def stale_select(connection, job_id):
-        row = original_select(connection, job_id)
+    def stale_select(self, connection, job_id):
+        row = original_select(self, connection, job_id)
         if row is None:
             return None
         return (row[0], row[1], row[2], "worker-a", row[4])
 
-    monkeypatch.setattr(DuckDbStrategyJobStore, "_select_state", staticmethod(stale_select))
+    monkeypatch.setattr(DuckDbStrategyJobStore, "_select_state", stale_select)
 
     with pytest.raises(ValueError, match="owner"):
         jobs.update_from_worker("job-1", "worker-a", phase="late")

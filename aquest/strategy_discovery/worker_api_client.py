@@ -227,6 +227,8 @@ class HttpStrategyJobClient:
         if status == "cancelled":
             endpoint = "cancelled"
             payload: dict[str, object] = {"worker_id": self.worker_id}
+            if (metadata := body.get("metadata")) is not None:
+                payload["metadata"] = metadata
         elif status == "failed":
             endpoint = "fail"
             payload = {

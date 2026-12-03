@@ -5,6 +5,7 @@ from threading import Event
 
 import pytest
 
+from aquest.screening.jobs import TaskCancelledError
 from aquest.strategy_discovery.job_store import StrategyJobStore
 from aquest.strategy_discovery.worker import (
     DeferredPoolEntryWriter,
@@ -396,6 +397,37 @@ def test_market_pool_job_survives_a_flaky_entry_write(tmp_path) -> None:
     assert changes["new_symbols"] == changes["drawdown_increased_symbols"] == 1
     assert changes["annual_return"]["median_delta"] == 0.02
     assert changes["annual_return"]["top"][0]["code"] == "600001"
+
+
+def test_cancelled_market_pool_keeps_only_confirmed_strategy_changes(tmp_path) -> None:
+    store = _FlakyPoolJobStore(tmp_path / "jobs")
+
+    class CancelledPoolService:
+        def run(self, payload, **callbacks):
+            _FakePoolService(("600000",)).run(payload, **callbacks)
+            store.failures = 99
+            _FakePoolService(("600001",)).run(payload, **callbacks)
+            store.request_cancel(callbacks["job_id"])
+            raise TaskCancelledError("全市场策略池研究已取消")
+
+    worker = StrategyDiscoveryWorker(
+        store, _FakePoolService(()), strategy_pool_service=CancelledPoolService()
+    )
+    store.create(
+        "job-cancelled",
+        operation="market_strategy_pool",
+        payload={"mode": "full"},
+        description="全市场重选",
+    )
+
+    assert worker.run_once() == "job-cancelled"
+    state = store.read_state("job-cancelled")
+    assert state["status"] == "cancelled"
+    assert state["metadata"]["unpersisted_entries"] == 1
+    changes = state["metadata"]["strategy_changes"]
+    assert changes["new_symbols"] == 1
+    assert changes["annual_return"]["improved_symbols"] == 0
+    assert [entry["code"] for entry in store.entries] == ["600000"]
 
 
 def test_market_pool_job_reports_unpersisted_entries_instead_of_failing(tmp_path) -> None:

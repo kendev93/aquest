@@ -172,6 +172,20 @@ def test_postgres_state_tracking_matches_duckdb(tmp_path, monkeypatch) -> None:
             assert connection.execute(
                 "SELECT count(*) FROM pool_simulation_signals"
             ).fetchone() == (2,)
+        jobs.create(
+            "cancelled-pool",
+            operation="market_strategy_pool",
+            payload={"mode": "full"},
+            description="取消重选演练",
+        )
+        assert jobs.claim_next("rehearsal-worker") == "cancelled-pool"
+        assert jobs.request_cancel("cancelled-pool")
+        changes = {"new_symbols": 0, "retained_symbols": 15}
+        jobs.cancel_from_worker("cancelled-pool", "rehearsal-worker", {"strategy_changes": changes})
+        history = client.get("/api/v1/strategy-pool/jobs").json()["data"]["items"]
+        cancelled = next(row for row in history if row["job_id"] == "cancelled-pool")
+        assert cancelled["status"] == "cancelled"
+        assert cancelled["strategy_changes"] == changes
 
     # The PostgreSQL-only database paths must also work with no local market file.
     monkeypatch.setenv("AQUEST_POSTGRES_MARKET_ENABLED", "1")

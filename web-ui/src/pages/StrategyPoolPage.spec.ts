@@ -770,11 +770,11 @@ describe('StrategyPoolPage', () => {
     expect(wrapper.text()).not.toContain('载入结果')
   })
 
-  it('shows duration, research split and parallelism on every task history row', async () => {
+  it.each(['completed', 'cancelled'] as const)('shows research outcomes for %s tasks', async (status) => {
     window.localStorage.setItem('aquest.strategy-pool.objective', 'annual_return')
     vi.mocked(api.fetchStrategyPoolJobs).mockResolvedValue([{
       job_id: 'full-1',
-      status: 'completed',
+      status,
       mode: 'full',
       created_at: 1_700_000_000,
       duration_seconds: 18_720,
@@ -800,7 +800,7 @@ describe('StrategyPoolPage', () => {
 
     const row = wrapper.get('[data-testid="pool-history-full-1"]').text()
     expect(row).toContain('全市场重选')
-    expect(row).toContain('已完成 · 耗时 5 小时 12 分钟')
+    expect(row).toContain(`${status === 'completed' ? '已完成' : '已取消'} · 耗时 5 小时 12 分钟`)
     // completed_symbols 把复用也算进去了，只说「3498 只完成」看不出真研究了几只。
     expect(row).toContain('研究队列 2650/2650 · 新研究 2639 · 复用 859')
     expect(row).toContain('新增可用 12 只 · 年化收益改善 1 只 · 夏普改善 0 只 · 保留原策略 37 只')

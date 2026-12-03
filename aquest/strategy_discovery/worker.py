@@ -32,6 +32,7 @@ from aquest.individual_research.service import IndividualStockResearchService
 from aquest.market_data.adapter import DuckDbMarketDataAdapter
 from aquest.market_data.store import DuckDbMarketDataStore
 from aquest.portfolio_backtest.service import PortfolioBacktestService
+from aquest.screening.jobs import TaskCancelledError
 from aquest.strategy_pool.resources import (
     pool_evaluation_budget_capacity,
     pool_evaluation_worker_count,
@@ -153,6 +154,15 @@ def _summarize_pool_changes(changes: list[Mapping[str, object]]) -> dict[str, ob
     return result
 
 
+class PoolResearchCancelled(TaskCancelledError):
+    def __init__(self, changes: dict[str, object], unpersisted_entries: int) -> None:
+        super().__init__("全市场策略池研究已取消")
+        self.metadata = {
+            "strategy_changes": changes,
+            "unpersisted_entries": unpersisted_entries,
+        }
+
+
 class DeferredPoolEntryWriter:
     """后端一时答不上时把逐标的结果按序攒着继续研究，别把几小时的任务判死。
 
@@ -174,6 +184,10 @@ class DeferredPoolEntryWriter:
             raise TransientWorkerApiError(
                 f"逐标的结果已连续 {len(self._pending)} 条未能落库，策略 worker API 持续不可用"
             )
+
+    @property
+    def pending_count(self) -> int:
+        return len(self._pending)
 
     def flush(self) -> int:
         """任务收尾再补一轮，返回仍然没能落库的条数。"""
@@ -270,6 +284,8 @@ class StrategyDiscoveryWorker:
                 job_id,
                 normalized,
             )
+        except PoolResearchCancelled as exc:
+            self._mark_cancelled(job_id, metadata=exc.metadata)
         except Exception as exc:  # noqa: BLE001 - worker must keep serving later jobs
             if self._job_store.is_cancel_requested(job_id):
                 self._mark_cancelled(job_id)
@@ -517,18 +533,26 @@ class StrategyDiscoveryWorker:
 
             deferred = DeferredPoolEntryWriter(save_entry)
             snapshot_reader = getattr(self._job_store, "read_pool_research_snapshot", None)
-            result = dict(
-                self._strategy_pool_service.run(
-                    payload,
-                    job_id=job_id,
-                    progress_callback=progress_callback,
-                    abort_check=abort_check,
-                    entry_writer=deferred,
-                    research_snapshot_reader=(
-                        (lambda: snapshot_reader(job_id)) if callable(snapshot_reader) else None
-                    ),
+            try:
+                result = dict(
+                    self._strategy_pool_service.run(
+                        payload,
+                        job_id=job_id,
+                        progress_callback=progress_callback,
+                        abort_check=abort_check,
+                        entry_writer=deferred,
+                        research_snapshot_reader=(
+                            (lambda: snapshot_reader(job_id)) if callable(snapshot_reader) else None
+                        ),
+                    )
                 )
-            )
+            except TaskCancelledError as exc:
+                if payload.get("mode") != "full":
+                    raise
+                raise PoolResearchCancelled(
+                    _summarize_pool_changes(list(saved_changes.values())),
+                    deferred.pending_count,
+                ) from exc
             leftover = deferred.flush()
             if leftover:
                 logger.error("策略池任务结束时仍有 %d 条逐标的结果没能落库", leftover)
@@ -538,13 +562,14 @@ class StrategyDiscoveryWorker:
             return result
         raise ValueError("策略任务类型无效")
 
-    def _mark_cancelled(self, job_id: str) -> None:
+    def _mark_cancelled(self, job_id: str, *, metadata: Mapping[str, object] | None = None) -> None:
         self._job_store.update(
             job_id,
             status="cancelled",
             phase="cancelled",
             error="策略实验已取消",
             error_code="cancelled",
+            **({"metadata": metadata} if metadata is not None else {}),
         )
 
 

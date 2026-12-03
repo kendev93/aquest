@@ -162,6 +162,50 @@ def test_worker_api_cancellation_is_returned_by_heartbeat(tmp_path) -> None:
     assert app.state.strategy_job_backend.get(job_id)["status"] == "cancelled"
 
 
+def test_cancelled_pool_task_history_preserves_confirmed_changes(tmp_path) -> None:
+    app = _app(tmp_path)
+    job_id = app.state.strategy_job_backend.submit(
+        "market_strategy_pool", {"mode": "full"}, description="全市场重选"
+    )
+    changes = {
+        "new_symbols": 0,
+        "retained_symbols": 15,
+        "annual_return": {"improved_symbols": 5},
+        "sharpe": {"improved_symbols": 5},
+    }
+    with TestClient(app) as client:
+        root = "/internal/strategy-worker/jobs"
+        identity = {"worker_id": "worker-a"}
+        assert client.post(f"{root}/claim", headers=_headers(), json=identity).status_code == 200
+        assert (
+            client.post(
+                f"{root}/{job_id}/progress",
+                headers=_headers(),
+                json={**identity, "metadata": {"completed_symbols": 25}},
+            ).status_code
+            == 200
+        )
+        assert client.post(f"/api/v1/strategy-pool/jobs/{job_id}/cancel").status_code == 200
+        assert (
+            client.post(
+                f"{root}/{job_id}/cancelled",
+                headers=_headers(),
+                json={
+                    **identity,
+                    "metadata": {"strategy_changes": changes, "unpersisted_entries": 2},
+                },
+            ).status_code
+            == 200
+        )
+        rows = client.get("/api/v1/strategy-pool/jobs").json()["data"]["items"]
+
+    (row,) = rows
+    assert row["status"] == "cancelled"
+    assert row["completed_symbols"] == 25
+    assert row["strategy_changes"] == changes
+    assert row["unpersisted_entries"] == 2
+
+
 def test_worker_api_still_requires_a_worker_token(tmp_path) -> None:
     app = _app(tmp_path)
     with TestClient(app) as client:

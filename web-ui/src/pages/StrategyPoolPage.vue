@@ -1862,7 +1862,7 @@ onUnmounted(() => {
               <p class="history-group-label">{{ group.label }}</p>
               <div v-for="job in group.jobs" :key="job.job_id" class="history-row" :data-testid="`pool-history-${job.job_id}`">
                 <strong>{{ poolJobModeLabel(job) }}</strong><span>{{ poolJobDetailText(job) }}</span><small>{{ formatTimestamp(job.created_at) }}</small>
-                <details v-if="job.mode === 'full' && job.status === 'completed' && job.strategy_changes" class="history-changes">
+                <details v-if="job.mode === 'full' && job.strategy_changes" class="history-changes">
                   <summary>{{ strategyChangesText(job.strategy_changes) }}</summary>
                   <p>改善仅统计已保存的替换策略，按同一验证窗口对比。两榜可包含同一标的。</p>
                   <p v-if="job.rebuild">清空重建的新增数量按清空后计算，本轮不与重建前的策略比较。</p>

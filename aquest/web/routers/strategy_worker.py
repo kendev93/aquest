@@ -60,6 +60,10 @@ class WorkerResult(WorkerIdentity):
     result: dict[str, object]
 
 
+class WorkerCancellation(WorkerIdentity):
+    metadata: dict[str, object] | None = None
+
+
 class WorkerFailure(WorkerIdentity):
     error: str = Field(min_length=1, max_length=500)
     error_code: str = Field(min_length=1, max_length=80)
@@ -362,11 +366,11 @@ def fail_job(
 @router.post("/jobs/{job_id}/cancelled", dependencies=[Depends(require_worker_token)])
 def cancel_job(
     job_id: str,
-    payload: WorkerIdentity,
+    payload: WorkerCancellation,
     request: Request,
 ) -> dict[str, object]:
     try:
-        state = _store(request).cancel_from_worker(job_id, payload.worker_id)
+        state = _store(request).cancel_from_worker(job_id, payload.worker_id, payload.metadata)
     except (MarketDataStoreError, OSError) as exc:
         raise _store_unavailable() from exc
     except ValueError as exc:
