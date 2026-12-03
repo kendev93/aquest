@@ -23,6 +23,7 @@ from aquest.strategy_pool.store import DuckDbStrategyPoolStore
 from aquest.strategy_pool.tracking_store import PoolTrackingStore
 from scripts.export_postgres_market import MARKET_TABLES, export_market
 from scripts.export_postgres_tracking import TABLES, export
+from scripts.postgres_history_schema import HISTORY_TABLES
 
 
 def _bars() -> pd.DataFrame:
@@ -130,8 +131,14 @@ def test_postgres_export_covers_the_complete_state_schema(tmp_path: Path) -> Non
 def test_postgres_market_export_matches_supported_columns(tmp_path: Path) -> None:
     store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
     store.replace_local_bars("SH", "600000", "stock", _bars())
+    with store.locked_write_transaction() as connection:
+        connection.execute(
+            "INSERT INTO backtest_history VALUES "
+            "('history-1','portfolio','2026-09-01','2026-09-01','2026-09-01',1,'{}','{}','{}')"
+        )
+    tables = {**MARKET_TABLES, **HISTORY_TABLES}
     with store.read_session() as connection:
-        for table, definitions in MARKET_TABLES.items():
+        for table, definitions in tables.items():
             columns = connection.execute(
                 "SELECT column_name FROM information_schema.columns WHERE table_name = ?", [table]
             ).fetchall()
@@ -139,11 +146,13 @@ def test_postgres_market_export_matches_supported_columns(tmp_path: Path) -> Non
                 definition.split()[0] for definition in definitions
             }, table
     output = io.StringIO()
-    export_market(store.database_path, output)
+    export_market(store.database_path, output, include_history=True)
     sql = output.getvalue()
-    assert sql.count("WITH (FORMAT csv)") == len(MARKET_TABLES)
+    assert sql.count("WITH (FORMAT csv)") == len(tables)
     assert "FROM public.daily_bars) <> 3" in sql
     assert "UNIQUE (market, code, trade_date, price_basis)" in sql
+    assert "FROM public.backtest_history) <> 1" in sql
+    assert "CREATE TABLE public.strategy_jobs" not in sql
     assert sql.endswith("COMMIT;\n")
 
 

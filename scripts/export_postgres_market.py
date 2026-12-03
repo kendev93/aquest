@@ -11,8 +11,10 @@ import duckdb
 
 if __package__:
     from .export_postgres_tracking import copy_tables
+    from .postgres_history_schema import HISTORY_CONSTRAINTS, HISTORY_TABLES
 else:
     from export_postgres_tracking import copy_tables
+    from postgres_history_schema import HISTORY_CONSTRAINTS, HISTORY_TABLES
 
 MARKET_TABLES = {
     "instruments": (
@@ -91,18 +93,28 @@ MARKET_CONSTRAINTS = {
 }
 
 
-def export_market(source: Path, output: TextIO) -> None:
+def export_market(source: Path, output: TextIO, *, include_history: bool = False) -> None:
     with duckdb.connect(str(source), read_only=True) as connection:
         connection.execute("BEGIN TRANSACTION")
         output.write("\\set ON_ERROR_STOP on\nBEGIN;\n")
-        copy_tables(connection, output, MARKET_TABLES, MARKET_CONSTRAINTS)
+        tables = {**MARKET_TABLES, **HISTORY_TABLES} if include_history else MARKET_TABLES
+        constraints = (
+            {**MARKET_CONSTRAINTS, **HISTORY_CONSTRAINTS}
+            if include_history
+            else (MARKET_CONSTRAINTS)
+        )
+        copy_tables(connection, output, tables, constraints)
         output.write("COMMIT;\n")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path, help="Offline copy of market.duckdb")
-    export_market(parser.parse_args().source, sys.stdout)
+    parser.add_argument(
+        "--include-history", action="store_true", help="Include saved assets and history"
+    )
+    args = parser.parse_args()
+    export_market(args.source, sys.stdout, include_history=args.include_history)
 
 
 if __name__ == "__main__":
