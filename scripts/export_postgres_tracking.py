@@ -144,8 +144,16 @@ def export(source: Path, output: TextIO) -> None:
             "ON public.strategy_jobs (created_at, job_id) WHERE status = 'queued';\n"
             "CREATE INDEX pool_tracking_current_idx "
             "ON public.pool_tracking_versions (market, code) WHERE is_current;\n"
-            "COMMIT;\n"
         )
+        queue_schema = (
+            Path(__file__).resolve().parents[1]
+            / "aquest"
+            / "strategy_discovery"
+            / "sql"
+            / "postgres_queue.sql"
+        )
+        output.write(queue_schema.read_text(encoding="utf-8"))
+        output.write("COMMIT;\n")
 
 
 def main() -> None:
