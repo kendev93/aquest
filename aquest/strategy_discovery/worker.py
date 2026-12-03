@@ -7,6 +7,7 @@ import os
 import signal
 import time
 from collections.abc import Callable, Mapping
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 from statistics import median
@@ -464,15 +465,40 @@ class StrategyDiscoveryWorker:
                 raise ValueError("策略 worker 不支持保存跟踪账户")
             tracking_writer = writer
             batch_writer = getattr(self._job_store, "write_pool_tracking_many", None)
-            return self._pool_tracking_service.run(
-                payload,
-                progress=progress_callback,
-                abort_check=abort_check,
-                writer=lambda snapshot: tracking_writer(job_id, snapshot),
-                batch_writer=(
-                    (lambda items: batch_writer(job_id, items)) if callable(batch_writer) else None
-                ),
-            )
+            with ThreadPoolExecutor(max_workers=1, thread_name_prefix="pool-progress") as reporter:
+                in_flight: Future[None] | None = None
+
+                def report_tracking_progress(
+                    current: int,
+                    total: int,
+                    phase: str,
+                    metadata: Mapping[str, object] | None = None,
+                ) -> None:
+                    nonlocal in_flight
+                    # 上一次还在等后端时跳过中间状态。下一次回调直接上报当时的最新进度。
+                    if in_flight is not None:
+                        if not in_flight.done():
+                            return
+                        in_flight.result()
+                    in_flight = reporter.submit(
+                        progress_callback, current, total, phase, dict(metadata or {})
+                    )
+
+                result = self._pool_tracking_service.run(
+                    payload,
+                    progress=report_tracking_progress,
+                    abort_check=abort_check,
+                    writer=lambda snapshot: tracking_writer(job_id, snapshot),
+                    batch_writer=(
+                        (lambda items: batch_writer(job_id, items))
+                        if callable(batch_writer)
+                        else None
+                    ),
+                )
+                # 收尾等最后一个在途请求，避免旧进度与任务终态并发写入。
+                if in_flight is not None:
+                    in_flight.result()
+                return result
         if operation == "market_strategy_pool":
             if self._strategy_pool_service is None:
                 raise ValueError("全市场策略池服务未配置")

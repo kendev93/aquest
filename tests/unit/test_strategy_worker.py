@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from threading import Event
 
 import pytest
 
@@ -451,3 +452,38 @@ def test_worker_backs_off_while_idle_and_resets_when_it_claims(tmp_path, monkeyp
     assert sleeps[:3] == [0.5, 1.0, 2.0]
     assert sleeps[3] == 0.5
     assert max(sleeps) <= 3.0
+
+
+def test_tracking_keeps_scanning_while_progress_write_is_blocked(tmp_path) -> None:
+    write_started = Event()
+    scanned = Event()
+    sent: list[int] = []
+
+    class SlowStore(StrategyJobStore):
+        def update(self, job_id, fields=None, **updates):
+            if "total_scanned" in updates:
+                sent.append(updates["total_scanned"])
+                write_started.set()
+                assert scanned.wait(timeout=2)
+
+        def write_pool_tracking(self, job_id, snapshot):
+            return {"saved": True}
+
+    class TrackingService:
+        def run(self, payload, *, progress, **kwargs):
+            progress(1, 3, "tracking")
+            assert write_started.wait(timeout=2)
+            progress(2, 3, "tracking")
+            scanned.set()
+            return {"total_symbols": 3}
+
+    worker = StrategyDiscoveryWorker(
+        SlowStore(tmp_path / "jobs"),
+        FakeDiscoveryService(),
+        pool_tracking_service=TrackingService(),
+    )
+    result = worker._dispatch(
+        "job-1", {"operation": "market_strategy_pool_tracking", "payload": {}}
+    )
+    assert result == {"total_symbols": 3}
+    assert sent == [1]
