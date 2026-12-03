@@ -822,7 +822,7 @@ def test_tracking_runner_keeps_version_status_when_snapshot_transport_is_transie
     assert tracks.current_versions()[0]["status"] == "pending"
 
 
-def test_tracking_runner_reuses_snapshot_until_market_data_changes(tmp_path):
+def test_tracking_runner_reuses_snapshot_until_market_data_changes(tmp_path, monkeypatch):
     """同一行情日、同一份数据不重放；同日数据被修正（修订号变化）必须重放。"""
 
     from aquest.strategy_discovery.evaluation_budget import EvaluationWorkerBudget
@@ -890,7 +890,32 @@ def test_tracking_runner_reuses_snapshot_until_market_data_changes(tmp_path):
         return single_snapshot(version_id)
 
     tracks.snapshot = counting_snapshot  # type: ignore[method-assign]
+    from aquest.market_data.store import MarketDataStoreError
+    from aquest.screening.jobs import TaskUserError
+    from aquest.strategy_pool import tracking_runner as runner_module
+
+    monkeypatch.setattr(runner_module, "_STATE_READ_RETRY_DELAYS_SECONDS", (0.0, 0.0))
+    original_read = PoolTrackingStore.snapshot_blobs
+    attempts = 0
+    available = False
+
+    def read_checkpoints(self, version_ids):
+        nonlocal attempts
+        attempts += 1
+        if not available or attempts == 4:
+            raise MarketDataStoreError("状态库暂时被占用")
+        return original_read(self, version_ids)
+
+    monkeypatch.setattr(PoolTrackingStore, "snapshot_blobs", read_checkpoints)
+    with pytest.raises(TaskUserError, match="暂时无法读取策略跟踪检查点"):
+        run_once(save_one)
+    assert attempts == 3
+    assert writes == []
+    assert tracks.current_versions()[0]["summary"] == version["summary"]
+
+    available = True
     third = run_once(save_one)
+    assert attempts == 5
     assert single_reads["count"] == 0
     assert third["completed_symbols"] == 1
     assert len(writes) == 1

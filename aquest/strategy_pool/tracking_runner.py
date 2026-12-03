@@ -314,15 +314,16 @@ class PoolTrackingRunner:
         return {(str(row[0]), str(row[1])): str(row[2] or "") for row in rows}
 
     def _snapshot_blobs(self, version_ids: list[str]) -> dict[str, bytes]:
-        """整批取上一份检查点的压缩块；读不到就整段重放，跳过只是优化。"""
+        """成功读库后，缺失的检查点才允许走整段回放。"""
 
         if not version_ids:
             return {}
         try:
-            return self.tracks.snapshot_blobs(version_ids)
-        except Exception as exc:  # noqa: BLE001 - 复用优化不能反过来让扫描失败
-            logger.warning("读取跟踪检查点失败，本轮整段重放: %s", exc)
-            return {}
+            return _read_with_retry(lambda: self.tracks.snapshot_blobs(version_ids))
+        except MarketDataStoreError as exc:
+            raise TaskUserError(
+                "暂时无法读取策略跟踪检查点，本轮信号扫描已中止，请稍后重试"
+            ) from exc
 
     def _data_revisions(self, keys: set[tuple[str, str]]) -> dict[tuple[str, str], str]:
         """一次取本轮所有标的的数据修订号；读不到就全部回放，跳过只是优化。"""
@@ -502,7 +503,7 @@ class PoolTrackingRunner:
             for group, is_reusable in zip(work_items, reusable, strict=True)
             if not is_reusable
         ]
-        blob_window: dict[str, bytes] = {}
+        blob_window: dict[str, bytes | None] = {}
         blob_cursor = 0
 
         def take_blob(version_id: str) -> bytes | None:
@@ -512,9 +513,11 @@ class PoolTrackingRunner:
             if version_id in blob_window:
                 return blob_window.pop(version_id)
             chunk_ids = replay_ids[blob_cursor : blob_cursor + SNAPSHOT_PREFETCH]
-            blob_cursor += len(chunk_ids)
             started = time.monotonic()
-            blob_window.update(self._snapshot_blobs(chunk_ids))
+            blobs = self._snapshot_blobs(chunk_ids)
+            # 记住这一批确认缺失的版本，避免下一只缺失时提前读取下一批。
+            blob_window.update((item, blobs.get(item)) for item in chunk_ids)
+            blob_cursor += len(chunk_ids)
             timing["snapshot_load_s"] += time.monotonic() - started
             return blob_window.pop(version_id, None)
 
