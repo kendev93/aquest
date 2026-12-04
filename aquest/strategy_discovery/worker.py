@@ -532,28 +532,49 @@ class StrategyDiscoveryWorker:
                     saved_changes[str(change["market"]), str(change["code"])] = change
 
             deferred = DeferredPoolEntryWriter(save_entry)
-            snapshot_reader = getattr(self._job_store, "read_pool_research_snapshot", None)
-            try:
-                result = dict(
-                    self._strategy_pool_service.run(
-                        payload,
-                        job_id=job_id,
-                        progress_callback=progress_callback,
-                        abort_check=abort_check,
-                        entry_writer=deferred,
-                        research_snapshot_reader=(
-                            (lambda: snapshot_reader(job_id)) if callable(snapshot_reader) else None
-                        ),
+            with ThreadPoolExecutor(max_workers=1, thread_name_prefix="pool-entry-write") as saver:
+                pending_save: Future[None] | None = None
+
+                def await_save() -> None:
+                    nonlocal pending_save
+                    if pending_save is not None:
+                        pending_save.result()
+                        pending_save = None
+
+                def enqueue_entry(entry: Mapping[str, object]) -> None:
+                    nonlocal pending_save
+                    await_save()
+                    if payload.get("mode") != "full" or entry.get("reset"):
+                        deferred(entry)
+                    else:
+                        pending_save = saver.submit(deferred, dict(entry))
+
+                snapshot_reader = getattr(self._job_store, "read_pool_research_snapshot", None)
+                try:
+                    result = dict(
+                        self._strategy_pool_service.run(
+                            payload,
+                            job_id=job_id,
+                            progress_callback=progress_callback,
+                            abort_check=abort_check,
+                            entry_writer=enqueue_entry,
+                            research_snapshot_reader=(
+                                (lambda: snapshot_reader(job_id))
+                                if callable(snapshot_reader)
+                                else None
+                            ),
+                        )
                     )
-                )
-            except TaskCancelledError as exc:
-                if payload.get("mode") != "full":
-                    raise
-                raise PoolResearchCancelled(
-                    _summarize_pool_changes(list(saved_changes.values())),
-                    deferred.pending_count,
-                ) from exc
-            leftover = deferred.flush()
+                except TaskCancelledError as exc:
+                    await_save()
+                    if payload.get("mode") != "full":
+                        raise
+                    raise PoolResearchCancelled(
+                        _summarize_pool_changes(list(saved_changes.values())),
+                        deferred.pending_count,
+                    ) from exc
+                await_save()
+                leftover = deferred.flush()
             if leftover:
                 logger.error("策略池任务结束时仍有 %d 条逐标的结果没能落库", leftover)
                 result["unpersisted_entries"] = leftover

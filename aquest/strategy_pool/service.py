@@ -251,6 +251,10 @@ class _TickerProgress:
             self._started_at = time.time()
         fraction = min(1.0, max(0.0, current / total if total else 1.0))
         if self._coordinator is not None:
+            if fraction == 1.0:
+                fraction = 0.99
+                self._phase = "研究收尾"
+                self._phase_label = "计算全区间指标"
             self._coordinator.ticker_progress(
                 self._index,
                 self._symbol,
@@ -859,10 +863,42 @@ class MarketStrategyPoolService:
         metrics_failed = 0
         next_index = 0
         ramp = PoolConcurrencyRamp(interval_seconds=POOL_RAMP_INTERVAL_SECONDS)
-        active: dict[
-            Future[tuple[dict[str, object], dict[str, object] | None]],
-            tuple[int, StockRef],
-        ] = {}
+
+        def research_and_review(
+            ref: StockRef, config: IndividualResearchConfig, progress: _TickerProgress
+        ) -> tuple[dict[str, object], dict[str, object]]:
+            record, _ = self._research_symbol(
+                ref,
+                config,
+                job_id=job_id,
+                mode="full",
+                config_fingerprint=config_fingerprint,
+                previous_market_fingerprint="",
+                progress=progress,
+                abort_check=abort_check,
+                timings=timings,
+            )
+            prior = prior_entries.get((ref.market, ref.code))
+            previous = (previous_entries or {}).get((ref.market, ref.code))
+            comparisons: dict[str, dict[str, float]] = {}
+            if abort_check is not None and abort_check():
+                raise TaskCancelledError("全市场策略池研究已取消")
+            with timings.measure("replacement_review_ms"):
+                if prior and prior[1] == config_fingerprint and prior[2] in {"ready", "partial"}:
+                    progress.report_detail(
+                        {"phase": "复核新旧策略", "phase_label": "同窗口复核新旧策略"}
+                    )
+                    progress(99, 100)
+                    record = _keep_better_automatic_candidates(
+                        record,
+                        previous,
+                        is_worse=lambda new, old, objective: self._replacement_is_worse(
+                            new, old, objective, comparisons
+                        ),
+                    )
+            return record, _research_change(record, previous, comparisons)
+
+        active: dict[Future[tuple[dict[str, object], dict[str, object]]], tuple[int, StockRef]] = {}
         with ThreadPoolExecutor(
             max_workers=self._max_pool_workers,
             thread_name_prefix="strategy-pool-symbol",
@@ -1101,18 +1137,7 @@ class MarketStrategyPoolService:
                     # 「研究期间行情变化」（2026-10-07 实测）。研究加载的数据自身
                     # 就是一份一致快照，指纹随结果落库即可；中途同步的影响由跟踪
                     # 持续检验兜底。
-                    future = executor.submit(
-                        self._research_symbol,
-                        ref,
-                        config,
-                        job_id=job_id,
-                        mode="full",
-                        config_fingerprint=config_fingerprint,
-                        previous_market_fingerprint="",
-                        progress=ticker_progress,
-                        abort_check=abort_check,
-                        timings=timings,
-                    )
+                    future = executor.submit(research_and_review, ref, config, ticker_progress)
                     active[future] = (index, ref)
                     next_index += 1
 
@@ -1127,30 +1152,11 @@ class MarketStrategyPoolService:
                     index, ref = active.pop(future)
                     symbol = f"{ref.market}:{ref.code}"
                     try:
-                        record, _single_result = future.result()
+                        record, change = future.result()
                         record_errors = record.get("full_period_errors")
                         if isinstance(record_errors, (list, tuple)):
                             metrics_failed += len(record_errors)
-                        prior = prior_entries.get((ref.market, ref.code))
-                        previous = (previous_entries or {}).get((ref.market, ref.code))
-                        comparisons: dict[str, dict[str, float]] = {}
-
-                        def is_worse(
-                            new: Mapping[str, object], old: Mapping[str, object], objective: str
-                        ) -> bool:
-                            return self._replacement_is_worse(new, old, objective, comparisons)
-
-                        with timings.measure("replacement_review_ms"):
-                            if (
-                                prior is not None
-                                and prior[1] == config_fingerprint
-                                and prior[2] in {"ready", "partial"}
-                            ):
-                                record = _keep_better_automatic_candidates(
-                                    record, previous, is_worse=is_worse
-                                )
                         if entry_writer is not None:
-                            change = _research_change(record, previous, comparisons)
                             entry_writer({**record, "_research_change": change})
                     except TaskCancelledError:
                         raise

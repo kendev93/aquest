@@ -400,11 +400,19 @@ def test_market_pool_job_survives_a_flaky_entry_write(tmp_path) -> None:
 
 
 def test_cancelled_market_pool_keeps_only_confirmed_strategy_changes(tmp_path) -> None:
-    store = _FlakyPoolJobStore(tmp_path / "jobs")
+    saved = Event()
+
+    class Store(_FlakyPoolJobStore):
+        def write_pool_entry(self, job_id, entry):
+            super().write_pool_entry(job_id, entry)
+            saved.set()
+
+    store = Store(tmp_path / "jobs")
 
     class CancelledPoolService:
         def run(self, payload, **callbacks):
             _FakePoolService(("600000",)).run(payload, **callbacks)
+            assert saved.wait(timeout=2)
             store.failures = 99
             _FakePoolService(("600001",)).run(payload, **callbacks)
             store.request_cancel(callbacks["job_id"])
