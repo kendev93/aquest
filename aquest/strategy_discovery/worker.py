@@ -10,6 +10,7 @@ from collections.abc import Callable, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
+from queue import Empty, Full, Queue
 from statistics import median
 from tempfile import TemporaryDirectory
 from threading import Event, Thread, get_ident
@@ -37,7 +38,11 @@ from aquest.strategy_pool.resources import (
     pool_evaluation_budget_capacity,
     pool_evaluation_worker_count,
 )
-from aquest.strategy_pool.service import MarketStrategyPoolService, PoolEntryWriter
+from aquest.strategy_pool.service import (
+    MarketStrategyPoolService,
+    PoolEntryWriter,
+    PoolProgressCallback,
+)
 from aquest.strategy_pool.store import DuckDbStrategyPoolStore
 from aquest.strategy_pool.tracking_runner import PoolTrackingRunner
 
@@ -180,7 +185,7 @@ class DeferredPoolEntryWriter:
     def __call__(self, entry: Mapping[str, object]) -> None:
         self._pending.append(entry)
         self._flush()
-        if len(self._pending) > _MAX_DEFERRED_POOL_ENTRIES:
+        if self.pending_entry_count > _MAX_DEFERRED_POOL_ENTRIES:
             raise TransientWorkerApiError(
                 f"逐标的结果已连续 {len(self._pending)} 条未能落库，策略 worker API 持续不可用"
             )
@@ -188,6 +193,13 @@ class DeferredPoolEntryWriter:
     @property
     def pending_count(self) -> int:
         return len(self._pending)
+
+    @property
+    def pending_entry_count(self) -> int:
+        return sum(
+            len(entries) if isinstance(entries := item.get("entries"), list) else 1
+            for item in self._pending
+        )
 
     def flush(self) -> int:
         """任务收尾再补一轮，返回仍然没能落库的条数。"""
@@ -531,6 +543,11 @@ class StrategyDiscoveryWorker:
                 if isinstance(change, Mapping):
                     saved_changes[str(change["market"]), str(change["code"])] = change
 
+            entry_batch_writer = getattr(self._job_store, "write_pool_entries", None)
+            if payload.get("mode") == "full" and callable(entry_batch_writer):
+                return self._run_batched_pool_research(
+                    payload, job_id, progress_callback, abort_check, writer, entry_batch_writer
+                )
             deferred = DeferredPoolEntryWriter(save_entry)
             with ThreadPoolExecutor(max_workers=1, thread_name_prefix="pool-entry-write") as saver:
                 pending_save: Future[None] | None = None
@@ -582,6 +599,105 @@ class StrategyDiscoveryWorker:
                 result["strategy_changes"] = _summarize_pool_changes(list(saved_changes.values()))
             return result
         raise ValueError("策略任务类型无效")
+
+    def _run_batched_pool_research(
+        self,
+        payload: Mapping[str, object],
+        job_id: str,
+        progress: PoolProgressCallback,
+        abort_check: Callable[[], bool],
+        write_one: Callable[[str, Mapping[str, object]], None],
+        write_many: Callable[[str, list[Mapping[str, object]]], None],
+    ) -> dict[str, object]:
+        assert self._strategy_pool_service is not None
+        queue: Queue[Mapping[str, object] | None] = Queue(maxsize=32)
+        confirmed: dict[tuple[str, str], Mapping[str, object]] = {}
+
+        def save_group(group: Mapping[str, object]) -> None:
+            entries = cast(list[Mapping[str, object]], group["entries"])
+            outgoing: list[Mapping[str, object]] = [
+                {key: value for key, value in entry.items() if key != "_research_change"}
+                for entry in entries
+            ]
+            write_many(job_id, outgoing)
+            for entry in entries:
+                if isinstance(change := entry.get("_research_change"), Mapping):
+                    confirmed[str(change["market"]), str(change["code"])] = change
+
+        deferred = DeferredPoolEntryWriter(save_group)
+
+        def consume() -> int:
+            pending: list[Mapping[str, object]] = []
+            deadline = 0.0
+            while True:
+                timeout = max(0.0, deadline - time.monotonic()) if pending else None
+                try:
+                    entry = queue.get(timeout=timeout)
+                except Empty:
+                    deferred({"entries": pending})
+                    pending = []
+                    continue
+                if entry is None:
+                    if pending:
+                        deferred({"entries": pending})
+                    return deferred.flush()
+                if not pending:
+                    deadline = time.monotonic() + 1.0
+                pending.append(entry)
+                if len(pending) >= 16 or time.monotonic() >= deadline:
+                    deferred({"entries": pending})
+                    pending = []
+
+        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="pool-entry-batch") as executor:
+            save = executor.submit(consume)
+
+            def push(entry: Mapping[str, object] | None) -> None:
+                while True:
+                    if save.done():
+                        save.result()
+                        raise RuntimeError("批量保存线程已退出")
+                    try:
+                        queue.put(entry, timeout=0.25)
+                        return
+                    except Full:
+                        continue
+
+            def enqueue(entry: Mapping[str, object]) -> None:
+                if entry.get("reset"):
+                    write_one(job_id, entry)
+                else:
+                    push(dict(entry))
+
+            snapshot_reader = getattr(self._job_store, "read_pool_research_snapshot", None)
+            cancelled: TaskCancelledError | None = None
+            try:
+                result = dict(
+                    self._strategy_pool_service.run(
+                        payload,
+                        job_id=job_id,
+                        progress_callback=progress,
+                        abort_check=abort_check,
+                        entry_writer=enqueue,
+                        research_snapshot_reader=(
+                            (lambda: snapshot_reader(job_id)) if callable(snapshot_reader) else None
+                        ),
+                    )
+                )
+            except TaskCancelledError as exc:
+                cancelled = exc
+                result = {}
+            finally:
+                if not save.done():
+                    push(None)
+            save.result()
+        changes = _summarize_pool_changes(list(confirmed.values()))
+        unsaved = deferred.pending_entry_count
+        if cancelled is not None:
+            raise PoolResearchCancelled(changes, unsaved) from cancelled
+        result["strategy_changes"] = changes
+        if unsaved:
+            result["unpersisted_entries"] = unsaved
+        return result
 
     def _mark_cancelled(self, job_id: str, *, metadata: Mapping[str, object] | None = None) -> None:
         self._job_store.update(

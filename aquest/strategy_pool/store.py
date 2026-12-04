@@ -5,14 +5,14 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from typing import Literal, cast
 
 from aquest.market_data.legacy_duckdb import duckdb
 from aquest.market_data.store import DuckDbMarketDataStore
 
-from .tracking_store import PoolTrackingStore, launch_data_date
+from .tracking_store import PoolTrackingStore, launch_data_date, launch_data_dates
 
 Objective = Literal["annual_return", "sharpe"]
 
@@ -383,6 +383,8 @@ class DuckDbStrategyPoolStore:
         source_job_id: str,
         market_fingerprint: str = "",
         benchmark: Mapping[str, object] | None = None,
+        _connection: duckdb.DuckDBPyConnection | None = None,
+        _data_date: str | None = None,
     ) -> None:
         _validate_symbol(market, code)
         candidates = [annual_candidate, sharpe_candidate]
@@ -396,8 +398,10 @@ class DuckDbStrategyPoolStore:
         now = datetime.now(timezone.utc).replace(tzinfo=None)
         # 上线首日要在写事务**之外**算：这条查询扫 4.8 GB 的日线表，留在事务里就等于
         # 把整库排他锁按扫描时长举着，全市场研究的只读读者会一起等到超时。
-        data_date = launch_data_date(self._store, market, code)
-        with self._transaction() as connection:
+        data_date = (
+            launch_data_date(self._store, market, code) if _connection is None else _data_date
+        )
+        with self._transaction() if _connection is None else nullcontext(_connection) as connection:
             connection.execute(
                 """
                 INSERT INTO strategy_pool_entries (
@@ -440,11 +444,13 @@ class DuckDbStrategyPoolStore:
         market: str,
         code: str,
         benchmark: Mapping[str, object],
+        *,
+        _connection: duckdb.DuckDBPyConnection | None = None,
     ) -> None:
         """Backfill benchmark metrics without rewriting saved strategy choices."""
 
         _validate_symbol(market, code)
-        with self._transaction() as connection:
+        with self._transaction() if _connection is None else nullcontext(_connection) as connection:
             connection.execute(
                 "UPDATE strategy_pool_entries SET benchmark_json = ?, updated_at = ? "
                 "WHERE market = ? AND code = ?",
@@ -467,6 +473,8 @@ class DuckDbStrategyPoolStore:
         data_fingerprint: str | None = None,
         market_fingerprint: str | None = None,
         config_fingerprint: str | None = None,
+        _connection: duckdb.DuckDBPyConnection | None = None,
+        _data_date: str | None = None,
     ) -> None:
         _validate_symbol(market, code)
         if status not in {"failed", "insufficient_history"}:
@@ -474,8 +482,10 @@ class DuckDbStrategyPoolStore:
         now = datetime.now(timezone.utc).replace(tzinfo=None)
         # 上线首日要在写事务**之外**算：这条查询扫 4.8 GB 的日线表，留在事务里就等于
         # 把整库排他锁按扫描时长举着，全市场研究的只读读者会一起等到超时。
-        data_date = launch_data_date(self._store, market, code)
-        with self._transaction() as connection:
+        data_date = (
+            launch_data_date(self._store, market, code) if _connection is None else _data_date
+        )
+        with self._transaction() if _connection is None else nullcontext(_connection) as connection:
             connection.execute(
                 """
                 INSERT INTO strategy_pool_entries (
@@ -528,7 +538,14 @@ class DuckDbStrategyPoolStore:
             )
             PoolTrackingStore.sync_entry(connection, market, code, data_date=data_date)
 
-    def persist_worker_entry(self, entry: Mapping[str, object], *, source_job_id: str) -> None:
+    def persist_worker_entry(
+        self,
+        entry: Mapping[str, object],
+        *,
+        source_job_id: str,
+        _connection: duckdb.DuckDBPyConnection | None = None,
+        _data_date: str | None = None,
+    ) -> None:
         if entry.get("reset") is True:
             with self._transaction() as connection:
                 PoolTrackingStore.archive_all(connection)
@@ -544,6 +561,8 @@ class DuckDbStrategyPoolStore:
                 code,
                 error,
                 source_job_id=source_job_id,
+                _connection=_connection,
+                _data_date=_data_date,
                 status=str(entry.get("status") or "failed"),
                 data_fingerprint=(
                     str(entry["data_fingerprint"])
@@ -565,7 +584,7 @@ class DuckDbStrategyPoolStore:
         if entry.get("benchmark_only"):
             benchmark = entry.get("benchmark")
             if isinstance(benchmark, Mapping):
-                self.update_benchmark(market, code, benchmark)
+                self.update_benchmark(market, code, benchmark, _connection=_connection)
             return
         annual = entry.get("annual_candidate")
         sharpe = entry.get("sharpe_candidate")
@@ -580,8 +599,31 @@ class DuckDbStrategyPoolStore:
             market_fingerprint=str(entry.get("market_fingerprint") or ""),
             config_fingerprint=str(entry.get("config_fingerprint") or ""),
             source_job_id=source_job_id,
+            _connection=_connection,
+            _data_date=_data_date,
             benchmark=benchmark if isinstance(benchmark, Mapping) else None,
         )
+
+    def persist_worker_entries(
+        self, entries: Sequence[Mapping[str, object]], *, source_job_id: str
+    ) -> None:
+        if any(entry.get("reset") for entry in entries):
+            raise ValueError("清空重建须单独提交")
+        symbols = [
+            (str(entry.get("market") or "").upper(), str(entry.get("code") or ""))
+            for entry in entries
+        ]
+        for market, code in symbols:
+            _validate_symbol(market, code)
+        dates = launch_data_dates(self._store, symbols)
+        with self._transaction() as connection:
+            for entry, symbol in zip(entries, symbols, strict=True):
+                self.persist_worker_entry(
+                    entry,
+                    source_job_id=source_job_id,
+                    _connection=connection,
+                    _data_date=dates.get(symbol),
+                )
 
     def set_manual_override(
         self,

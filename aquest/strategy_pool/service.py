@@ -881,6 +881,18 @@ class MarketStrategyPoolService:
             prior = prior_entries.get((ref.market, ref.code))
             previous = (previous_entries or {}).get((ref.market, ref.code))
             comparisons: dict[str, dict[str, float]] = {}
+            replayed: dict[tuple[str, date, date], Mapping[str, object]] = {}
+
+            def replay(
+                candidate: Mapping[str, object], start: date, end: date
+            ) -> Mapping[str, object]:
+                key = (json.dumps(dict(candidate), sort_keys=True, default=str), start, end)
+                if key not in replayed:
+                    replayed[key] = self._individual_service_for_thread().full_period_metrics(
+                        candidate, start, end
+                    )
+                return replayed[key]
+
             if abort_check is not None and abort_check():
                 raise TaskCancelledError("全市场策略池研究已取消")
             with timings.measure("replacement_review_ms"):
@@ -893,7 +905,7 @@ class MarketStrategyPoolService:
                         record,
                         previous,
                         is_worse=lambda new, old, objective: self._replacement_is_worse(
-                            new, old, objective, comparisons
+                            new, old, objective, comparisons, replay=replay
                         ),
                     )
             return record, _research_change(record, previous, comparisons)
@@ -2486,6 +2498,8 @@ class MarketStrategyPoolService:
         previous: Mapping[str, object],
         objective: str,
         comparisons: dict[str, dict[str, float]] | None = None,
+        *,
+        replay: Callable[[Mapping[str, object], date, date], Mapping[str, object]] | None = None,
     ) -> bool:
         """同窗口复核新旧策略：验证段为主，全段极端走弱时也保留旧策略。
 
@@ -2501,7 +2515,8 @@ class MarketStrategyPoolService:
         if validation is None:
             return True
         try:
-            replay = self._individual_service_for_thread().full_period_metrics
+            if replay is None:
+                replay = self._individual_service_for_thread().full_period_metrics
             new = replay(candidate, *validation)
             old = replay(previous, *validation)
         except Exception:  # noqa: BLE001 - 复核失败时继续保留可运行的现有策略

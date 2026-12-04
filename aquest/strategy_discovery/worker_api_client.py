@@ -293,6 +293,14 @@ class HttpStrategyJobClient:
             timeout_seconds=min(self._timeout_seconds, 5.0),
         )
 
+    def write_pool_entries(self, job_id: str, entries: Sequence[Mapping[str, object]]) -> None:
+        self._post(
+            f"/internal/strategy-worker/jobs/{job_id}/pool-entry/batch",
+            {"worker_id": self.worker_id, "entries": [dict(entry) for entry in entries]},
+            timeout_seconds=min(self._timeout_seconds, 10.0),
+            max_attempts=2,
+        )
+
     def read_pool_research_snapshot(self, job_id: str) -> dict[str, object]:
         response = self._post(
             f"/internal/strategy-worker/jobs/{job_id}/pool-research-snapshot",
@@ -322,7 +330,7 @@ class HttpStrategyJobClient:
         retryable_update = (
             path.endswith("/heartbeat")
             or path.endswith("/progress")
-            or path.endswith("/pool-entry")
+            or path.endswith(("/pool-entry", "/pool-entry/batch"))
             or path.endswith("/pool-research-snapshot")
             # 快照是派生数据，网络抖动/后端忙时可以重发；重发是幂等 upsert。
             or path.endswith("/pool-tracking")

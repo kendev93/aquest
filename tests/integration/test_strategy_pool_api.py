@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
+import pytest
 from fastapi.testclient import TestClient
 
 from aquest.backtest.service import BacktestService
@@ -1310,3 +1311,20 @@ def test_single_symbol_initialization_is_deduplicated_by_version(tmp_path) -> No
     assert second.status_code == 202
     assert second.json()["data"]["deduplicated"] is True
     assert second.json()["data"]["job_id"] == first.json()["data"]["job_id"]
+
+
+def test_pool_entry_batch_rolls_back_when_a_later_entry_is_invalid(tmp_path) -> None:
+    from aquest.strategy_pool.store import DuckDbStrategyPoolStore
+
+    store = _store(tmp_path)
+    pool = DuckDbStrategyPoolStore(store)
+    first = {"market": "SH", "code": "600000"}
+    second = {"market": "SZ", "code": "000001"}
+    with pytest.raises(ValueError, match="错误状态"):
+        pool.persist_worker_entries(
+            [first, {**second, "error": "失败", "status": "invalid"}], source_job_id="batch"
+        )
+    assert pool.get("SH", "600000") is None
+    pool.persist_worker_entries([first, second], source_job_id="batch")
+    assert pool.get("SH", "600000") is not None
+    assert pool.get("SZ", "000001") is not None

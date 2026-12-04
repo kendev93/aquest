@@ -182,11 +182,18 @@ def launch_data_dates(
     wanted = {(market, code) for market, code in symbols}
     if not wanted:
         return {}
+    parameters: list[object] = [launch_day()]
+    symbol_filter = ""
+    if len(wanted) <= 16:
+        symbol_filter = " AND (market, code) IN (" + ", ".join("(?, ?)" for _ in wanted) + ")"
+        parameters.extend(value for symbol in wanted for value in symbol)
     with store.read_session() as connection:
         rows = connection.execute(
             "SELECT market, code, MAX(trade_date) FROM daily_bars "
-            "WHERE bar_status = 'completed' AND trade_date <= ? GROUP BY market, code",
-            [launch_day()],
+            "WHERE bar_status = 'completed' AND trade_date <= ?"
+            + symbol_filter
+            + " GROUP BY market, code",
+            parameters,
         ).fetchall()
     return {
         (str(market), str(code)): (value.isoformat() if value is not None else None)

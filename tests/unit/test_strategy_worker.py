@@ -527,3 +527,23 @@ def test_tracking_keeps_scanning_while_progress_write_is_blocked(tmp_path) -> No
     )
     assert result == {"total_symbols": 3}
     assert sent == [1]
+
+
+def test_full_pool_research_submits_one_batch_and_counts_confirmed_entries(tmp_path) -> None:
+    class BatchStore(_FlakyPoolJobStore):
+        def write_pool_entries(self, job_id, entries):
+            self.entries.append(tuple(entries))
+
+    store = BatchStore(tmp_path / "jobs")
+    worker = StrategyDiscoveryWorker(
+        store, _FakePoolService(()), strategy_pool_service=_FakePoolService(("600000", "600001"))
+    )
+    store.create(
+        "batch", operation="market_strategy_pool", payload={"mode": "full"}, description="研究"
+    )
+
+    assert worker.run_once() == "batch"
+    (batch,) = store.entries
+    assert [entry["code"] for entry in batch] == ["600000", "600001"]
+    assert all("_research_change" not in entry for entry in batch)
+    assert store.read_result("batch")["strategy_changes"]["annual_return"]["improved_symbols"] == 1

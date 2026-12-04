@@ -198,6 +198,27 @@ def persist_pool_entry(
     return {"data": {"saved": True}}
 
 
+class WorkerPoolEntryBatch(WorkerIdentity):
+    entries: list[dict[str, object]] = Field(min_length=1, max_length=16)
+
+
+@router.post("/jobs/{job_id}/pool-entry/batch", dependencies=[Depends(require_worker_token)])
+def persist_pool_entries(
+    job_id: str, payload: WorkerPoolEntryBatch, request: Request
+) -> dict[str, object]:
+    try:
+        claimed = _store(request).read_claimed_job(job_id, payload.worker_id)
+        envelope = claimed.get("request")
+        if not isinstance(envelope, Mapping) or envelope.get("operation") != "market_strategy_pool":
+            raise ValueError("当前任务不是全市场策略池任务")
+        _pool_store(request).persist_worker_entries(payload.entries, source_job_id=job_id)
+    except (MarketDataStoreError, OSError) as exc:
+        raise _store_unavailable() from exc
+    except ValueError as exc:
+        raise _conflict(exc) from exc
+    return {"data": {"saved": True}}
+
+
 @router.post("/jobs/{job_id}/pool-research-snapshot", dependencies=[Depends(require_worker_token)])
 def pool_research_snapshot(
     job_id: str, payload: WorkerIdentity, request: Request

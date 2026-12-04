@@ -192,6 +192,15 @@ def test_postgres_state_tracking_matches_duckdb(tmp_path, monkeypatch) -> None:
     unused = tmp_path / "postgres-only.duckdb"
     full_store = DuckDbMarketDataStore(unused)
     try:
+        pool = DuckDbStrategyPoolStore(full_store)
+        first = {"market": "SH", "code": "600001"}
+        second = {"market": "SZ", "code": "000001"}
+        with pytest.raises(ValueError, match="错误状态"):
+            pool.persist_worker_entries(
+                [first, {**second, "error": "失败", "status": "invalid"}],
+                source_job_id="batch-rollback",
+            )
+        assert pool.get("SH", "600001") is None
         assert full_store.status().bar_count == 3
         sessions = [date(2026, 9, day) for day in (1, 2, 3)]
         assert full_store.read_trading_dates() == sessions
