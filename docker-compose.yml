@@ -16,6 +16,57 @@
 name: aquest
 
 services:
+  db-credentials:
+    image: ${AQUEST_IMAGE:?请设置 AQUEST_IMAGE 为已发布的镜像标签}
+    user: "0:0"
+    env_file:
+      - path: .env.postgres
+        required: false
+    volumes:
+      - aquest-postgres-credentials:/run/aquest-db
+    entrypoint: ["python", "-c"]
+    command:
+      - |
+        import os, secrets
+        from pathlib import Path
+        path = Path("/run/aquest-db/password")
+        if not path.exists():
+            temp = path.with_suffix(".tmp")
+            temp.write_text(os.getenv("AQUEST_POSTGRES_PASSWORD") or secrets.token_hex(24))
+            temp.chmod(0o444)
+            temp.replace(path)
+
+  postgres:
+    image: postgres:19.0-alpine
+    depends_on:
+      db-credentials:
+        condition: service_completed_successfully
+    environment:
+      POSTGRES_DB: aquest
+      POSTGRES_USER: aquest
+      POSTGRES_PASSWORD_FILE: /run/aquest-db/password
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "aquest", "-d", "aquest"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    volumes:
+      - aquest-postgres:/var/lib/postgresql
+      - aquest-postgres-credentials:/run/aquest-db:ro
+    restart: unless-stopped
+
+  migration:
+    profiles: ["migration"]
+    image: ${AQUEST_MIGRATION_IMAGE:-aquest-migration:local}
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: migration
+      args:
+        PIP_INDEX_URL: "${PIP_INDEX_URL:-https://pypi.org/simple}"
+    volumes:
+      - aquest-data:/data/market:ro
+
   backend:
     image: ${AQUEST_IMAGE:?请设置 AQUEST_IMAGE 为已发布的镜像标签}
     build:
@@ -24,9 +75,15 @@ services:
       args:
         # 构建期 PyPI 源，只在重建镜像时用；不设就走官方源。见 Dockerfile。
         PIP_INDEX_URL: "${PIP_INDEX_URL:-https://pypi.org/simple}"
+    env_file:
+      - path: .env.postgres
+        required: false
     environment:
       PYTHONUNBUFFERED: "1"
       AQUEST_DATA_DIR: /data/market
+      AQUEST_POSTGRES_HISTORY_ENABLED: "1"
+      AQUEST_POSTGRES_MARKET_ENABLED: "1"
+      AQUEST_POSTGRES_PASSWORD_FILE: /run/aquest-db/password
       AQUEST_AUTO_SYNC_ENABLED: "${AQUEST_AUTO_SYNC_ENABLED:-1}"
       AQUEST_POOL_RESEARCH_ENABLED: "${AQUEST_POOL_RESEARCH_ENABLED:-0}"
       # 重研触发周期：增量任务与页面「待重算」预估必须读到同一组设置。
@@ -38,11 +95,13 @@ services:
       AQUEST_DISCOVERY_MEMORY_BUDGET_MB: "${AQUEST_DISCOVERY_MEMORY_BUDGET_MB:-auto}"
       AQUEST_STRATEGY_WORKER_TOKEN_FILE: /data/market/.strategy-worker-token
       AQUEST_STRATEGY_WORKER_TOKEN_AUTOGENERATE: "1"
-      # 单用户分发默认不保留整库备份：压缩期间仍需一份用于回滚，成功后立即删除。
-      # 想保留几天就把它设成天数；数据库有数 GB 时每份备份都要占同样大的空间。
-      AQUEST_DB_BACKUP_RETENTION_DAYS: "${AQUEST_DB_BACKUP_RETENTION_DAYS:-0}"
     volumes:
       - aquest-data:/data/market
+      - aquest-postgres-credentials:/run/aquest-db:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: ["sh", "-ec", "python /app/scripts/init_postgres_runtime.py && exec supervisord -c /etc/supervisor/conf.d/supervisord.conf"]
     expose:
       - "8123"
       - "8080"
@@ -61,9 +120,15 @@ services:
       args:
         # 构建期 PyPI 源，只在重建镜像时用；不设就走官方源。见 Dockerfile。
         PIP_INDEX_URL: "${PIP_INDEX_URL:-https://pypi.org/simple}"
+    env_file:
+      - path: .env.postgres
+        required: false
     environment:
       PYTHONUNBUFFERED: "1"
       AQUEST_DATA_DIR: /data/market
+      AQUEST_POSTGRES_HISTORY_ENABLED: "1"
+      AQUEST_POSTGRES_MARKET_ENABLED: "1"
+      AQUEST_POSTGRES_PASSWORD_FILE: /run/aquest-db/password
       AQUEST_DISCOVERY_WORKERS: "${AQUEST_DISCOVERY_WORKERS:-1}"
       AQUEST_DISCOVERY_MEMORY_BUDGET_MB: "${AQUEST_DISCOVERY_MEMORY_BUDGET_MB:-auto}"
       # 重研触发周期：与 backend 的同名变量保持一致，任务与预估才看到同一套设置。
@@ -72,12 +137,6 @@ services:
       AQUEST_POOL_BOTTOM_RECHECK_PERCENT: "${AQUEST_POOL_BOTTOM_RECHECK_PERCENT:-10}"
       AQUEST_POOL_BOTTOM_RECHECK_DAYS: "${AQUEST_POOL_BOTTOM_RECHECK_DAYS:-7}"
       AQUEST_STRATEGY_POOL_MAX_WORKERS: "${AQUEST_STRATEGY_POOL_MAX_WORKERS:-1}"
-      # 研究查询都是单标的小查询，DuckDB/BLAS 的默认全核线程池只会空转吃核；
-      # 压到 1 把核让给真实的股票并发。只注入 strategy-worker，后端同步/导入不受影响。
-      AQUEST_DUCKDB_THREADS: "${AQUEST_DUCKDB_THREADS:-1}"
-      # backend 的读打不开就该快速失败（页面下一秒还会再轮询），研究里一次失败就
-      # 废掉整只标的、白跑几分钟。只给 worker 更长的库连接重试预算。
-      AQUEST_DUCKDB_CONNECT_RETRY_SECONDS: "${AQUEST_DUCKDB_CONNECT_RETRY_SECONDS:-25}"
       OPENBLAS_NUM_THREADS: "${OPENBLAS_NUM_THREADS:-1}"
       OMP_NUM_THREADS: "${OMP_NUM_THREADS:-1}"
       MKL_NUM_THREADS: "${MKL_NUM_THREADS:-1}"
@@ -86,6 +145,7 @@ services:
       AQUEST_STRATEGY_WORKER_TOKEN_FILE: /data/market/.strategy-worker-token
     volumes:
       - aquest-data:/data/market
+      - aquest-postgres-credentials:/run/aquest-db:ro
     depends_on:
       backend:
         condition: service_healthy
@@ -101,3 +161,5 @@ services:
 
 volumes:
   aquest-data:
+  aquest-postgres:
+  aquest-postgres-credentials:

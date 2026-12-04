@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 from typing import TextIO
 
-import duckdb
+from aquest.market_data.legacy_duckdb import duckdb
 
 if __package__:
     from .export_postgres_tracking import copy_tables
@@ -102,34 +102,43 @@ MARKET_CONSTRAINTS = {
 }
 
 
+def write_market_schema(
+    connection: duckdb.DuckDBPyConnection | None,
+    output: TextIO,
+    *,
+    include_history: bool = False,
+    include_runtime: bool = False,
+) -> None:
+    tables = {**MARKET_TABLES, **HISTORY_TABLES} if include_history else MARKET_TABLES
+    constraints = (
+        {**MARKET_CONSTRAINTS, **HISTORY_CONSTRAINTS} if include_history else (MARKET_CONSTRAINTS)
+    )
+    if include_runtime:
+        tables = {**tables, **OPERATION_TABLES}
+    copy_tables(connection, output, tables, constraints)
+    if include_runtime:
+        schema = (
+            Path(__file__).resolve().parents[1] / "aquest/market_data/postgres_indicator_schema.sql"
+        )
+        output.write(schema.read_text(encoding="utf-8"))
+        output.write(
+            "CREATE INDEX daily_bars_completed_symbol_date_idx "
+            "ON public.daily_bars (market, code, trade_date DESC) "
+            "INCLUDE (close) WHERE price_basis = 'raw' AND bar_status = 'completed';\n"
+            "CREATE INDEX daily_bars_completed_date_idx ON public.daily_bars (trade_date) "
+            "WHERE bar_status = 'completed';\n"
+        )
+
+
 def export_market(
     source: Path, output: TextIO, *, include_history: bool = False, include_runtime: bool = False
 ) -> None:
     with duckdb.connect(str(source), read_only=True) as connection:
         connection.execute("BEGIN TRANSACTION")
         output.write("\\set ON_ERROR_STOP on\nBEGIN;\n")
-        tables = {**MARKET_TABLES, **HISTORY_TABLES} if include_history else MARKET_TABLES
-        constraints = (
-            {**MARKET_CONSTRAINTS, **HISTORY_CONSTRAINTS}
-            if include_history
-            else (MARKET_CONSTRAINTS)
+        write_market_schema(
+            connection, output, include_history=include_history, include_runtime=include_runtime
         )
-        if include_runtime:
-            tables = {**tables, **OPERATION_TABLES}
-        copy_tables(connection, output, tables, constraints)
-        if include_runtime:
-            schema = (
-                Path(__file__).resolve().parents[1]
-                / "aquest/market_data/postgres_indicator_schema.sql"
-            )
-            output.write(schema.read_text(encoding="utf-8"))
-            output.write(
-                "CREATE INDEX daily_bars_completed_symbol_date_idx "
-                "ON public.daily_bars (market, code, trade_date DESC) "
-                "INCLUDE (close) WHERE price_basis = 'raw' AND bar_status = 'completed';\n"
-                "CREATE INDEX daily_bars_completed_date_idx ON public.daily_bars (trade_date) "
-                "WHERE bar_status = 'completed';\n"
-            )
         output.write("COMMIT;\n")
 
 

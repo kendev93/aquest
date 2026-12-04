@@ -8,7 +8,6 @@
 
 from __future__ import annotations
 
-import duckdb
 from fastapi import APIRouter, Request, status
 from fastapi.responses import JSONResponse
 
@@ -17,6 +16,7 @@ from aquest.market_data.baostock_adjust import (
     fetch_adjust_factors,
 )
 from aquest.market_data.gap_backfill import backfill_inferred_actions
+from aquest.market_data.legacy_duckdb import duckdb
 from aquest.market_data.store import MarketDataStoreError
 
 from ...schemas import BarDeleteRequest

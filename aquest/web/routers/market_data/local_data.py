@@ -9,11 +9,11 @@ import logging
 from datetime import date
 from typing import Literal
 
-import duckdb
 from fastapi import APIRouter, Query, Request, status
 from fastapi import Path as PathParameter
 from fastapi.responses import JSONResponse
 
+from aquest.market_data.legacy_duckdb import duckdb
 from aquest.market_data.service import ChartPeriod
 from aquest.market_data.store import MarketDataStoreError
 

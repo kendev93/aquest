@@ -6,8 +6,7 @@ from datetime import date, datetime, time
 from typing import Any
 from zoneinfo import ZoneInfo
 
-import duckdb
-
+from aquest.market_data.legacy_duckdb import duckdb
 from aquest.market_data.pool_simulation_schema import ARCHIVE_DDL
 from aquest.market_data.sync_session import shanghai_now
 

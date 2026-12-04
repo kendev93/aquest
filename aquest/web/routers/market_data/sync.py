@@ -11,7 +11,6 @@ import logging
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
-import duckdb
 from fastapi import APIRouter, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 
@@ -31,6 +30,7 @@ from aquest.market_data.benchmark import (
     BENCHMARK_SYNC_META_KEY,
     refresh_benchmark_bars,
 )
+from aquest.market_data.legacy_duckdb import duckdb
 from aquest.market_data.store import MarketDataStoreError
 from aquest.market_data.sync_call import call_market_sync
 from aquest.market_data.sync_session import (

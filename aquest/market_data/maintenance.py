@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal, Protocol
 
-import duckdb
+from aquest.market_data.legacy_duckdb import duckdb
 
 from .maintenance_lock import (
     DEFAULT_LOCK_WAIT_SECONDS,

@@ -13,7 +13,6 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from time import perf_counter
 
-import duckdb
 from fastapi import APIRouter, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 
@@ -29,6 +28,7 @@ from aquest.market_data.health import (
     DEFAULT_EXAMPLE_LIMIT,
     normalize_keys,
 )
+from aquest.market_data.legacy_duckdb import duckdb
 from aquest.market_data.store import MarketDataStoreError
 from aquest.market_data.sync_call import call_market_sync
 from aquest.screening.jobs import (

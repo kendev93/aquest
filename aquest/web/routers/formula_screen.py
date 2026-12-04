@@ -5,13 +5,13 @@ from __future__ import annotations
 import logging
 from collections.abc import Mapping
 
-import duckdb
 from fastapi import APIRouter, HTTPException, Request, status
 from fastapi.responses import JSONResponse, Response
 
 from aquest.concurrency import HEAVY_RESEARCH_EXCLUSIVE_GROUP
 from aquest.formulas.custom import FormulaParseError, parse_formula
 from aquest.formulas.registry import FORMULA_REGISTRY
+from aquest.market_data.legacy_duckdb import duckdb
 from aquest.market_data.store import MarketDataStoreError
 from aquest.screening.export import report_to_csv, report_to_json
 from aquest.screening.jobs import (

@@ -12,9 +12,8 @@ from datetime import date, datetime, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
 
-import duckdb
-
 from aquest.formulas.registry import FORMULA_REGISTRY
+from aquest.market_data.legacy_duckdb import duckdb
 from aquest.market_data.store import DuckDbMarketDataStore
 
 # Strategy signatures describe trading intent and remain stable across replay fixes. Snapshot

@@ -18,10 +18,12 @@ from functools import lru_cache
 from pathlib import Path
 from threading import RLock, local
 from typing import TYPE_CHECKING, cast, get_args
+from urllib.parse import quote
 
-import duckdb
 import numpy as np
 import pandas as pd
+
+from aquest.market_data.legacy_duckdb import duckdb
 
 if TYPE_CHECKING:
     from .postgres_state import PostgresStateStore
@@ -370,7 +372,11 @@ class _DuckDbStoreBase:
         # 批次刷新」消掉，复用连接在这里没有收益，只有把偶发锁冲突变成常驻的风险。
         self.pool_read_connections = pool_read_connections
         self._read_sessions = local()
-        self.postgres_state_enabled = bool(os.getenv("AQUEST_POSTGRES_STATE_DSN"))
+        self._postgres_dsn = os.getenv("AQUEST_POSTGRES_STATE_DSN")
+        if not self._postgres_dsn and (password_file := os.getenv("AQUEST_POSTGRES_PASSWORD_FILE")):
+            password = quote(Path(password_file).read_text(encoding="utf-8").strip(), safe="")
+            self._postgres_dsn = f"postgresql://aquest:{password}@postgres:5432/aquest"
+        self.postgres_state_enabled = bool(self._postgres_dsn)
         self.postgres_history_enabled = os.getenv("AQUEST_POSTGRES_HISTORY_ENABLED") == "1"
         if self.postgres_history_enabled and not self.postgres_state_enabled:
             raise ValueError("启用 PostgreSQL 历史库需要 AQUEST_POSTGRES_STATE_DSN")
@@ -386,7 +392,9 @@ class _DuckDbStoreBase:
 
         with self._postgres_state_lock:
             if self._postgres_state is None:
-                self._postgres_state = PostgresStateStore(os.environ["AQUEST_POSTGRES_STATE_DSN"])
+                if not self._postgres_dsn:
+                    raise MarketDataStoreError("缺少 PostgreSQL 连接配置")
+                self._postgres_state = PostgresStateStore(self._postgres_dsn)
             store = self._postgres_state
         with store.session(write=write) as connection:
             # State repositories share execute/fetch operations during the migration.

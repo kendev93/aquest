@@ -8,9 +8,8 @@ from collections.abc import Iterable, Mapping, Sequence
 from datetime import date, datetime, timezone
 from typing import cast
 
-import duckdb
-
 from aquest.coercion import as_finite_float as _finite_or_none
+from aquest.market_data.legacy_duckdb import duckdb
 
 from .store_base import (
     _BACKTEST_HISTORY_TYPES,

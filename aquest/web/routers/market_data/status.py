@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 
-import duckdb
 from fastapi import APIRouter, Request, status
 from fastapi.responses import JSONResponse
 
@@ -17,6 +16,7 @@ from aquest.market_data.benchmark import (
     BENCHMARK_SYMBOL,
     BENCHMARK_SYNC_META_KEY,
 )
+from aquest.market_data.legacy_duckdb import duckdb
 from aquest.market_data.store import MarketDataStoreError
 
 from ._shared import _market_status, _runner, _service, _storage_error_message, _store

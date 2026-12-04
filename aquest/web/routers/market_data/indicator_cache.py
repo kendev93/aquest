@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import duckdb
 from fastapi import APIRouter, Request, status
 from fastapi.responses import JSONResponse
 
+from aquest.market_data.legacy_duckdb import duckdb
 from aquest.market_data.store import MarketDataStoreError
 
 from ._shared import (

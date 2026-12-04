@@ -7,8 +7,9 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import cast
 
-import duckdb
 import pandas as pd
+
+from aquest.market_data.legacy_duckdb import duckdb
 
 from .adjustment import CorporateAction
 from .day_format import classify_board

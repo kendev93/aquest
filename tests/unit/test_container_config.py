@@ -92,7 +92,9 @@ def test_compose_defaults_to_a_named_volume() -> None:
 
     compose = COMPOSE.read_text(encoding="utf-8")
 
-    assert compose.count("- aquest-data:/data/market") == 2
+    assert compose.count("- aquest-data:/data/market\n") == 2
+    assert "- aquest-data:/data/market:ro" in compose
+    assert "- aquest-postgres:/var/lib/postgresql" in compose
     assert "type: bind" not in compose
     assert "\nvolumes:\n  aquest-data:\n" in compose
 
@@ -105,12 +107,15 @@ def test_compose_generates_the_worker_token_on_first_boot() -> None:
     assert "AQUEST_STRATEGY_WORKER_API_URL: http://backend:8123" in compose
 
 
-def test_compose_does_not_retain_a_full_database_backup() -> None:
-    """数据库有几 GB，默认再留一份整库备份会直接翻倍占用。"""
+def test_default_compose_uses_postgres_without_legacy_maintenance() -> None:
+    """应用和 worker 都应使用 PostgreSQL，旧库维护只属于迁移流程。"""
 
     compose = COMPOSE.read_text(encoding="utf-8")
 
-    assert 'AQUEST_DB_BACKUP_RETENTION_DAYS: "${AQUEST_DB_BACKUP_RETENTION_DAYS:-0}"' in compose
+    assert "AQUEST_DB_BACKUP_RETENTION_DAYS" not in compose
+    assert "image: postgres:19.0-alpine" in compose
+    assert compose.count('AQUEST_POSTGRES_MARKET_ENABLED: "1"') == 2
+    assert "target: migration" in compose
 
 
 def test_bind_override_only_repoints_the_volume() -> None:
@@ -127,7 +132,7 @@ def test_bind_override_only_repoints_the_volume() -> None:
 def test_image_tag_must_be_set_explicitly() -> None:
     compose = COMPOSE.read_text(encoding="utf-8")
 
-    assert compose.count("${AQUEST_IMAGE:?") == 2
+    assert compose.count("${AQUEST_IMAGE:?") == 3
 
 
 def test_pip_index_is_an_opt_in_build_argument() -> None:
@@ -151,8 +156,8 @@ def test_pip_index_is_an_opt_in_build_argument() -> None:
     assert "--require-hashes" in install
     assert '--index-url "${PIP_INDEX_URL}"' in install
     assert "PIP_INDEX_URL: " not in dockerfile  # 只读构建参数，不污染运行期环境
-    assert compose.count('PIP_INDEX_URL: "${PIP_INDEX_URL:-https://pypi.org/simple}"') == 2, (
-        "两个服务共用同一镜像，构建参数必须一致，否则会重复构建"
+    assert compose.count('PIP_INDEX_URL: "${PIP_INDEX_URL:-https://pypi.org/simple}"') == 3, (
+        "应用及迁移镜像构建参数应使用同一默认源"
     )
     assert "PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/" in env_example
 

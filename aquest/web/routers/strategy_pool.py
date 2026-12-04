@@ -11,12 +11,12 @@ from time import monotonic
 from typing import Annotated, Any, Literal, cast
 from zoneinfo import ZoneInfo
 
-import duckdb
 from fastapi import APIRouter, HTTPException, Path, Query, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from aquest.backtest.trades import count_closed_trades
 from aquest.market_data.adapter import DuckDbMarketDataAdapter
+from aquest.market_data.legacy_duckdb import duckdb
 from aquest.market_data.store import DuckDbMarketDataStore, MarketDataStoreError
 from aquest.market_data.store_base import _WRITE_LOCK
 from aquest.portfolio_backtest.benchmark import curve_return

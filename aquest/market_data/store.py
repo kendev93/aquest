@@ -6,6 +6,7 @@ import os
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from datetime import date, datetime
 from pathlib import Path
+from typing import TYPE_CHECKING, TypeAlias
 
 import pandas as pd
 
@@ -31,7 +32,6 @@ from .store_history import (
     DuckDbHistoryStore,
 )
 from .store_indicator_cache import DuckDbIndicatorCacheStore
-from .store_indicator_cache_sqlite import SqliteIndicatorCacheStore
 
 #: 派生指标缓存有两条后端可选：DuckDB（原实现）和独立的 SQLite 文件。
 #: SQLite 落库实测快 22.5 倍、点查快 107 倍，批量读只是持平，所以默认走它；
@@ -40,7 +40,10 @@ INDICATOR_CACHE_BACKEND_ENV = "INDICATOR_CACHE_BACKEND"
 SQLITE_INDICATOR_CACHE = "sqlite"
 DUCKDB_INDICATOR_CACHE = "duckdb"
 
-_IndicatorCacheStore = DuckDbIndicatorCacheStore | SqliteIndicatorCacheStore
+if TYPE_CHECKING:
+    from .store_indicator_cache_sqlite import SqliteIndicatorCacheStore
+
+_IndicatorCacheStore: TypeAlias = "DuckDbIndicatorCacheStore | SqliteIndicatorCacheStore"
 
 
 def resolve_indicator_cache_backend(requested: str | None = None) -> str:
@@ -84,11 +87,13 @@ class DuckDbMarketDataStore(_DuckDbStoreBase):
             if self.postgres_market_enabled
             else resolve_indicator_cache_backend(indicator_cache_backend)
         )
-        self._indicator_cache: _IndicatorCacheStore = (
-            SqliteIndicatorCacheStore(self)
-            if self._indicator_cache_backend == SQLITE_INDICATOR_CACHE
-            else DuckDbIndicatorCacheStore(self)
-        )
+        self._indicator_cache: _IndicatorCacheStore
+        if self._indicator_cache_backend == SQLITE_INDICATOR_CACHE:
+            from .store_indicator_cache_sqlite import SqliteIndicatorCacheStore
+
+            self._indicator_cache = SqliteIndicatorCacheStore(self)
+        else:
+            self._indicator_cache = DuckDbIndicatorCacheStore(self)
 
     @property
     def indicator_cache_backend(self) -> str:

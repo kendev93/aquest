@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 
-import duckdb
+from aquest.market_data.legacy_duckdb import duckdb
 
 from .store_base import (
     STATE_TABLES,

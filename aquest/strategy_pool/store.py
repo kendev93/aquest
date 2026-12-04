@@ -9,8 +9,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Literal, cast
 
-import duckdb
-
+from aquest.market_data.legacy_duckdb import duckdb
 from aquest.market_data.store import DuckDbMarketDataStore
 
 from .tracking_store import PoolTrackingStore, launch_data_date

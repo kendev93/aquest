@@ -9,7 +9,7 @@ RUN npm ci
 COPY web-ui ./
 RUN npm run build
 
-FROM python:3.14-slim
+FROM python:3.14-slim AS python-base
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -31,7 +31,7 @@ COPY requirements.txt ./requirements.txt
 # 换源不改变可信性：--require-hashes 仍逐文件比对 requirements.txt 里的 sha256，
 # 镜像站只是另一条传输通道，文件内容必须和锁文件一致才装得上。
 ARG PIP_INDEX_URL=https://pypi.org/simple
-RUN python -m pip install --no-cache-dir --require-hashes --index-url "${PIP_INDEX_URL}" -r requirements.txt
+RUN awk '/^duckdb==/{skip=1; next} skip && /^[[:space:]]/{next} {skip=0; print}'     requirements.txt > /tmp/runtime-requirements.txt     && python -m pip install --no-cache-dir --require-hashes --index-url "${PIP_INDEX_URL}"        -r /tmp/runtime-requirements.txt
 
 COPY README.md LICENSE THIRD_PARTY_NOTICES.md ./
 COPY aquest ./aquest
@@ -45,6 +45,16 @@ COPY aquest ./aquest
 # docs/datasource-survey-2026-09-20.md）已并入 requirements.txt，跟着上面那层一起装。
 #
 # 副作用：源码变化不再让 pip 重装，构建只剩「拉 baostock 等 wheel」这一处联网点。
+FROM python-base AS migration
+RUN awk '/^duckdb==/{include=1} include && (/^duckdb==/ || /^[[:space:]]/){print;next} {include=0}'     requirements.txt > /tmp/migration-requirements.txt     && python -m pip install --no-cache-dir --no-deps --require-hashes        --index-url "${PIP_INDEX_URL}" -r /tmp/migration-requirements.txt
+COPY scripts ./scripts
+ENTRYPOINT ["python", "/app/scripts/prepare_postgres_state.py"]
+
+FROM python-base AS runtime
+COPY scripts/init_postgres_runtime.py scripts/export_postgres_market.py scripts/export_postgres_tracking.py scripts/postgres_history_schema.py ./scripts/
+ENV PYTHONPATH=/app
+RUN rm /app/aquest/market_data/store_indicator_cache_sqlite.py
+
 RUN python -m pip check \
     && python -c "import aquest, baostock; print('AQuest runtime ready')"
 

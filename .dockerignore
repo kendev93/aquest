@@ -23,3 +23,6 @@ data/vipdoc/*
 data/market/*
 .DS_Store
 *.log
+
+.env
+.env.*

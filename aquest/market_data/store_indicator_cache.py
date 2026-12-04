@@ -6,8 +6,9 @@ from collections.abc import Iterable, Mapping
 from datetime import date
 from typing import cast
 
-import duckdb
 import pandas as pd
+
+from aquest.market_data.legacy_duckdb import duckdb
 
 from .store_base import (
     _DuckDbStoreBase,

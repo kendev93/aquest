@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 
-import duckdb
 from fastapi import APIRouter, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 
@@ -18,6 +17,7 @@ from aquest.indicators.precompute import (
     PrecomputeCancelledError,
     should_defer_precompute,
 )
+from aquest.market_data.legacy_duckdb import duckdb
 from aquest.market_data.models import InstrumentBoard, InstrumentType
 from aquest.market_data.store import MarketDataStoreError
 from aquest.market_data.sync_call import supports_abort_check

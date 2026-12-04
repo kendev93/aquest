@@ -11,8 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import cast
 
-import duckdb
-
+from aquest.market_data.legacy_duckdb import duckdb
 from aquest.market_data.pool_simulation_schema import ARCHIVE_DDL
 from aquest.market_data.store import DuckDbMarketDataStore
 from aquest.market_data.store_base import STATE_WRITE_LOCK

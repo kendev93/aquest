@@ -13,10 +13,10 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
-import duckdb
 import pandas as pd
 
 from aquest.errors import error_reason
+from aquest.market_data.legacy_duckdb import duckdb
 
 from .models import MarketDataProvider
 from .store_base import DEFAULT_PRICE_BASIS, drain_result

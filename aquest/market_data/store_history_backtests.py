@@ -7,7 +7,7 @@ import math
 from collections.abc import Iterable, Mapping
 from datetime import datetime
 
-import duckdb
+from aquest.market_data.legacy_duckdb import duckdb
 
 from .store_base import (
     _BACKTEST_HISTORY_TYPES,

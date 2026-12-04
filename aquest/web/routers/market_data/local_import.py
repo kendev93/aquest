@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import duckdb
 from fastapi import APIRouter, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 
 from aquest.market_data.auto_sync import MARKET_SYNC_EXCLUSIVE_GROUP
+from aquest.market_data.legacy_duckdb import duckdb
 from aquest.market_data.local_adapter import detect_vipdoc_roots, host_mount_prefix
 from aquest.market_data.local_import import (
     LocalDayImportCancelled,

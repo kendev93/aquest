@@ -9,7 +9,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import TextIO
 
-import duckdb
+from aquest.market_data.legacy_duckdb import duckdb
 
 # Preserve JSON text, timestamp representations, and compressed checkpoint bytes verbatim.
 TABLES = {
@@ -110,14 +110,15 @@ COMPOSITE_PRIMARY_KEYS = {
 
 
 def copy_tables(
-    connection: duckdb.DuckDBPyConnection,
+    connection: duckdb.DuckDBPyConnection | None,
     output: TextIO,
     tables: Mapping[str, tuple[str, ...]],
     table_constraints: Mapping[str, tuple[str, ...]],
 ) -> None:
-    for table, definitions in tables.items():
-        columns = ", ".join(definition.split()[0] for definition in definitions)
-        connection.execute(f"SELECT {columns} FROM {table} LIMIT 0")
+    if connection is not None:
+        for table, definitions in tables.items():
+            columns = ", ".join(definition.split()[0] for definition in definitions)
+            connection.execute(f"SELECT {columns} FROM {table} LIMIT 0")
 
     writer = csv.writer(output, quoting=csv.QUOTE_NOTNULL, lineterminator="\r\n")
     for table, definitions in tables.items():
@@ -125,6 +126,8 @@ def copy_tables(
         # Intentionally require an empty destination instead of updating existing rows.
         constraints = (*definitions, *table_constraints.get(table, ()))
         output.write(f"CREATE TABLE public.{table} ({', '.join(constraints)});\n")
+        if connection is None:
+            continue
         output.write(f"COPY public.{table} ({columns}) FROM STDIN WITH (FORMAT csv);\n")
         connection.execute(f"SELECT {columns} FROM {table}")
         row_count = 0
@@ -143,25 +146,29 @@ def copy_tables(
         )
 
 
+def write_state_schema(connection: duckdb.DuckDBPyConnection | None, output: TextIO) -> None:
+    copy_tables(
+        connection,
+        output,
+        TABLES,
+        {table: (f"PRIMARY KEY ({key})",) for table, key in COMPOSITE_PRIMARY_KEYS.items()},
+    )
+    output.write(
+        "CREATE INDEX strategy_jobs_claim_idx "
+        "ON public.strategy_jobs (created_at, job_id) WHERE status = 'queued';\n"
+        "CREATE INDEX pool_tracking_current_idx "
+        "ON public.pool_tracking_versions (market, code) WHERE is_current;\n"
+    )
+    schema_dir = Path(__file__).resolve().parents[1] / "aquest" / "strategy_discovery" / "sql"
+    for schema in ("postgres_state_compat.sql", "postgres_queue.sql"):
+        output.write((schema_dir / schema).read_text(encoding="utf-8"))
+
+
 def export(source: Path, output: TextIO) -> None:
     with duckdb.connect(str(source), read_only=True) as connection:
         connection.execute("BEGIN TRANSACTION")
         output.write("\\set ON_ERROR_STOP on\nBEGIN;\n")
-        copy_tables(
-            connection,
-            output,
-            TABLES,
-            {table: (f"PRIMARY KEY ({key})",) for table, key in COMPOSITE_PRIMARY_KEYS.items()},
-        )
-        output.write(
-            "CREATE INDEX strategy_jobs_claim_idx "
-            "ON public.strategy_jobs (created_at, job_id) WHERE status = 'queued';\n"
-            "CREATE INDEX pool_tracking_current_idx "
-            "ON public.pool_tracking_versions (market, code) WHERE is_current;\n"
-        )
-        schema_dir = Path(__file__).resolve().parents[1] / "aquest" / "strategy_discovery" / "sql"
-        for schema in ("postgres_state_compat.sql", "postgres_queue.sql"):
-            output.write((schema_dir / schema).read_text(encoding="utf-8"))
+        write_state_schema(connection, output)
         output.write("COMMIT;\n")
 
 

@@ -164,13 +164,35 @@ jobs:
       - name: 校验清单
         run: docker buildx imagetools inspect "$REGISTRY/$OWNER/aquest:latest"
 
+  migration:
+    name: 发布独立迁移镜像
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          target: migration
+          platforms: linux/amd64,linux/arm64
+          push: true
+          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          tags: ${{ env.REGISTRY }}/${{ env.OWNER }}/aquest-migration:${{ env.REF_NAME }}
+
   # 多架构清单就绪后再生成 Release。写权限只在这个 job 上放开，
   # 上面的构建任务继续维持 contents: read。
   # 手动触发没有对应的 tag 与提交对象，因此只在推送 tag 时执行。
   release:
     name: 生成 Release
     runs-on: ubuntu-24.04
-    needs: merge
+    needs: [merge, migration]
     if: github.event_name == 'push'
     permissions:
       contents: write
@@ -213,6 +235,12 @@ jobs:
             printf 'docker compose up -d --no-build\n'
             printf '```\n\n'
             printf '随后访问 <http://127.0.0.1:5173/aquest>。完整用法与配置项见仓库内的 README 与 `docs/standalone-deployment.md`。\n\n'
+            printf '## 从 0.3.0 升级\n\n'
+            printf '拉取新应用镜像后，允许暂停旧任务时运行一次：\n\n'
+            printf '```bash\n'
+            printf 'export AQUEST_MIGRATION_IMAGE=%s/%s/aquest-migration:%s\n' "$REGISTRY" "$OWNER" "$tag"
+            printf './scripts/switch_postgres.sh --full\n'
+            printf '```\n\n'
             printf '## 更新内容\n\n'
             if [ -n "$changelog_section" ]; then
               printf '%s\n' "$changelog_section"
