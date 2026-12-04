@@ -1209,3 +1209,33 @@ def test_legacy_signal_day_backfills_only_for_default_order(tmp_path):
     assert pool.create({**base_config, "ranking": "default"})
     with pytest.raises(ValueError):
         pool.create({**base_config, "ranking": "composite"})
+
+
+def test_latest_complete_archive_updates_until_simulation_consumes_it(tmp_path):
+    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    envelope = {"payload": {"mode": "signals", "as_of_date": "2026-11-25"}}
+    result = {
+        "simulation_rank_version": 2,
+        "results_by_objective": {
+            "annual_return": {
+                "buy_signals": [_signal("600000", 0.5)],
+                "sell_signals": [],
+                "holding_snapshot_complete": True,
+                "model_portfolio": {"available": True, "holdings": []},
+            }
+        },
+    }
+    with store.state_write_transaction() as con:
+        simulation_archive.archive_simulation_signals(con, "first", envelope, result)
+        simulation_archive.archive_simulation_signals(con, "latest", envelope, result)
+        assert con.execute("SELECT source_job FROM pool_simulation_signals").fetchone() == (
+            "latest",
+        )
+        con.execute(
+            "INSERT INTO pool_simulations VALUES (?, ?, ?)",
+            ["account", dumps({"objective": "annual_return"}), dumps({"cursor": "2026-11-25"})],
+        )
+        simulation_archive.archive_simulation_signals(con, "after-execution", envelope, result)
+        assert con.execute("SELECT source_job FROM pool_simulation_signals").fetchone() == (
+            "latest",
+        )

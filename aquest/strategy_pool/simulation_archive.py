@@ -215,9 +215,45 @@ def archive_simulation_signals(
         snapshot = _holding_snapshot(board)
         if snapshot is not None:
             entry_payload["holdings"] = snapshot
+        encoded = dumps(entry_payload)
+        if (
+            finished_at is None
+            and snapshot is not None
+            and not result.get("skipped_symbols")
+            and not payload.get("replayed")
+        ):
+            # Refresh the latest complete board only while no account has consumed it.
+            connection.execute(
+                """
+                UPDATE pool_simulation_signals
+                SET source_job = ?, entries_json = ?, archived_at = ?
+                WHERE trade_date = ? AND objective = ? AND archived_at <= ?
+                  AND NOT EXISTS (
+                      SELECT 1 FROM pool_simulation_signals AS later
+                      WHERE later.objective = ? AND later.trade_date > ?
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM pool_simulations
+                      WHERE json_extract_string(config_json, '$.objective') = ?
+                        AND json_extract_string(state_json, '$.cursor') >= ?
+                  )
+                """,
+                [
+                    job_id,
+                    encoded,
+                    archived_at,
+                    day,
+                    objective,
+                    archived_at,
+                    objective,
+                    day,
+                    objective,
+                    as_of,
+                ],
+            )
         connection.execute(
             "INSERT INTO pool_simulation_signals VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
-            [day, objective, job_id, dumps(entry_payload), archived_at],
+            [day, objective, job_id, encoded, archived_at],
         )
 
 
