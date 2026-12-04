@@ -153,7 +153,7 @@ let lastEntriesRefreshAt = 0
 let refreshingEntriesLive = false
 
 const isBusy = computed(() => Boolean(activeJobId.value))
-watch(() => isBusy.value && ['full', 'single'].includes(activeIntent.value), (running) => {
+watch(() => isBusy.value && ['full', 'single', 'signals'].includes(activeIntent.value), (running) => {
   if (elapsedTimer !== null) window.clearInterval(elapsedTimer)
   elapsedTimer = null
   if (running) {
@@ -366,6 +366,10 @@ function poolJobDurationText(job: StrategyPoolJobSummary): string {
     if (typeof job.duration_seconds !== 'number') return ''
     return `耗时 ${formatDuration(job.duration_seconds)}${job.duration_includes_queue ? '（含排队）' : ''}`
   }
+  return activeJobDurationText(job)
+}
+
+function activeJobDurationText(job: Pick<StrategyPoolJobState, 'status' | 'started_at' | 'created_at'>): string {
   const started = researchStartedAt(job.started_at)
   const base = started ?? researchStartedAt(job.created_at)
   if (base === null) return ''
@@ -373,6 +377,13 @@ function poolJobDurationText(job: StrategyPoolJobSummary): string {
   if (job.status === 'queued') return `已等待 ${formatDuration(seconds)}`
   return `已运行 ${formatDuration(seconds)}${started === null ? '（含排队）' : ''}`
 }
+
+const signalElapsedText = computed(() => {
+  const job = activeJob.value
+  return activeIntent.value === 'signals' && job && isActiveJobStatus(job.status)
+    ? activeJobDurationText(job)
+    : ''
+})
 
 const improvementObjectives = ['annual_return', 'sharpe'] as const
 
@@ -1576,6 +1587,7 @@ onUnmounted(() => {
             <div class="progress-heading" data-testid="pool-progress-heading"><strong>{{ progressHeading }}</strong><strong>{{ progressPercent }}%</strong></div>
             <div class="progress-track"><span :style="{ width: `${progressPercent}%` }"></span></div>
             <p v-if="progressCountText" class="progress-count" data-testid="pool-progress-count" :title="progressCountTitle">{{ progressCountText }}</p>
+            <p v-if="signalElapsedText" class="progress-count" data-testid="pool-signal-elapsed">{{ signalElapsedText }}</p>
             <p v-if="researchPaceText" class="progress-count" data-testid="pool-research-pace">{{ researchPaceText }}</p>
             <div v-if="activeTickerProgress.length" class="active-ticker-progress" data-testid="pool-active-ticker-progress" role="list" aria-label="正在研究的标的进度">
               <div v-for="item in activeTickerProgress" :key="item.symbol" class="active-ticker-progress-row" :data-testid="`pool-active-symbol-${item.symbol}`" role="listitem">

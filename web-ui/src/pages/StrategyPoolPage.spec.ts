@@ -1995,6 +1995,7 @@ describe('StrategyPoolPage', () => {
         job_id: 'signal-running',
         status: 'running',
         progress: 0.25,
+        started_at: Date.now() - 5_000,
         phase: '扫描信号',
         metadata: { phase_label: '已扫描 1319 / 5224 只' },
       })
@@ -2033,7 +2034,11 @@ describe('StrategyPoolPage', () => {
       expect(wrapper.get('[data-testid="pool-job-progress"]').text()).toContain('正在扫描当天信号')
       expect(wrapper.get('[data-testid="pool-rerun-entry-600000"]').text()).toContain('排队中')
 
-      await vi.advanceTimersByTimeAsync(1_500)
+      expect(wrapper.get('[data-testid="pool-signal-elapsed"]').text()).toBe('已运行 5.0 秒')
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(wrapper.get('[data-testid="pool-signal-elapsed"]').text()).toBe('已运行 6.0 秒')
+
+      await vi.advanceTimersByTimeAsync(500)
       await flushPromises()
       expect(wrapper.get('[data-testid="pool-job-progress"]').text()).toContain('正在重跑单只股票')
     } finally {
