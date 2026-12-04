@@ -193,6 +193,9 @@ def test_postgres_state_tracking_matches_duckdb(tmp_path, monkeypatch) -> None:
     full_store = DuckDbMarketDataStore(unused)
     try:
         assert full_store.status().bar_count == 3
+        sessions = [date(2026, 9, day) for day in (1, 2, 3)]
+        assert full_store.read_trading_dates() == sessions
+        assert full_store.read_completed_trading_dates() == sessions
         stock = StockRef(market="SH", code="600000", path=tmp_path)
         assert full_store.read_many_bars([stock])["close"].tolist() == [10, 12, 15]
 

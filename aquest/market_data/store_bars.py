@@ -1636,7 +1636,7 @@ class DuckDbBarsStore:
                 """,
                 [source, start_date, end_date],
             ).df()
-        return list(frame["trade_date"].dt.date)
+        return list(pd.to_datetime(frame["trade_date"]).dt.date)
 
     def read_authoritative_calendar_coverage(self) -> list[tuple[date, date]]:
         """Return the raw provider fetch windows declared for the authoritative source.
@@ -1841,7 +1841,7 @@ class DuckDbBarsStore:
         # ``.dt.date`` 而不是逐个 isinstance：pandas 的 Timestamp 是 datetime.date
         # 的子类，isinstance 会放它过去，调用方拿到的就是一列 Timestamp。它们和
         # 纯 date 混进 bisect 会抛 TypeError，所以在这里强制降级成 date。
-        return list(frame["trade_date"].dt.date)
+        return list(pd.to_datetime(frame["trade_date"]).dt.date)
 
     def read_completed_trading_dates(self) -> list[date]:
         """Return observed sessions from completed raw bars only.
@@ -1861,7 +1861,7 @@ class DuckDbBarsStore:
                 """,
                 [DEFAULT_PRICE_BASIS],
             ).df()
-        return list(frame["trade_date"].dt.date)
+        return list(pd.to_datetime(frame["trade_date"]).dt.date)
 
     def rebuild_trading_calendar_from_bars(self) -> int:
         """用行情自身的日期并集重建交易日历表，返回写入天数。
