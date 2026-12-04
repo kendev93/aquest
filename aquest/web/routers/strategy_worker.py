@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import secrets
 from collections.abc import Mapping
 from typing import cast
@@ -13,8 +14,12 @@ from aquest.market_data.store import MarketDataStoreError
 from aquest.strategy_discovery.duckdb_job_store import DuckDbStrategyJobStore
 from aquest.strategy_discovery.job_store import DEFAULT_STALE_AFTER_SECONDS, JobOperation
 from aquest.strategy_pool.service import _BENCHMARK_VERSION_LIKE
+from aquest.strategy_pool.signal_session import resolve_signal_session
 from aquest.strategy_pool.store import DuckDbStrategyPoolStore
+from aquest.strategy_pool.tracking_scheduler import TRACKING_OPERATION
 from aquest.strategy_pool.tracking_store import PoolTrackingStore
+
+logger = logging.getLogger(__name__)
 
 #: 单个跟踪快照的序列化上限。正常快照是几十 KB 的 JSON；worker token 泄漏时
 #: 没有上限就可以一次次把共享卷写满。
@@ -345,6 +350,53 @@ def update_job_progress(
     return {"data": {"state": state, "cancel_requested": state["cancel_requested"]}}
 
 
+def _queue_research_signal_refresh(request: Request, job_id: str) -> str | None:
+    envelope = _store(request).read_request(job_id) or {}
+    options = envelope.get("payload")
+    if (
+        envelope.get("operation") != "market_strategy_pool"
+        or not isinstance(options, Mapping)
+        or options.get("mode") != "full"
+        or options.get("rebuild")
+    ):
+        return None
+    store = request.app.state.market_data_store
+    with store.state_read_session() as connection:
+        pending = connection.execute(
+            """
+            SELECT 1 FROM pool_tracking_versions AS version
+            JOIN strategy_pool_entries AS entry USING (market, code)
+            WHERE entry.source_job_id = ? AND version.source = 'automatic'
+              AND version.is_current AND version.status = 'pending'
+            LIMIT 1
+            """,
+            [job_id],
+        ).fetchone()
+    if pending is None:
+        return None
+    session = resolve_signal_session(store)
+    if session.scanned is None:
+        return None
+    # Let the runner reuse unchanged versions when composing both complete boards.
+    return cast(
+        str,
+        request.app.state.strategy_job_backend.submit(
+            TRACKING_OPERATION,
+            {
+                "mode": "signals",
+                "objective": "annual_return",
+                "automatic": True,
+                "as_of_date": session.scanned.isoformat(),
+                "data_lag": session.lag,
+                "research_job_id": job_id,
+            },
+            description="策略更新后刷新信号",
+            worker_count=1,
+            metadata={"mode": "signals", "phase_label": "排队等待跟踪通道"},
+        ),
+    )
+
+
 @router.post("/jobs/{job_id}/complete", dependencies=[Depends(require_worker_token)])
 def complete_job(
     job_id: str,
@@ -361,7 +413,19 @@ def complete_job(
         raise _store_unavailable() from exc
     except ValueError as exc:
         raise _conflict(exc) from exc
-    return {"data": {"state": state, "cancel_requested": state["cancel_requested"]}}
+    followup = None
+    if state["status"] == "completed" and payload.result.get("mode") == "full":
+        try:
+            followup = _queue_research_signal_refresh(request, job_id)
+        except Exception:  # noqa: BLE001 - research is already committed
+            logger.exception("策略研究已保存，但自动信号刷新提交失败，任务 %s", job_id)
+    return {
+        "data": {
+            "state": state,
+            "cancel_requested": state["cancel_requested"],
+            **({"signal_refresh_job_id": followup} if followup else {}),
+        }
+    }
 
 
 @router.post("/jobs/{job_id}/fail", dependencies=[Depends(require_worker_token)])

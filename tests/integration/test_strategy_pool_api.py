@@ -328,6 +328,22 @@ def test_worker_checkpoints_only_accept_claimed_pool_jobs(tmp_path) -> None:
                 },
             },
         )
+        completed = client.post(
+            f"/internal/strategy-worker/jobs/{job_id}/complete",
+            headers={"Authorization": f"Bearer {TOKEN}"},
+            json={"worker_id": "worker-a", "result": {"mode": "full"}},
+        )
+        assert completed.status_code == 200
+        followup_id = completed.json()["data"]["signal_refresh_job_id"]
+        claimed = client.post(
+            "/internal/strategy-worker/jobs/claim",
+            headers={"Authorization": f"Bearer {TOKEN}"},
+            json={"worker_id": "tracker", "operations": ["market_strategy_pool_tracking"]},
+        )
+        followup = claimed.json()["job"]
+        assert followup["job_id"] == followup_id
+        assert followup["request"]["payload"]["research_job_id"] == job_id
+        assert "version_ids" not in followup["request"]["payload"]
         entries = client.get("/api/v1/strategy-pool/entries")
 
     assert wrong_worker.status_code == 409
