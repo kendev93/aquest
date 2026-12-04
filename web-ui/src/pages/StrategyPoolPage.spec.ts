@@ -1997,7 +1997,15 @@ describe('StrategyPoolPage', () => {
         progress: 0.25,
         started_at: Date.now() - 5_000,
         phase: '扫描信号',
-        metadata: { phase_label: '已扫描 1319 / 5224 只' },
+        metadata: {
+          phase_label: '增量跟踪各股账户',
+          scan_session: '2026-09-03',
+          total_symbols: 5224,
+          completed_symbols: 1318,
+          failed_symbols: 1,
+          reused_symbols: 12,
+          pending_snapshot_batches: 2,
+        },
       })
       .mockResolvedValueOnce({
         job_id: 'signal-running',
@@ -2034,6 +2042,9 @@ describe('StrategyPoolPage', () => {
       expect(wrapper.get('[data-testid="pool-job-progress"]').text()).toContain('正在扫描当天信号')
       expect(wrapper.get('[data-testid="pool-rerun-entry-600000"]').text()).toContain('排队中')
 
+      expect(wrapper.get('[data-testid="pool-signal-stage"]').text()).toBe(
+        '交易日 2026-09-03 · 已处理 1319 / 5224 项策略 · 复用快照 12 · 失败 1 · 待确认保存 2 批',
+      )
       expect(wrapper.get('[data-testid="pool-signal-elapsed"]').text()).toBe('已运行 5.0 秒')
       await vi.advanceTimersByTimeAsync(1_000)
       expect(wrapper.get('[data-testid="pool-signal-elapsed"]').text()).toBe('已运行 6.0 秒')

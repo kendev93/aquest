@@ -385,6 +385,26 @@ const signalElapsedText = computed(() => {
     : ''
 })
 
+const signalProgressDetail = computed(() => {
+  if (activeIntent.value !== 'signals') return ''
+  const metadata = activeJob.value?.metadata ?? {}
+  const parts: string[] = []
+  if (typeof metadata.scan_session === 'string') parts.push(`交易日 ${metadata.scan_session}`)
+  if (typeof metadata.total_symbols === 'number' && metadata.total_symbols > 0) {
+    const completed = Number(metadata.completed_symbols ?? 0)
+    const skipped = Number(metadata.skipped_symbols ?? 0)
+    const failed = Number(metadata.failed_symbols ?? 0)
+    parts.push(`已处理 ${completed + skipped + failed} / ${metadata.total_symbols} 项策略`)
+    if (typeof metadata.reused_symbols === 'number') parts.push(`复用快照 ${metadata.reused_symbols}`)
+    if (failed > 0) parts.push(`失败 ${failed}`)
+    if (skipped > 0) parts.push(`跳过 ${skipped}`)
+  }
+  if (typeof metadata.pending_snapshot_batches === 'number' && metadata.pending_snapshot_batches > 0) {
+    parts.push(`待确认保存 ${metadata.pending_snapshot_batches} 批`)
+  }
+  return parts.join(' · ')
+})
+
 const improvementObjectives = ['annual_return', 'sharpe'] as const
 
 function strategyChangesText(changes: StrategyPoolChanges): string {
@@ -1587,6 +1607,7 @@ onUnmounted(() => {
             <div class="progress-heading" data-testid="pool-progress-heading"><strong>{{ progressHeading }}</strong><strong>{{ progressPercent }}%</strong></div>
             <div class="progress-track"><span :style="{ width: `${progressPercent}%` }"></span></div>
             <p v-if="progressCountText" class="progress-count" data-testid="pool-progress-count" :title="progressCountTitle">{{ progressCountText }}</p>
+            <p v-if="signalProgressDetail" class="progress-count" data-testid="pool-signal-stage">{{ signalProgressDetail }}</p>
             <p v-if="signalElapsedText" class="progress-count" data-testid="pool-signal-elapsed">{{ signalElapsedText }}</p>
             <p v-if="researchPaceText" class="progress-count" data-testid="pool-research-pace">{{ researchPaceText }}</p>
             <div v-if="activeTickerProgress.length" class="active-ticker-progress" data-testid="pool-active-ticker-progress" role="list" aria-label="正在研究的标的进度">

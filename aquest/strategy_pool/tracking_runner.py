@@ -405,6 +405,16 @@ class PoolTrackingRunner:
             "worker_starts": 0,
             **{key: 0.0 for key in REPLAY_PHASE_KEYS},
         }
+        progress(
+            0,
+            1,
+            "准备信号扫描",
+            {
+                "mode": "signals",
+                "scan_session": payload.get("as_of_date"),
+                "phase_label": "读取策略版本，检查行情与快照",
+            },
+        )
         versions = _read_with_retry(self.tracks.current_versions)
         names = _read_with_retry(lambda: self._instrument_names(versions))
         benchmarks, research_ends = _read_with_retry(lambda: self._entry_context(versions))
@@ -865,7 +875,7 @@ class PoolTrackingRunner:
             task_cursor = 0
             exhausted = not bool(tasks)
 
-            def report_progress() -> None:
+            def report_progress(phase: str = "增量跟踪各股账户") -> None:
                 progress(
                     completed + failed + skipped,
                     max(1, total),
@@ -874,10 +884,14 @@ class PoolTrackingRunner:
                         mode="signals",
                         completed_symbols=completed,
                         failed_symbols=failed,
+                        skipped_symbols=skipped,
+                        reused_symbols=timing["reused_symbols"],
+                        pending_snapshot_batches=len(flush_futures) + bool(snapshot_batch),
+                        scan_session=payload.get("as_of_date"),
                         total_symbols=total,
                         current_parallelism=len(pending),
                         maximum_parallelism=maximum,
-                        phase_label="增量跟踪各股账户",
+                        phase_label=phase,
                     ),
                 )
 
@@ -1010,6 +1024,8 @@ class PoolTrackingRunner:
                     timing["replay_overhead_s"] += max(0.0, elapsed - computed)
                 report_progress()
             # 最后一批也要落库：仍走后台线程，避免重复一套同步写。
+            if snapshot_batch or flush_futures:
+                report_progress("等待快照保存")
             flush_snapshots(drain_all=True)
         timing["replay_wall_s"] = time.monotonic() - replay_started
         timing["total_s"] = time.monotonic() - run_started
