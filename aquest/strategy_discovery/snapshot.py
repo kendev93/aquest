@@ -768,7 +768,8 @@ def _write_snapshot(
     required_sell_rule = _required_rule(request.required_sell_conditions)
     ref_by_key = {(ref.market, ref.code): ref for ref in refs}
     memory_cache = IndicatorCache(
-        store if persist_indicator_cache else None,
+        store if persist_indicator_cache or store.indicator_cache_backend == "postgres" else None,
+        persist_writes=persist_indicator_cache,
         max_memory_entries=max(128, len(formula_ids) * 64),
     )
     symbol_rows: list[dict[str, object]] = []

@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from datetime import date
 
+import pandas as pd
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
@@ -249,6 +250,24 @@ def test_postgres_state_tracking_matches_duckdb(tmp_path, monkeypatch) -> None:
             signals_blob=b"signals",
         )
         assert full_store.read_indicator_cache(**cache)[0]["values_blob"] == b"values"
+        from aquest.formulas.custom import parse_formula
+        from aquest.indicators.cache import IndicatorCache
+
+        frame = pd.concat([bars(4)] * 30, ignore_index=True)
+        frame["date"] = pd.date_range("2026-01-01", periods=len(frame))
+        formula = parse_formula("RANK:MA(C,2);")
+        persisted = IndicatorCache(full_store).get_or_compute_custom(
+            frame, formula, {}, market="SH", code="600002"
+        )
+        readonly = DuckDbMarketDataStore(unused, read_only=True)
+        try:
+            reader = IndicatorCache(readonly, persist_writes=False)
+            hit = reader.get_or_compute_custom(frame, formula, {}, market="SH", code="600002")
+            assert reader.metrics()["persistent_hits"] == 1
+            assert hit["custom"].values["RANK"][-1] == persisted["custom"].values["RANK"][-1]
+        finally:
+            readonly.close_postgres_state()
+
         assert full_store.read_screen_preset("pg-only")["name"] == "新方案"
         full_result = run_tracking(full_store)
         assert full_result["completed_symbols"] > 0

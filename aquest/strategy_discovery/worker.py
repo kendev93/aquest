@@ -765,17 +765,15 @@ def main() -> None:
     ) as job_client:
         with TemporaryDirectory(prefix="aquest-worker-snapshots-") as cache_root:
             snapshot_cache = DiscoverySnapshotCache(cache_root)
-            strategy_service = StrategyDiscoveryService(
-                store=store,
-                market_data_adapter=market_adapter,
-                evaluation_workers=1,
-                persist_indicator_cache=False,
-                discovery_snapshot_cache=snapshot_cache,
+            # Keep market access read-only; only the cache receives a writable PostgreSQL store.
+            postgres_cache_store = (
+                DuckDbMarketDataStore(store.database_path)
+                if store.indicator_cache_backend == "postgres"
+                else None
             )
-            cache_store = store if store.indicator_cache_backend == "sqlite" else None
-            # The read-only worker can share the companion SQLite cache safely.
-            # A DuckDB cache would require writes through this read-only handle,
-            # so fall back to in-memory calculation for that opt-in backend.
+            cache_store = postgres_cache_store or (
+                store if store.indicator_cache_backend == "sqlite" else None
+            )
             pool_indicator_cache = IndicatorCache(cache_store, max_memory_entries=64)
             pool_backtest_service = BacktestService(
                 adapter=market_adapter,
@@ -786,6 +784,14 @@ def main() -> None:
                 indicator_cache=pool_indicator_cache,
             )
 
+            strategy_service = StrategyDiscoveryService(
+                store=store,
+                market_data_adapter=market_adapter,
+                portfolio_service=pool_portfolio_service,
+                evaluation_workers=1,
+                persist_indicator_cache=False,
+                discovery_snapshot_cache=snapshot_cache,
+            )
             pool_evaluation_budget = EvaluationWorkerBudget(pool_evaluation_budget_capacity())
 
             def pool_individual_service_factory() -> IndividualStockResearchService:
@@ -795,6 +801,9 @@ def main() -> None:
                 per_thread_strategy_service = StrategyDiscoveryService(
                     store=store,
                     market_data_adapter=market_adapter,
+                    portfolio_service=PortfolioBacktestService(
+                        adapter=market_adapter, indicator_cache=pool_indicator_cache
+                    ),
                     evaluation_workers=pool_evaluation_worker_count(),
                     evaluation_worker_budget=pool_evaluation_budget,
                     persist_indicator_cache=False,
@@ -832,7 +841,8 @@ def main() -> None:
                 ),
                 service_factory=lambda worker_count: StrategyDiscoveryService(
                     store=store,
-                    market_data_adapter=DuckDbMarketDataAdapter(store),
+                    market_data_adapter=market_adapter,
+                    portfolio_service=pool_portfolio_service,
                     evaluation_workers=worker_count,
                     persist_indicator_cache=False,
                     discovery_snapshot_cache=snapshot_cache,
@@ -859,6 +869,8 @@ def main() -> None:
                     stop_event.set()
                     thread.join()
                     store.close_postgres_state()
+                    if postgres_cache_store is not None:
+                        postgres_cache_store.close_postgres_state()
 
 
 if __name__ == "__main__":

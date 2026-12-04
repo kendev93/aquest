@@ -43,9 +43,14 @@ def _initialize_validation_worker(database_path: str) -> None:
     # （锁语义见 docs/research-performance-log.md）。
     store = DuckDbMarketDataStore(database_path, read_only=True)
     adapter = DuckDbMarketDataAdapter(store, cache_stock_reads=True)
-    cache_store = store if store.indicator_cache_backend == "sqlite" else None
+    cache_store = store if store.indicator_cache_backend in {"sqlite", "postgres"} else None
     _WORKER_PORTFOLIO = PortfolioBacktestService(
-        adapter=adapter, indicator_cache=IndicatorCache(cache_store, max_memory_entries=64)
+        adapter=adapter,
+        indicator_cache=IndicatorCache(
+            cache_store,
+            max_memory_entries=64,
+            persist_writes=store.indicator_cache_backend != "postgres",
+        ),
     )
 
 

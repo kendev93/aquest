@@ -362,10 +362,12 @@ class IndicatorCache:
         *,
         registry: FormulaRegistry | None = None,
         max_memory_entries: int = 128,
+        persist_writes: bool = True,
     ) -> None:
         if isinstance(max_memory_entries, bool) or max_memory_entries < 1:
             raise ValueError("指标缓存内存条目上限必须大于 0")
         self._store = store
+        self._persist_writes = persist_writes
         self._registry = registry or FORMULA_REGISTRY
         self._memory: OrderedDict[
             _CacheKey | _CustomCacheKey, tuple[FormulaResult, date | None]
@@ -482,7 +484,7 @@ class IndicatorCache:
         return grouped
 
     def retag_cached_chunks(self, entries: Iterable[Mapping[str, object]]) -> None:
-        if self._store is None:
+        if not self._persist_writes or self._store is None:
             return
         try:
             self._store.retag_indicator_cache_chunks(entries)
@@ -599,6 +601,7 @@ class IndicatorCache:
             self._memory_put(key, decoded, end)
             with self._lock:
                 self._hits += 1
+                self._persistent_hits += 1
             return {"custom": result}
 
         with self._lock:
@@ -1120,7 +1123,7 @@ class IndicatorCache:
         *,
         preserve_other_chunks: bool = False,
     ) -> None:
-        if self._store is None or not entries:
+        if not self._persist_writes or self._store is None or not entries:
             return
         pending: list[dict[str, object]] = []
         for key, result, start, end, chunks in entries:
@@ -1238,7 +1241,13 @@ class IndicatorCache:
         start: date | None,
         end: date | None,
     ) -> None:
-        if self._store is None or not key.market or not key.code or not result.sufficient_data:
+        if (
+            not self._persist_writes
+            or self._store is None
+            or not key.market
+            or not key.code
+            or not result.sufficient_data
+        ):
             return
         values = {name: np.asarray(value) for name, value in result.values.items()}
         signals = {name: np.asarray(signal) for name, signal in result.signals.items()}
