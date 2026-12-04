@@ -267,7 +267,7 @@ def test_simulation_replays_signal_only_rank_and_replaces_only_after_filled_sale
     assert replayed_result["holding_count"] > 0
     assert replayed_result["warning"] is None
 
-    # 去掉标记后，同一份归档会按「开盘后生成」被跳过，模拟盘不再推进。
+    # 普通迟归档也照样推进；旧版本只推进了游标的账户会补做成交。
     with store.state_write_transaction() as con:
         entries.pop("replayed")
         con.execute(
@@ -275,11 +275,18 @@ def test_simulation_replays_signal_only_rank_and_replaces_only_after_filled_sale
             " WHERE trade_date = '2026-11-25' AND objective = 'annual_return'",
             [dumps(entries)],
         )
-    skipped_key = pool.create({**replay_config, "name": "跳过盘"})
+    with pool.lock:
+        late_key = pool.create({**replay_config, "name": "迟归档盘"})
+    _, _, legacy_state = pool._read(late_key)[0]
+    legacy_state["cursor"] = days[2]
+    legacy_state["warning"] = "旧规则已跳过"
+    pool._save(late_key, legacy_state)
     pool.advance()
-    skipped_result = pool.read(skipped_key)[0]
-    assert skipped_result["holding_count"] == 0
-    assert "开盘后生成" in (skipped_result["warning"] or "")
+    late_result = pool.read(late_key)[0]
+    assert late_result["holding_count"] == replayed_result["holding_count"]
+    assert late_result["warning"] is None
+    pool.advance()
+    assert pool.read(late_key)[0]["trades_total"] == late_result["trades_total"]
 
     # 首次拆状态库后，信号归档与账本仍然可读。
     counts = store.ensure_state_database()

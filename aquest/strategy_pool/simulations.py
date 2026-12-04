@@ -8,12 +8,11 @@ import logging
 import math
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import date, datetime, time
+from datetime import date, time
 from threading import Lock
 from time import monotonic
 from typing import Any, cast
 from uuid import uuid4
-from zoneinfo import ZoneInfo
 
 from aquest.backtest.profiles import profile_from_config
 from aquest.market_data.adapter import DuckDbMarketDataAdapter
@@ -1044,21 +1043,29 @@ class PoolSimulations:
         days: list[date],
         completed: set[date],
     ) -> None:
+        cursor = state["cursor"] or ""
+        last_valued_day = state["equity"][-1]["date"] if state["equity"] else ""
+        # Older versions advanced the cursor on a late archive without recording equity.
+        # Resume from the last valued day so the skipped tail can be replayed once.
+        if cursor and last_valued_day <= cursor:
+            cursor = ""
         with STATE_WRITE_LOCK, self.store.state_read_session() as connection:
             rows = connection.execute(
-                "SELECT trade_date, entries_json, archived_at FROM pool_simulation_signals "
+                "SELECT trade_date, entries_json FROM pool_simulation_signals "
                 "WHERE objective = ? AND trade_date >= ? AND trade_date > ?",
                 [
                     config["objective"],
                     state["minimum_signal_date"],
-                    state["cursor"] or "1900-01-01",
+                    cursor or "1900-01-01",
                 ],
             ).fetchall()
-        archives = {day: (entries, saved_at) for day, entries, saved_at in rows}
+        archives = dict(rows)
         processed = 0
         for signal_day, trade_day in zip(days, days[1:]):
-            if str(signal_day) < state["minimum_signal_date"] or str(signal_day) <= (
-                state["cursor"] or ""
+            if (
+                str(signal_day) < state["minimum_signal_date"]
+                or str(signal_day) <= cursor
+                or str(trade_day) <= last_valued_day
             ):
                 continue
             if trade_day not in completed:
@@ -1069,19 +1076,7 @@ class PoolSimulations:
                 state["warning"] = f"缺少 {signal_day} 的完整历史信号，等待补齐后继续"
                 self._save(key, state)
                 return
-            entries, saved_at = archives[signal_day]
-            data = json.loads(entries)
-            opening = datetime.combine(trade_day, time(9, 30), ZoneInfo("Asia/Shanghai"))
-            # 事后按当日行情回放出来的归档（replayed）没有「次日开盘前生成」的自然时间，
-            # 但它只用了当日及之前的数据，口径上等价于当日收盘信号。
-            if (
-                not data.get("replayed")
-                and saved_at.replace(tzinfo=ZoneInfo("Asia/Shanghai")) >= opening
-            ):
-                state["warning"] = f"{signal_day} 的信号在 {trade_day} 开盘后生成，已跳过该批次"
-                state["cursor"] = str(signal_day)
-                self._save(key, state)
-                continue
+            data = json.loads(archives[signal_day])
             if int(data.get("rank_version") or 0) < required_rank_version(config["ranking"]):
                 state["warning"] = f"{signal_day} 的归档缺少该排序所需指标，无法推进"
                 self._save(key, state)
