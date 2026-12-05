@@ -1950,3 +1950,44 @@ def test_incremental_run_reports_the_four_phase_timings(tmp_path) -> None:
     assert phases["risk_search_ms"]["p50_ms"] >= 12
     assert phases["persist_wait_ms"]["count"] >= 1
     assert any("phase_durations_ms" in item for item in progress)
+
+
+def test_replacement_uses_frozen_same_window_composite_reference() -> None:
+    split = {"validation": {"start": "2025-01-02", "end": "2025-06-30"}}
+    window = (date(2025, 1, 2), date(2025, 6, 30))
+
+    def metrics(values):
+        return {
+            **dict(zip(pool_service.COMPOSITE_METRICS, values, strict=True)),
+            "closed_trades": 8,
+        }
+
+    entries = {
+        ("SH", str(i)): {
+            "automatic_candidates": {
+                "annual_return": {
+                    "split_metadata": split,
+                    "metrics": {"validation": metrics([i / 100] * 4)},
+                }
+            }
+        }
+        for i in range(20)
+    }
+    reference = pool_service._replacement_reference(entries)
+    old = {"candidate_id": "old"}
+    new = {"candidate_id": "new", "split_metadata": split}
+    report = {"old": metrics([0.10] * 4), "new": metrics([0.15, 0.06, 0.06, 0.06])}
+
+    def replay(candidate, start, end):
+        assert (start, end) == window
+        return report[candidate["candidate_id"]]
+
+    compare = pool_service.MarketStrategyPoolService._replacement_is_worse
+    assert compare(None, new, old, "annual_return", replay=replay, composite_reference=reference)
+    report["new"] = metrics([0.10] * 4)
+    assert compare(None, new, old, "annual_return", replay=replay, composite_reference=reference)
+    report["new"] = metrics([0.11, 0.13, 0.12, 0.12])
+    assert not compare(
+        None, new, old, "annual_return", replay=replay, composite_reference=reference
+    )
+    assert not pool_service._replacement_reference(dict(list(entries.items())[:19]))

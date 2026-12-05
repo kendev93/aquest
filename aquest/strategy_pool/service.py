@@ -181,6 +181,8 @@ BOTTOM_RECHECK_DAYS = env_positive_int("AQUEST_POOL_BOTTOM_RECHECK_DAYS", 7)
 MIN_BOTTOM_RANK_ENTRIES = 20
 #: 综合排行的四项，与信号面板「综合（年化·夏普·胜率·盈亏比 名次平均）」同一套。
 COMPOSITE_METRICS = ("annual_return", "sharpe", "win_rate", "payoff_ratio")
+_MIN_REPLACEMENT_REFERENCE_SIZE = 20
+_MIN_COMPOSITE_REPLACEMENT_GAIN = 0.01
 
 #: 「历史样本不足」中算不出确切日期的那一类（上市跨度已经够两年、但自己的 K 线
 #: 仍凑不满 512 根——长期停牌或数据有洞）的重查节奏（自然日）。它跟 no_strategy
@@ -864,6 +866,8 @@ class MarketStrategyPoolService:
         next_index = 0
         ramp = PoolConcurrencyRamp(interval_seconds=POOL_RAMP_INTERVAL_SECONDS)
 
+        composite_reference = _replacement_reference(previous_entries or {})
+
         def research_and_review(
             ref: StockRef, config: IndividualResearchConfig, progress: _TickerProgress
         ) -> tuple[dict[str, object], dict[str, object]]:
@@ -905,7 +909,12 @@ class MarketStrategyPoolService:
                         record,
                         previous,
                         is_worse=lambda new, old, objective: self._replacement_is_worse(
-                            new, old, objective, comparisons, replay=replay
+                            new,
+                            old,
+                            objective,
+                            comparisons,
+                            replay=replay,
+                            composite_reference=composite_reference,
                         ),
                     )
             return record, _research_change(record, previous, comparisons)
@@ -2500,6 +2509,8 @@ class MarketStrategyPoolService:
         comparisons: dict[str, dict[str, float]] | None = None,
         *,
         replay: Callable[[Mapping[str, object], date, date], Mapping[str, object]] | None = None,
+        composite_reference: Mapping[tuple[str, tuple[date, date]], tuple[tuple[float, ...], ...]]
+        | None = None,
     ) -> bool:
         """同窗口复核新旧策略：验证段为主，全段极端走弱时也保留旧策略。
 
@@ -2533,6 +2544,14 @@ class MarketStrategyPoolService:
             or new_score < old_score - _CANDIDATE_VALIDATION_DOWNGRADE_MARGIN[objective]
         ):
             return True
+        reference = (composite_reference or {}).get((objective, validation))
+        if reference is not None:
+            new_rank = _replacement_composite_score(new, reference)
+            old_rank = _replacement_composite_score(old, reference)
+            if new_rank is None or (
+                old_rank is not None and new_rank - old_rank < _MIN_COMPOSITE_REPLACEMENT_GAIN
+            ):
+                return True
         if comparisons is not None:
             delta = {"score": new_score - old_score}
             new_drawdown = _finite_metric(new.get("max_drawdown"))
@@ -3046,6 +3065,45 @@ def _resolve_automatic_candidate(
     if isinstance(reference, str):
         candidate = automatic.get(reference)
     return candidate if isinstance(candidate, Mapping) else None
+
+
+def _replacement_reference(
+    entries: Mapping[tuple[str, str], Mapping[str, object]],
+) -> dict[tuple[str, tuple[date, date]], tuple[tuple[float, ...], ...]]:
+    """Freeze one reference distribution per objective and exact validation window."""
+    samples: dict[tuple[str, tuple[date, date]], list[tuple[float, ...]]] = {}
+    for entry in entries.values():
+        automatic = _mapping(entry.get("automatic_candidates"))
+        for objective in ("annual_return", "sharpe"):
+            candidate = _resolve_automatic_candidate(automatic, objective) or {}
+            if candidate.get("candidate_ref") or candidate.get("replayable") is False:
+                continue
+            window = _candidate_replay_windows(candidate).get("validation")
+            metrics = _mapping(_mapping(candidate.get("metrics")).get("validation")) or _mapping(
+                candidate.get("validation")
+            )
+            values = [_finite_metric(metrics.get(metric)) for metric in COMPOSITE_METRICS]
+            if window is not None and all(value is not None for value in values):
+                samples.setdefault((objective, window), []).append(
+                    tuple(value for value in values if value is not None)
+                )
+    return {
+        key: tuple(tuple(sorted(column)) for column in zip(*rows, strict=True))
+        for key, rows in samples.items()
+        if len(rows) >= _MIN_REPLACEMENT_REFERENCE_SIZE
+    }
+
+
+def _replacement_composite_score(
+    metrics: Mapping[str, object], reference: tuple[tuple[float, ...], ...]
+) -> float | None:
+    percentiles = []
+    for metric, column in zip(COMPOSITE_METRICS, reference, strict=True):
+        value = _finite_metric(metrics.get(metric))
+        if value is None:
+            return None
+        percentiles.append(bisect_left(column, value) / len(column))
+    return sum(percentiles) / len(percentiles)
 
 
 def _bottom_ranked_symbols(
