@@ -208,6 +208,9 @@ def archive_simulation_signals(
             "rank_version": archive_version,
             "reconstructed": reconstructed,
             "replayed": bool(payload.get("replayed")),
+            # 从历史任务补录的归档（启动恢复、旧任务回填）不是实时信号：它们的
+            # archived_at 是补录时间，晚于原执行窗口也不能当成「错过开盘」。
+            "backfilled": finished_at is not None,
         }
         # 当日收盘持仓快照：持仓等权基准从这里取锚点，模拟盘也据此判断策略池
         # 是否已不再持有某只票（换策后新版本可能直接清仓，不再另发卖出信号）。

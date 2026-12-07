@@ -64,6 +64,13 @@ def test_simulation_replays_signal_only_rank_and_replaces_only_after_filled_sale
     PoolTrackingStore(store).bootstrap()
     jobs = DuckDbStrategyJobStore(store)
     days = ["2026-11-23", "2026-11-24", "2026-11-25", "2026-11-26"]
+    # 执行窗口（信号日次一交易日 09:15）依赖交易日历；没有日历时无法判定，不拦截。
+    store.save_market_trading_calendar(
+        [date.fromisoformat(day) for day in days],
+        source="eastmoney_sse_composite",
+        coverage_start=date.fromisoformat(days[0]),
+        coverage_end=date.fromisoformat(days[-1]),
+    )
     codes = [f"60000{i}" for i in range(8)]
     for code in codes:
         frame = pd.DataFrame(
@@ -267,7 +274,7 @@ def test_simulation_replays_signal_only_rank_and_replaces_only_after_filled_sale
     assert replayed_result["holding_count"] > 0
     assert replayed_result["warning"] is None
 
-    # 普通迟归档也照样推进；旧版本只推进了游标的账户会补做成交。
+    # 普通迟归档（实时归档，但晚于执行窗口才生成）：不能再按次日开盘价补成交。
     with store.state_write_transaction() as con:
         entries.pop("replayed")
         con.execute(
@@ -283,8 +290,8 @@ def test_simulation_replays_signal_only_rank_and_replaces_only_after_filled_sale
     pool._save(late_key, legacy_state)
     pool.advance()
     late_result = pool.read(late_key)[0]
-    assert late_result["holding_count"] == replayed_result["holding_count"]
-    assert late_result["warning"] is None
+    assert late_result["holding_count"] == 0
+    assert "已错过" in (late_result["warning"] or "")
     pool.advance()
     assert pool.read(late_key)[0]["trades_total"] == late_result["trades_total"]
 

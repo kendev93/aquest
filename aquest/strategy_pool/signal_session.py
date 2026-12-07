@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, time
 
 from aquest.market_data.store import DuckDbMarketDataStore
 from aquest.market_data.sync_session import latest_completed_session, shanghai_now
+
+#: 集合竞价开始时间：信号日次日的成交窗口从这里开始。早于它生成的归档才拿得到开盘价。
+EXECUTION_OPEN_TIME = time(9, 15)
 
 
 @dataclass(frozen=True)
@@ -55,3 +58,33 @@ def resolve_signal_session(
         return SignalSession(scanned=None, expected=None)
     scanned = value if isinstance(value, date) else date.fromisoformat(str(value)[:10])
     return SignalSession(scanned=scanned, expected=latest_completed_session(store, now=now))
+
+
+def execution_cutoff(
+    store: DuckDbMarketDataStore,
+    signal_day: date,
+) -> datetime | None:
+    """信号日对应的最早执行时点：下一个交易日 09:15（上海时间，naive）。
+
+    信号在 D 日收盘后生成、D 的下一个交易日 T 开盘成交；在 T 09:15 之后才生成
+    的归档，实盘已经拿不到开盘价，不能参与 T 的成交。日历判不出下一个交易日时
+    返回 None，调用方按「不拦截」处理。
+
+    Args:
+        store: 行情库；``market_trading_calendar`` 里有历史交易日。
+        signal_day: 信号所属交易日。
+
+    Returns:
+        下一个交易日的 09:15（naive 上海时间）；判不出来返回 ``None``。
+    """
+
+    with store.read_session() as connection:
+        row = connection.execute(
+            "SELECT MIN(trade_date) FROM market_trading_calendar WHERE trade_date > ?",
+            [signal_day],
+        ).fetchone()
+    value = row[0] if row else None
+    if value is None:
+        return None
+    next_day = value if isinstance(value, date) else date.fromisoformat(str(value)[:10])
+    return datetime.combine(next_day, EXECUTION_OPEN_TIME)

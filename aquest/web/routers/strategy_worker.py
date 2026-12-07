@@ -11,10 +11,11 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from aquest.market_data.store import MarketDataStoreError
+from aquest.market_data.sync_session import shanghai_now
 from aquest.strategy_discovery.duckdb_job_store import DuckDbStrategyJobStore
 from aquest.strategy_discovery.job_store import DEFAULT_STALE_AFTER_SECONDS, JobOperation
 from aquest.strategy_pool.service import _BENCHMARK_VERSION_LIKE
-from aquest.strategy_pool.signal_session import resolve_signal_session
+from aquest.strategy_pool.signal_session import execution_cutoff, resolve_signal_session
 from aquest.strategy_pool.store import DuckDbStrategyPoolStore
 from aquest.strategy_pool.tracking_scheduler import TRACKING_OPERATION
 from aquest.strategy_pool.tracking_store import PoolTrackingStore
@@ -376,6 +377,17 @@ def _queue_research_signal_refresh(request: Request, job_id: str) -> str | None:
         return None
     session = resolve_signal_session(store)
     if session.scanned is None:
+        return None
+    # 上一交易日的信号只能在下一交易日 09:15 前生效。研究在盘中完成时，这个窗口
+    # 已经过了：此时刷新只会用新策略重算一份已无法执行的历史信号，模拟盘也会
+    # 把它按当天开盘价补成交。留到收盘后用户手动刷新（那时信号日推进到今天）。
+    cutoff = execution_cutoff(store, session.scanned)
+    if cutoff is not None and shanghai_now().replace(tzinfo=None) >= cutoff:
+        logger.info(
+            "研究完成时 %s 的信号执行窗口（%s 09:15）已过，跳过自动信号刷新",
+            session.scanned,
+            cutoff.date().isoformat(),
+        )
         return None
     # Let the runner reuse unchanged versions when composing both complete boards.
     return cast(

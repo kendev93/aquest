@@ -1,9 +1,17 @@
 from __future__ import annotations
 
+from datetime import date, datetime
+from types import SimpleNamespace
+from zoneinfo import ZoneInfo
+
+import pandas as pd
 from fastapi.testclient import TestClient
 
 from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.strategy_discovery.duckdb_job_store import DuckDbStrategyJobStore
+from aquest.strategy_pool.store import DuckDbStrategyPoolStore
 from aquest.web.app import create_app
+from aquest.web.routers import strategy_worker
 
 TOKEN = "unit-test-worker-token"
 
@@ -283,3 +291,94 @@ def test_pool_research_snapshot_requires_owner_and_returns_saved_data(tmp_path) 
     assert data["settings"]["exclude_st"] is True
     assert data["entries"][0]["code"] == "600000"
     assert data["prior"][0][1] == "600000"
+
+
+def test_research_followup_skips_signal_refresh_after_the_execution_window(
+    tmp_path, monkeypatch
+) -> None:
+    """研究在盘中完成时不再自动刷新信号：上一交易日的执行窗口（次日 09:15）已过。"""
+
+    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    jobs = DuckDbStrategyJobStore(store)
+    jobs.create(
+        "research-1",
+        operation="market_strategy_pool",
+        payload={"mode": "full"},
+        description="研究",
+    )
+    DuckDbStrategyPoolStore(store).upsert_automatic(
+        market="SH",
+        code="600000",
+        name="浦发银行",
+        annual_candidate={
+            "candidate_id": "a",
+            "buy_rule": {"signals": []},
+            "sell_rule": {"signals": []},
+            "config": {},
+        },
+        sharpe_candidate=None,
+        data_fingerprint="x",
+        config_fingerprint="y",
+        source_job_id="research-1",
+    )
+    store.replace_local_bars(
+        "SH",
+        "600000",
+        "stock",
+        pd.DataFrame(
+            {
+                "date": pd.to_datetime(["2026-11-30", "2026-12-01"]),
+                "open": [10.0, 10.0],
+                "high": [10.0, 10.0],
+                "low": [10.0, 10.0],
+                "close": [10.0, 10.0],
+                "volume": [1_000.0, 1_000.0],
+                "amount": [10_000.0, 10_000.0],
+                "bar_status": ["completed", "completed"],
+            }
+        ),
+    )
+    store.save_market_trading_calendar(
+        [date(2026, 11, 30), date(2026, 12, 1), date(2026, 12, 2)],
+        source="eastmoney_sse_composite",
+        coverage_start=date(2026, 11, 1),
+        coverage_end=date(2026, 12, 2),
+    )
+
+    class Backend:
+        def __init__(self) -> None:
+            self.submitted: list[dict[str, object]] = []
+
+        def submit(self, *args: object, **kwargs: object) -> str:
+            self.submitted.append({"args": args, "kwargs": kwargs})
+            return "signal-job"
+
+    backend = Backend()
+    request = SimpleNamespace(
+        app=SimpleNamespace(
+            state=SimpleNamespace(
+                strategy_job_store=jobs,
+                market_data_store=store,
+                strategy_job_backend=backend,
+            )
+        )
+    )
+    monkeypatch.setattr(
+        strategy_worker,
+        "shanghai_now",
+        lambda: datetime(2026, 12, 2, 10, tzinfo=ZoneInfo("Asia/Shanghai")),
+    )
+    assert strategy_worker._queue_research_signal_refresh(request, "research-1") is None
+    assert backend.submitted == []
+
+    monkeypatch.setattr(
+        strategy_worker,
+        "shanghai_now",
+        lambda: datetime(2026, 12, 2, 9, 0, tzinfo=ZoneInfo("Asia/Shanghai")),
+    )
+    assert strategy_worker._queue_research_signal_refresh(request, "research-1") == "signal-job"
+    submitted_arguments = backend.submitted[0]["args"]
+    assert isinstance(submitted_arguments, tuple)
+    submitted_payload = submitted_arguments[1]
+    assert isinstance(submitted_payload, dict)
+    assert submitted_payload["as_of_date"] == "2026-12-01"

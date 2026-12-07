@@ -33,6 +33,7 @@ from aquest.portfolio_backtest.simulation_models import _Position
 from aquest.web.schemas import PortfolioBacktestRequest
 
 from .holdings_benchmark import holdings_benchmark
+from .signal_session import EXECUTION_OPEN_TIME, execution_cutoff
 from .simulation_archive import SIGNAL_METRICS, required_rank_version
 from .simulation_metrics import day_return, detail_metrics, series_return
 from .tracking_store import dumps
@@ -481,7 +482,7 @@ class PoolSimulations:
                     now = shanghai_now()
                     latest = self.store.latest_trade_date()
                     today = self.store.latest_market_trading_date(now.date())
-                    if today == now.date() and now.time() >= time(9, 30):
+                    if today == now.date() and now.time() >= EXECUTION_OPEN_TIME:
                         latest = today
                     if latest is not None:
                         state["minimum_signal_date"] = max(str(latest), config["start_date"])
@@ -1051,7 +1052,7 @@ class PoolSimulations:
             cursor = ""
         with STATE_WRITE_LOCK, self.store.state_read_session() as connection:
             rows = connection.execute(
-                "SELECT trade_date, entries_json FROM pool_simulation_signals "
+                "SELECT trade_date, entries_json, archived_at FROM pool_simulation_signals "
                 "WHERE objective = ? AND trade_date >= ? AND trade_date > ?",
                 [
                     config["objective"],
@@ -1059,7 +1060,7 @@ class PoolSimulations:
                     cursor or "1900-01-01",
                 ],
             ).fetchall()
-        archives = dict(rows)
+        archives = {row[0]: (row[1], row[2]) for row in rows}
         processed = 0
         for signal_day, trade_day in zip(days, days[1:]):
             if (
@@ -1076,7 +1077,19 @@ class PoolSimulations:
                 state["warning"] = f"缺少 {signal_day} 的完整历史信号，等待补齐后继续"
                 self._save(key, state)
                 return
-            data = json.loads(archives[signal_day])
+            encoded, archived_at = archives[signal_day]
+            data = json.loads(encoded)
+            if archived_at is not None and not data.get("replayed") and not data.get("backfilled"):
+                # 实时的信号归档只有在下一个交易日 09:15 前生成才拿得到开盘价；
+                # 盘中/收盘后补出来的归档已经错过窗口，不能再用当天开盘价成交。
+                cutoff = execution_cutoff(self.store, signal_day)
+                if cutoff is not None and archived_at >= cutoff:
+                    state["cursor"] = str(signal_day)
+                    state["warning"] = (
+                        f"{signal_day} 的信号在 {trade_day} 开盘后才生成，已错过该日开盘成交"
+                    )
+                    self._save(key, state)
+                    continue
             if int(data.get("rank_version") or 0) < required_rank_version(config["ranking"]):
                 state["warning"] = f"{signal_day} 的归档缺少该排序所需指标，无法推进"
                 self._save(key, state)
