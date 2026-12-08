@@ -274,7 +274,7 @@ def test_simulation_replays_signal_only_rank_and_replaces_only_after_filled_sale
     assert replayed_result["holding_count"] > 0
     assert replayed_result["warning"] is None
 
-    # 普通迟归档（实时归档，但晚于执行窗口才生成）：不能再按次日开盘价补成交。
+    # 普通迟归档（版本在窗口前就已存在）：补历史信号照常推进，不按归档时间拦截。
     with store.state_write_transaction() as con:
         entries.pop("replayed")
         con.execute(
@@ -290,8 +290,8 @@ def test_simulation_replays_signal_only_rank_and_replaces_only_after_filled_sale
     pool._save(late_key, legacy_state)
     pool.advance()
     late_result = pool.read(late_key)[0]
-    assert late_result["holding_count"] == 0
-    assert "已错过" in (late_result["warning"] or "")
+    assert late_result["holding_count"] == replayed_result["holding_count"]
+    assert late_result["warning"] is None
     pool.advance()
     assert pool.read(late_key)[0]["trades_total"] == late_result["trades_total"]
 
@@ -1007,18 +1007,30 @@ def test_snapshot_gap_with_the_same_version_does_not_replace_the_strategy(
     assert pool.read(key)[0]["holding_count"] == 1
 
     # 版本真的变了（或归档完全不再提这只票），才按「策略已更换」离场。
-    assert simulations._strategy_replaced("SH600000", {"tracking_version_id": "600000"}, set(), {})
+    assert simulations._strategy_replaced(
+        "SH600000", {"tracking_version_id": "600000"}, set(), {}, set()
+    )
     assert simulations._strategy_replaced(
         "SH600000",
         {"tracking_version_id": "600000"},
         set(),
         {"SH600000": "replacement"},
+        set(),
     )
     assert not simulations._strategy_replaced(
         "SH600000",
         {"tracking_version_id": "600000"},
         set(),
         {"SH600000": "600000"},
+        set(),
+    )
+    # 新版本在执行时点之后才创建：先不换策，下个交易日才生效。
+    assert not simulations._strategy_replaced(
+        "SH600000",
+        {"tracking_version_id": "600000"},
+        set(),
+        {"SH600000": "replacement"},
+        {"replacement"},
     )
 
 
@@ -1145,6 +1157,211 @@ def test_archived_exit_sells_even_when_the_local_rules_do_not_fire(tmp_path, mon
     assert sell["reason"] == "持有到期"
     assert sell["signal_date"] == days[1]
     assert sell["date"] == days[2]
+
+
+def test_rebuild_replays_from_the_original_start_date(tmp_path, monkeypatch):
+    """重建删掉旧账本，用原配置从起始日按当前口径重新回放。"""
+
+    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    days = ["2026-11-23", "2026-11-24"]
+    monkeypatch.setattr(
+        simulations,
+        "shanghai_now",
+        lambda: datetime(2026, 11, 24, 16, tzinfo=ZoneInfo("Asia/Shanghai")),
+    )
+    pool = PoolSimulations(store)
+    pool.initialize()
+    DuckDbStrategyPoolStore(store).initialize()
+    PoolTrackingStore(store).bootstrap()
+    store.replace_local_bars(
+        "SH",
+        "600000",
+        "stock",
+        pd.DataFrame(
+            {
+                "date": pd.to_datetime(days),
+                "open": [10.0, 10.5],
+                "high": [10.0, 10.5],
+                "low": [10.0, 10.5],
+                "close": [10.0, 10.5],
+                "volume": [1000.0, 1000.0],
+                "amount": [10000.0, 10000.0],
+                "bar_status": ["completed", "completed"],
+            }
+        ),
+    )
+    with store.state_write_transaction() as con:
+        con.execute(
+            """INSERT INTO pool_tracking_versions
+            (version_id, market, code, objective, source, signature, candidate_json,
+             created_at, is_current, updated_at) VALUES ('600000', 'SH', '600000',
+             'annual_return', 'automatic', 'sig', ?, ?, TRUE, ?)""",
+            [
+                dumps(
+                    {
+                        "config": {},
+                        "buy_rule": {
+                            "conditions": [
+                                {
+                                    "left_value": "price.close",
+                                    "operator": "gt",
+                                    "right_constant": 0,
+                                }
+                            ]
+                        },
+                        "sell_rule": {
+                            "conditions": [
+                                {
+                                    "left_value": "price.close",
+                                    "operator": "lt",
+                                    "right_constant": 0,
+                                }
+                            ]
+                        },
+                    }
+                ),
+                days[0],
+                days[0],
+            ],
+        )
+        con.execute(
+            "INSERT INTO pool_simulation_signals VALUES (?, 'annual_return', ?, ?, ?)",
+            [
+                date(2026, 11, 23),
+                "job-1123",
+                dumps(
+                    {
+                        "buys": [_signal("600000", 0.5)],
+                        "exits": [],
+                        "rank_version": 2,
+                        "holdings": [],
+                    }
+                ),
+                datetime(2026, 11, 23, 16),
+            ],
+        )
+    config = {
+        "name": "重建盘",
+        "objective": "annual_return",
+        "ranking": "annual_return",
+        "direction": "desc",
+        "initial_cash": 100_000.0,
+        "min_days": 0,
+        "start_date": days[0],
+        "max_positions": 5,
+    }
+    old_key = pool.create(config)
+    assert pool.read(old_key)[0]["holding_count"] == 1
+
+    new_key = pool.rebuild(old_key)
+
+    assert new_key != old_key
+    assert pool.read(old_key) == []
+    rebuilt = pool.read(new_key)[0]
+    assert rebuilt["name"] == config["name"]
+    assert rebuilt["start_date"] == config["start_date"]
+    assert rebuilt["holding_count"] == 1
+    assert rebuilt["trades_total"] == 1
+
+
+def test_buys_from_a_version_created_after_the_open_wait_for_the_next_day(tmp_path, monkeypatch):
+    """执行日 09:15 之后才创建的策略版本，其买入信号不能当天开盘成交。"""
+
+    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    days = ["2026-11-23", "2026-11-24"]
+    monkeypatch.setattr(
+        simulations,
+        "shanghai_now",
+        lambda: datetime(2026, 11, 24, 16, tzinfo=ZoneInfo("Asia/Shanghai")),
+    )
+    pool = PoolSimulations(store)
+    pool.initialize()
+    DuckDbStrategyPoolStore(store).initialize()
+    PoolTrackingStore(store).bootstrap()
+    for code in ("600000", "600001"):
+        store.replace_local_bars(
+            "SH",
+            code,
+            "stock",
+            pd.DataFrame(
+                {
+                    "date": pd.to_datetime(days),
+                    "open": [10.0, 10.5],
+                    "high": [10.0, 10.5],
+                    "low": [10.0, 10.5],
+                    "close": [10.0, 10.5],
+                    "volume": [1000.0, 1000.0],
+                    "amount": [10000.0, 10000.0],
+                    "bar_status": ["completed", "completed"],
+                }
+            ),
+        )
+    candidate = dumps(
+        {
+            "config": {},
+            "buy_rule": {
+                "conditions": [{"left_value": "price.close", "operator": "gt", "right_constant": 0}]
+            },
+            "sell_rule": {
+                "conditions": [{"left_value": "price.close", "operator": "lt", "right_constant": 0}]
+            },
+        }
+    )
+    with store.state_write_transaction() as con:
+        for version_id, code, created_at in (
+            ("old-version", "600000", "2026-11-23T16:00:00"),
+            ("new-version", "600001", "2026-11-24T10:00:00"),
+        ):
+            con.execute(
+                """INSERT INTO pool_tracking_versions
+                (version_id, market, code, objective, source, signature, candidate_json,
+                 created_at, is_current, updated_at) VALUES (?, 'SH', ?, 'annual_return',
+                 'automatic', 'sig', ?, ?, TRUE, ?)""",
+                [version_id, code, candidate, created_at, created_at],
+            )
+        con.execute(
+            "INSERT INTO pool_simulation_signals VALUES (?, 'annual_return', ?, ?, ?)",
+            [
+                date(2026, 11, 23),
+                "job-1123",
+                dumps(
+                    {
+                        "buys": [
+                            {
+                                **_signal("600000", 0.6),
+                                "tracking_version_id": "old-version",
+                            },
+                            {
+                                **_signal("600001", 0.5),
+                                "tracking_version_id": "new-version",
+                            },
+                        ],
+                        "exits": [],
+                        "rank_version": 2,
+                        "holdings": [],
+                    }
+                ),
+                datetime(2026, 11, 23, 16),
+            ],
+        )
+    key = pool.create(
+        {
+            "name": "版本生效盘",
+            "objective": "annual_return",
+            "ranking": "annual_return",
+            "direction": "desc",
+            "initial_cash": 100_000.0,
+            "min_days": 0,
+            "start_date": days[0],
+            "max_positions": 5,
+        }
+    )
+
+    result = pool.read(key)[0]
+    # 老版本（11-23 创建）正常建仓；新版本 11-24 10:00 才创建，已过开盘窗口。
+    assert result["holding_count"] == 1
+    assert [position["code"] for position in result["positions"]] == ["600000"]
+    assert result["trades_total"] == 1
 
 
 def test_simulation_fills_slots_with_fresh_signals_not_pool_held_ones(tmp_path, monkeypatch):

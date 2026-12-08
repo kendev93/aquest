@@ -113,6 +113,20 @@ def update_simulation(
         return {"data": {"id": simulation_id, "name": payload.name, "paused": payload.paused}}
 
 
+@router.post("/{simulation_id}/rebuild", status_code=201)
+def rebuild_simulation(simulation_id: str, request: Request) -> dict[str, object]:
+    """按原配置重建：删掉旧账本，从起始日按当前口径重新回放。"""
+
+    with store_guard("暂时无法重建榜单模拟盘"):
+        try:
+            key = _service(request).rebuild(simulation_id)
+        except KeyError as exc:
+            raise HTTPException(404, "模拟盘不存在") from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        return {"data": {"id": key}}
+
+
 @router.delete("/{simulation_id}")
 def delete_simulation(simulation_id: str, request: Request) -> dict[str, object]:
     with store_guard("暂时无法删除榜单模拟盘"):

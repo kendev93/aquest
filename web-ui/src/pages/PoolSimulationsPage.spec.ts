@@ -87,6 +87,51 @@ it('deletes an account after confirmation and clears its detail', async () => {
   }
 })
 
+it('rebuilds an account after confirmation and opens the new account', async () => {
+  const original = window.location.href
+  window.history.replaceState({}, '', '/strategy-pool/simulations')
+  const account = {
+    id: 'old', name: '重建盘', objective: 'annual_return', ranking: 'default', min_days: 0,
+    direction: 'desc', start_date: '2026-11-26', initial_cash: 1000000, paused: false,
+    cash: 1000000, value: 1000000, total_return: 0, max_drawdown: 0,
+    turnover: 0, holding_count: 0, equity: [], positions: [], trades: [], trades_total: 0,
+  }
+  const rebuilt = { ...account, id: 'new' }
+  let didRebuild = false
+  const api = vi.fn(async (url: string, init?: RequestInit) => {
+    if (init?.method === 'POST' && String(url).endsWith('/old/rebuild')) {
+      didRebuild = true
+      return { ok: true, text: async () => JSON.stringify({ data: { id: 'new' } }) }
+    }
+    const data = url.includes('/signal-days') ? []
+      : url.includes('/new?') ? rebuilt
+      : didRebuild ? [rebuilt] : [account]
+    return { ok: true, text: async () => JSON.stringify({ data }) }
+  })
+  vi.stubGlobal('fetch', api)
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+  const wrapper = mount(defineComponent({
+    setup: () => () => h(KeepAlive, null, { default: () => h(PoolSimulationsPage) }),
+  }))
+  try {
+    await flushPromises()
+    await wrapper.get('[data-testid="simulation-rebuild"]').trigger('click')
+    await flushPromises()
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('重建盘'))
+    expect(
+      api.mock.calls.some(
+        ([url, init]) => init?.method === 'POST' && String(url).endsWith('/old/rebuild'),
+      ),
+    ).toBe(true)
+    expect(wrapper.text()).toContain('重建盘 · 持仓与成交')
+  } finally {
+    wrapper.unmount()
+    confirm.mockRestore()
+    vi.unstubAllGlobals()
+    window.history.replaceState({}, '', original)
+  }
+})
+
 it('renames an account from the list and keeps the open detail in sync', async () => {
   const original = window.location.href
   window.history.replaceState({}, '', '/strategy-pool/simulations')

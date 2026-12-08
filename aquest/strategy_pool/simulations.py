@@ -8,11 +8,12 @@ import logging
 import math
 from collections.abc import Callable, Mapping
 from dataclasses import replace
-from datetime import date, time
+from datetime import date, datetime, time
 from threading import Lock
 from time import monotonic
 from typing import Any, cast
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 from aquest.backtest.profiles import profile_from_config
 from aquest.market_data.adapter import DuckDbMarketDataAdapter
@@ -98,16 +99,20 @@ def _strategy_replaced(
     position: Mapping[str, Any],
     snapshot: set[str] | None,
     archived_versions: Mapping[str, str],
+    late_versions: set[str],
 ) -> bool:
     """持仓不在快照里时，判断是不是真的换了策略。
 
     归档里还能找到同一版本（池内只是清仓或重新触发买入），就继续按模拟盘自己的
-    持有期/风控判定；只有版本变了、或归档完全不再提这只票，才算策略已更换。
+    持有期/风控判定；新版本在执行时点之后才创建时也先不换（下一交易日才生效）。
+    只有版本变了且已经生效、或归档完全不再提这只票，才算策略已更换。
     """
 
     if snapshot is None or symbol in snapshot:
         return False
     archived = archived_versions.get(symbol)
+    if archived is not None and archived in late_versions:
+        return False
     return archived is None or archived != position.get("tracking_version_id")
 
 
@@ -573,6 +578,22 @@ class PoolSimulations:
             with self.store.state_write_transaction() as connection:
                 connection.execute("DELETE FROM pool_simulations WHERE simulation_id = ?", [key])
 
+    def rebuild(self, key: str) -> str:
+        """用原配置重建：删掉旧账本，按当前口径从起始日重新回放。
+
+        口径或计算逻辑变化后，局部回退 cursor/净值容易留下补丁；直接从历史信号
+        重新走一遍，持仓、成交和净值都由当前代码算出来，结果最一致。
+        """
+
+        with self.lock:
+            rows = self._read(key)
+            if not rows:
+                raise KeyError(key)
+            _, config, _ = rows[0]
+            with self.store.state_write_transaction() as connection:
+                connection.execute("DELETE FROM pool_simulations WHERE simulation_id = ?", [key])
+        return self.create(config)
+
     def _named_trades(
         self,
         trades: list[dict[str, Any]],
@@ -780,10 +801,11 @@ class PoolSimulations:
         snapshot = _pool_snapshot(data)
         archived_versions = _archived_versions(data)
         archived_exits = _archived_exits(data)
+        late_versions = self._late_versions(data, execution_cutoff(self.store, signal_day))
         for symbol, position in state["positions"].items():
             if symbol in archived_exits:
                 reason: str | None = archived_exits[symbol]
-            elif _strategy_replaced(symbol, position, snapshot, archived_versions):
+            elif _strategy_replaced(symbol, position, snapshot, archived_versions, late_versions):
                 reason = STRATEGY_REPLACED_REASON
             else:
                 reason = self._plan_exit(position, signal_day)
@@ -803,7 +825,17 @@ class PoolSimulations:
         available = min(slots - len(remaining), slots if not state["started"] else len(sold))
         held = set(remaining)
         for rank, candidate in enumerate(
-            rank_buys(_fresh_buys(data.get("buys") or []), config), start=1
+            rank_buys(
+                _fresh_buys(
+                    [
+                        row
+                        for row in (data.get("buys") or [])
+                        if row.get("tracking_version_id") not in late_versions
+                    ]
+                ),
+                config,
+            ),
+            start=1,
         ):
             if available <= 0:
                 break
@@ -900,6 +932,47 @@ class PoolSimulations:
             return "持有到期"
         return None
 
+    def _late_versions(
+        self,
+        data: dict[str, Any],
+        cutoff: datetime | None,
+    ) -> set[str]:
+        """归档里在执行时点之后才创建的策略版本。
+
+        版本更新只限制「当天更新的策略版本」：它在执行日 09:15 之后创建时，不能
+        用于该日开盘的买入或换策，下个交易日才生效。补历史信号（版本在窗口前
+        就已存在）不受影响。
+        """
+
+        if cutoff is None:
+            return set()
+        version_ids = {
+            row["tracking_version_id"]
+            for key in ("buys", "exits")
+            for row in (data.get(key) or [])
+            if isinstance(row, dict) and isinstance(row.get("tracking_version_id"), str)
+        }
+        if not version_ids:
+            return set()
+        placeholders = ",".join("?" for _ in version_ids)
+        with STATE_WRITE_LOCK, self.store.state_read_session() as connection:
+            rows = connection.execute(
+                f"SELECT version_id, created_at FROM pool_tracking_versions "
+                f"WHERE version_id IN ({placeholders})",
+                list(version_ids),
+            ).fetchall()
+        late: set[str] = set()
+        for version_id, created_at in rows:
+            try:
+                created = datetime.fromisoformat(str(created_at))
+            except ValueError:
+                continue
+            if created.tzinfo is not None:
+                created = created.astimezone(ZoneInfo("Asia/Shanghai")).replace(tzinfo=None)
+            if created >= cutoff:
+                late.add(str(version_id))
+        return late
+
     def _version(self, row: dict[str, Any], day: date) -> PortfolioBacktestConfig | None:
         with STATE_WRITE_LOCK, self.store.state_read_session() as connection:
             found = connection.execute(
@@ -939,6 +1012,7 @@ class PoolSimulations:
         snapshot: set[str] | None,
         archived_versions: Mapping[str, str],
         archived_exits: Mapping[str, str],
+        late_versions: set[str],
     ) -> None:
         quotes: dict[str, tuple[float, float] | None] = {}
 
@@ -1005,7 +1079,7 @@ class PoolSimulations:
                     # 策略池账户当日已判定卖出（规则、风控或持有到期）：模拟盘按同
                     # 一信号在下一交易日开盘执行，不再用自己不同的持仓起点重算。
                     reason = archived_exits[symbol]
-                elif _strategy_replaced(symbol, row, snapshot, archived_versions):
+                elif _strategy_replaced(symbol, row, snapshot, archived_versions, late_versions):
                     # 策略池当日收盘已不再持有，且归档里的版本也变了（或彻底不再提
                     # 这只票）：换策后新版本会直接清掉旧持仓，模拟盘只能按快照离场。
                     reason = STRATEGY_REPLACED_REASON
@@ -1057,7 +1131,12 @@ class PoolSimulations:
         slots = config.get("max_positions", DEFAULT_SLOTS)
         execute_orders(
             state,
-            rank_buys(_fresh_buys(rows), config),
+            rank_buys(
+                _fresh_buys(
+                    [row for row in rows if row.get("tracking_version_id") not in late_versions]
+                ),
+                config,
+            ),
             str(signal_day),
             str(trade_day),
             quote,
@@ -1150,23 +1229,13 @@ class PoolSimulations:
                 state["warning"] = f"缺少 {signal_day} 的完整历史信号，等待补齐后继续"
                 self._save(key, state)
                 return
-            encoded, archived_at = archives[signal_day]
+            encoded, _archived_at = archives[signal_day]
             data = json.loads(encoded)
-            if archived_at is not None and not data.get("replayed") and not data.get("backfilled"):
-                # 实时的信号归档只有在下一个交易日 09:15 前生成才拿得到开盘价；
-                # 盘中/收盘后补出来的归档已经错过窗口，不能再用当天开盘价成交。
-                cutoff = execution_cutoff(self.store, signal_day)
-                if cutoff is not None and archived_at >= cutoff:
-                    state["cursor"] = str(signal_day)
-                    state["warning"] = (
-                        f"{signal_day} 的信号在 {trade_day} 开盘后才生成，已错过该日开盘成交"
-                    )
-                    self._save(key, state)
-                    continue
             if int(data.get("rank_version") or 0) < required_rank_version(config["ranking"]):
                 state["warning"] = f"{signal_day} 的归档缺少该排序所需指标，无法推进"
                 self._save(key, state)
                 return
+            cutoff = datetime.combine(trade_day, EXECUTION_OPEN_TIME)
             self._step(
                 state,
                 config,
@@ -1176,6 +1245,7 @@ class PoolSimulations:
                 _pool_snapshot(data),
                 _archived_versions(data),
                 _archived_exits(data),
+                self._late_versions(data, cutoff),
             )
             state["warning"] = None
             self._save(key, state)

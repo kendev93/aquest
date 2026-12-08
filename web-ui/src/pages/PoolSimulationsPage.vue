@@ -179,13 +179,22 @@ async function create(): Promise<void> {
   finally { busy.value = false }
 }
 
-async function toggle(item: Simulation): Promise<void> {
+async function rebuild(item: Simulation): Promise<void> {
+  const confirmed = window.confirm(
+    `用当前历史信号重建模拟盘「${item.name}」？\n\n`
+    + `现有持仓、成交和净值记录会被清空，并从起始日 ${item.start_date} 重新回放；`
+    + '重建后的结果与当前代码口径一致。',
+  )
+  if (!confirmed) return
   busy.value = true
   error.value = ''
   try {
-    await request(`${endpoint}/${item.id}`, { method: 'PATCH', body: JSON.stringify({ paused: !item.paused }) })
+    const response = await request<{ data: { id: string } }>(`${endpoint}/${item.id}/rebuild`, {
+      method: 'POST',
+    })
+    if (detail.value?.id === item.id) detail.value = null
     await refresh()
-    if (detail.value?.id === item.id) await select(item.id, offset.value)
+    await select(response.data.id)
   } catch (exc) { showError(exc) }
   finally { busy.value = false }
 }
@@ -451,7 +460,7 @@ const detailCurve = computed<IndividualResearchFullBacktest | null>(() => {
                 <td>{{ formatSignedPercent(item.benchmark_return ?? null) }}</td>
                 <td>{{ formatSignedPercent(item.holdings_return ?? null) }}</td>
                 <td>{{ formatPercent(item.max_drawdown) }}</td><td>{{ formatNumber(item.turnover) }} 倍</td>
-                <td><button class="button-secondary" type="button" :disabled="busy" @click="toggle(item)">{{ item.paused ? '恢复' : '暂停' }}</button><button class="button-secondary simulation-delete" type="button" :disabled="busy" @click="remove(item)">删除</button><small v-if="item.warning">{{ item.warning }}</small></td>
+                <td><button class="button-secondary simulation-rebuild" type="button" :disabled="busy" data-testid="simulation-rebuild" @click="rebuild(item)">重建</button><button class="button-secondary simulation-delete" type="button" :disabled="busy" @click="remove(item)">删除</button><small v-if="item.warning">{{ item.warning }}</small></td>
               </tr>
             </tbody>
           </table>
