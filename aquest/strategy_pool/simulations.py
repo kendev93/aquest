@@ -6,7 +6,7 @@ import asyncio
 import json
 import logging
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from datetime import date, time
 from threading import Lock
@@ -68,6 +68,47 @@ def _pool_snapshot(data: dict[str, Any]) -> set[str] | None:
         for row in value
         if isinstance(row, dict) and row.get("market") and row.get("code")
     }
+
+
+def _archived_versions(data: dict[str, Any]) -> dict[str, str]:
+    """归档里各标的当前绑定的策略版本：买入/卖出信号行都带 tracking_version_id。
+
+    持仓快照只记名单、不带版本。池内账户到期卖出后重新触发买入（快照会暂时为空）
+    并不等于换策，必须用版本对照才能区分；找不到版本信息的才按换策处理。
+    """
+
+    versions: dict[str, str] = {}
+    for key in ("buys", "exits"):
+        rows = data.get(key)
+        if not isinstance(rows, list):
+            continue
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            version = row.get("tracking_version_id")
+            market = str(row.get("market") or "").upper()
+            code = row.get("code")
+            if isinstance(version, str) and version and market and code:
+                versions[f"{market}{code}"] = version
+    return versions
+
+
+def _strategy_replaced(
+    symbol: str,
+    position: Mapping[str, Any],
+    snapshot: set[str] | None,
+    archived_versions: Mapping[str, str],
+) -> bool:
+    """持仓不在快照里时，判断是不是真的换了策略。
+
+    归档里还能找到同一版本（池内只是清仓或重新触发买入），就继续按模拟盘自己的
+    持有期/风控判定；只有版本变了、或归档完全不再提这只票，才算策略已更换。
+    """
+
+    if snapshot is None or symbol in snapshot:
+        return False
+    archived = archived_versions.get(symbol)
+    return archived is None or archived != position.get("tracking_version_id")
 
 
 def _pool_held(row: dict[str, Any]) -> bool:
@@ -715,8 +756,9 @@ class PoolSimulations:
         remaining: dict[str, dict[str, Any]] = {}
         sold: set[str] = set()
         snapshot = _pool_snapshot(data)
+        archived_versions = _archived_versions(data)
         for symbol, position in state["positions"].items():
-            if snapshot is not None and symbol not in snapshot:
+            if _strategy_replaced(symbol, position, snapshot, archived_versions):
                 reason: str | None = STRATEGY_REPLACED_REASON
             else:
                 reason = self._plan_exit(position, signal_day)
@@ -870,6 +912,7 @@ class PoolSimulations:
         signal_day: date,
         trade_day: date,
         snapshot: set[str] | None,
+        archived_versions: Mapping[str, str],
     ) -> None:
         quotes: dict[str, tuple[float, float] | None] = {}
 
@@ -932,9 +975,9 @@ class PoolSimulations:
             if symbol not in state["pending"]:
                 trigger = None
                 reason: str | None = None
-                if snapshot is not None and symbol not in snapshot:
-                    # 策略池当日收盘已不再持有：换策后新版本会直接清掉旧持仓，
-                    # 不再补发卖出信号，模拟盘只能按快照消失离场。
+                if _strategy_replaced(symbol, row, snapshot, archived_versions):
+                    # 策略池当日收盘已不再持有，且归档里的版本也变了（或彻底不再提
+                    # 这只票）：换策后新版本会直接清掉旧持仓，模拟盘只能按快照离场。
                     reason = STRATEGY_REPLACED_REASON
                 elif idx is not None:
                     # 与跟踪回放引擎一致：当天开盘买入的仓位当天不做风控判定（引擎先判
@@ -1094,7 +1137,15 @@ class PoolSimulations:
                 state["warning"] = f"{signal_day} 的归档缺少该排序所需指标，无法推进"
                 self._save(key, state)
                 return
-            self._step(state, config, data["buys"], signal_day, trade_day, _pool_snapshot(data))
+            self._step(
+                state,
+                config,
+                data["buys"],
+                signal_day,
+                trade_day,
+                _pool_snapshot(data),
+                _archived_versions(data),
+            )
             state["warning"] = None
             self._save(key, state)
             processed += 1
