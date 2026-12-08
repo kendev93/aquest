@@ -44,6 +44,51 @@ it('creates from the chosen signal-board settings and opens the account detail',
   }
 })
 
+it('sorts the comparison table by cumulative return by default and by other metrics on click', async () => {
+  const original = window.location.href
+  window.history.replaceState({}, '', '/strategy-pool/simulations')
+  const account = (
+    id: string, name: string, total: number, day: number | null, drawdown: number,
+  ) => ({
+    id, name, objective: 'annual_return', ranking: 'default', min_days: 0,
+    direction: 'desc', start_date: '2026-11-26', initial_cash: 1000000, paused: false,
+    cash: 1000000, value: 1000000, total_return: total, max_drawdown: drawdown,
+    day_return: day, turnover: 0, holding_count: 0, equity: [], positions: [], trades: [], trades_total: 0,
+  })
+  const api = vi.fn(async (url: string) => {
+    const data = url.includes('/signal-days') ? [] : [
+      account('low', '低收益盘', 0.1, 0.02, 0.2),
+      account('high', '高收益盘', 0.3, -0.01, 0.05),
+      account('mid', '中收益盘', 0.2, null, 0.1),
+    ]
+    return { ok: true, text: async () => JSON.stringify({ data }) }
+  })
+  vi.stubGlobal('fetch', api)
+  const wrapper = mount(defineComponent({
+    setup: () => () => h(KeepAlive, null, { default: () => h(PoolSimulationsPage) }),
+  }))
+  const order = () => wrapper.get('[data-testid="simulation-comparison-table"]')
+    .findAll('tbody tr').map(row => row.find('.simulation-name').text())
+  try {
+    await flushPromises()
+    // 默认按累计收益从高到低，列头带方向箭头。
+    expect(order()).toEqual(['高收益盘', '中收益盘', '低收益盘'])
+    expect(wrapper.get('[data-testid="simulation-sort-total-return"]').text()).toBe('累计收益 ↓')
+    // 最新交易日收益：先高→低，没有当日收益的盘无论升降都排末尾。
+    await wrapper.get('[data-testid="simulation-sort-day-return"]').trigger('click')
+    expect(order()).toEqual(['低收益盘', '高收益盘', '中收益盘'])
+    await wrapper.get('[data-testid="simulation-sort-day-return"]').trigger('click')
+    expect(order()).toEqual(['高收益盘', '低收益盘', '中收益盘'])
+    // 换一列从高→低重新开始。
+    await wrapper.get('[data-testid="simulation-sort-max-drawdown"]').trigger('click')
+    expect(order()).toEqual(['低收益盘', '中收益盘', '高收益盘'])
+  } finally {
+    wrapper.unmount()
+    vi.unstubAllGlobals()
+    window.history.replaceState({}, '', original)
+  }
+})
+
 it('deletes an account after confirmation and clears its detail', async () => {
   const original = window.location.href
   window.history.replaceState({}, '', '/strategy-pool/simulations')

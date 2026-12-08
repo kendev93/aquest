@@ -100,6 +100,10 @@ const busy = ref(false)
 const error = ref('')
 const items = ref<Simulation[]>([])
 const detail = ref<Simulation | null>(null)
+// 净值对比表：默认按累计收益从高到低；点列头在从高到低与从低到高之间切换。
+type SimulationSortColumn = 'total_return' | 'day_return' | 'max_drawdown'
+const sortColumn = ref<SimulationSortColumn>('total_return')
+const sortDirection = ref<'asc' | 'desc'>('desc')
 const offset = ref(0)
 const pageSize = 50
 const colors = ['#34d399', '#60a5fa', '#fbbf24', '#f472b6', '#a78bfa', '#fb923c']
@@ -247,6 +251,63 @@ onActivated(() => {
   }, 30_000)
 })
 onDeactivated(() => window.clearInterval(interval))
+
+/**
+ * 读取模拟盘在某一列上的排序值。
+ *
+ * @param item 模拟盘列表项。
+ * @param column 参与排序的列。
+ * @returns 可比较的数值；取不到（如尚无最新交易日净值）时返回 null。
+ */
+function sortMetric(item: Simulation, column: SimulationSortColumn): number | null {
+  const value = column === 'total_return'
+    ? item.total_return
+    : column === 'day_return' ? item.day_return ?? null : item.max_drawdown
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
+// 取不到当列数据的盘无论升降都排在末尾，避免空值顶到第一行；同值时保留后端顺序。
+const sortedItems = computed(() => {
+  const column = sortColumn.value
+  const sign = sortDirection.value === 'asc' ? 1 : -1
+  return [...items.value].sort((left, right) => {
+    const a = sortMetric(left, column)
+    const b = sortMetric(right, column)
+    if (a === null || b === null) {
+      if (a === null && b === null) return 0
+      return a === null ? 1 : -1
+    }
+    return sign * (a - b)
+  })
+})
+
+/**
+ * 切换对比表排序：点同一列翻转方向，点其他列从高到低开始。
+ *
+ * @param column 被点击的列。
+ */
+function setSort(column: SimulationSortColumn): void {
+  if (sortColumn.value === column) {
+    sortDirection.value = sortDirection.value === 'desc' ? 'asc' : 'desc'
+    return
+  }
+  sortColumn.value = column
+  sortDirection.value = 'desc'
+}
+
+/** 列头箭头只在当前排序列上显示，标明当前方向。 */
+function sortGlyph(column: SimulationSortColumn): string {
+  if (sortColumn.value !== column) return ''
+  return sortDirection.value === 'asc' ? ' ↑' : ' ↓'
+}
+
+/** 列头悬停提示：说明下一次点击会得到的排序结果。 */
+function sortHint(column: SimulationSortColumn, label: string): string {
+  if (sortColumn.value !== column) return `点击按${label}从高到低排序；再点改为从低到高`
+  return sortDirection.value === 'desc'
+    ? `当前按${label}从高到低排序；点击改为从低到高`
+    : `当前按${label}从低到高排序；点击改为从高到低`
+}
 
 // 成立日按 0 收益起画：模拟盘在首批信号日建仓、次日开盘才成交，净值从下一个
 // 交易日起才有值；不补这个点，只有一天净值时连不成线，也看不出从 0 起步。
@@ -457,10 +518,10 @@ const detailCurve = computed<IndividualResearchFullBacktest | null>(() => {
         </template>
         <p v-else class="simulation-empty">{{ items.length ? '等待下一交易日行情与信号齐备后生成净值。' : '还没有模拟盘，创建后可在这里对比收益。' }}</p>
         <div v-if="items.length" class="table-wrap">
-          <table>
-            <thead><tr><th>模拟盘</th><th>榜单</th><th>持仓</th><th>累计收益</th><th>最新交易日收益</th><th>沪深300同期</th><th>持仓等权同期</th><th>最大回撤</th><th>换手倍数</th><th>状态</th></tr></thead>
+          <table data-testid="simulation-comparison-table">
+            <thead><tr><th>模拟盘</th><th>榜单</th><th>持仓</th><th><button class="simulation-sort" type="button" data-testid="simulation-sort-total-return" :title="sortHint('total_return', '累计收益')" @click="setSort('total_return')">累计收益{{ sortGlyph('total_return') }}</button></th><th><button class="simulation-sort" type="button" data-testid="simulation-sort-day-return" :title="sortHint('day_return', '最新交易日收益')" @click="setSort('day_return')">最新交易日收益{{ sortGlyph('day_return') }}</button></th><th>沪深300同期</th><th>持仓等权同期</th><th><button class="simulation-sort" type="button" data-testid="simulation-sort-max-drawdown" :title="sortHint('max_drawdown', '最大回撤')" @click="setSort('max_drawdown')">最大回撤{{ sortGlyph('max_drawdown') }}</button></th><th>换手倍数</th><th>状态</th></tr></thead>
             <tbody>
-              <tr v-for="item in items" :key="item.id">
+              <tr v-for="item in sortedItems" :key="item.id">
                 <td><button class="text-button simulation-name" type="button" :aria-pressed="detail?.id === item.id" @click="select(item.id)">{{ item.name }}</button><button class="text-button simulation-rename" type="button" :disabled="busy" @click="rename(item)">改名</button></td>
                 <td>{{ labels[item.objective] }} · {{ rankLabels[item.ranking as Rank] }}</td>
                 <td>{{ item.holding_count }}/{{ item.max_positions ?? 5 }}</td>
@@ -673,6 +734,8 @@ const detailCurve = computed<IndividualResearchFullBacktest | null>(() => {
 table { width: 100%; border-collapse: collapse; font-size: 12px; }
 th, td { padding: 8px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; text-align: left; font-variant-numeric: tabular-nums; }
 th { color: var(--muted); }
+.simulation-sort { border: 0; padding: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+.simulation-sort:hover { color: var(--text); }
 td small { display: block; margin-top: 5px; color: var(--warning); white-space: normal; }
 .simulation-name { color: var(--accent); font-size: inherit; }
 .simulation-name[aria-pressed="true"] { background: var(--accent-soft); }
