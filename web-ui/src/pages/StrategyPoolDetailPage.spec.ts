@@ -48,6 +48,41 @@ it('reads both objectives, human-readable rules, launch marker and paginated tra
   } finally { wrapper.unmount() }
 })
 
+it('returns to the page it was opened from when back is provided', async () => {
+  window.history.replaceState(
+    {}, '',
+    '/strategy-pool/SH/600000?objective=annual_return&back=%2Fstrategy-pool%2Fsimulations',
+  )
+  const version = {
+    version_id: 'v1', created_at: '2026-09-02T06:00:00+00:00', source: 'automatic',
+    is_current: true, status: 'ready', summary: {},
+  }
+  const fetch = vi.fn(async (url: string) => {
+    let data: unknown
+    if (url.endsWith('/detail')) {
+      data = { name: '测试股', objectives: { annual_return: [version], sharpe: [] } }
+    } else if (url.includes('/curve')) {
+      data = { summary: {}, backtest: null }
+    } else if (/\/versions\/[^/]+$/.test(String(url))) {
+      data = version
+    } else {
+      data = { items: [], total: 0 }
+    }
+    return { ok: true, json: async () => ({ data }) }
+  })
+  vi.stubGlobal('fetch', fetch)
+  const wrapper = mount(StrategyPoolDetailPage)
+  try {
+    await flushPromises()
+    const back = wrapper.get('[data-testid="pool-detail-back"]')
+    expect(back.attributes('href')).toBe('/strategy-pool/simulations')
+    expect(back.text()).toContain('返回上一页')
+  } finally {
+    wrapper.unmount()
+    vi.unstubAllGlobals()
+  }
+})
+
 it('defaults history trades to the latest settlement first and re-requests from page one', async () => {
   // 分页是后端按 offset 切的，所以切换排序必须把 offset 归零后重新取第一页；
   // 停在第 3 页再翻方向，看到的是同一段成交的反序，用户会以为数据错了。

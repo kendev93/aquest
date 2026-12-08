@@ -132,6 +132,46 @@ it('rebuilds an account after confirmation and opens the new account', async () 
   }
 })
 
+it('links a held symbol to its strategy detail with a return path', async () => {
+  const original = window.location.href
+  window.history.replaceState({}, '', '/strategy-pool/simulations')
+  const account = {
+    id: 'linked', name: '持仓盘', objective: 'annual_return', ranking: 'default', min_days: 0,
+    direction: 'desc', start_date: '2026-11-26', initial_cash: 1000000, paused: false,
+    cash: 1000000, value: 1000000, total_return: 0, max_drawdown: 0,
+    turnover: 0, holding_count: 1, equity: [],
+    positions: [{
+      market: 'SH', code: '600000', name: '浦发银行', size: 100,
+      entry_date: '2026-11-27', entry_price: 10, mark: 11,
+      highest_price: 11, cost: 1000, tracking_version_id: 'version-1',
+    }],
+    trades: [], trades_total: 1,
+  }
+  const api = vi.fn(async (url: string) => {
+    const data = url.includes('/signal-days') ? []
+      : url.includes('/linked?') ? account
+      : [account]
+    return { ok: true, text: async () => JSON.stringify({ data }) }
+  })
+  vi.stubGlobal('fetch', api)
+  const wrapper = mount(defineComponent({
+    setup: () => () => h(KeepAlive, null, { default: () => h(PoolSimulationsPage) }),
+  }))
+  try {
+    await flushPromises()
+    await wrapper.get('.simulation-name').trigger('click')
+    await flushPromises()
+    const link = wrapper.get('[data-testid="simulation-position-link"]')
+    expect(link.attributes('href')).toContain('/strategy-pool/SH/600000?')
+    expect(link.attributes('href')).toContain('objective=annual_return')
+    expect(link.attributes('href')).toContain('back=%2Fstrategy-pool%2Fsimulations')
+  } finally {
+    wrapper.unmount()
+    vi.unstubAllGlobals()
+    window.history.replaceState({}, '', original)
+  }
+})
+
 it('renames an account from the list and keeps the open detail in sync', async () => {
   const original = window.location.href
   window.history.replaceState({}, '', '/strategy-pool/simulations')

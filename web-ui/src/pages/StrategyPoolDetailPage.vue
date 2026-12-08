@@ -79,7 +79,15 @@ const tradePageCount = computed(() => Math.max(1, Math.ceil(total.value / TRADE_
 const tradeRangeText = computed(() => total.value
   ? `${offset.value + 1}–${Math.min(offset.value + TRADE_PAGE_SIZE, total.value)} 笔`
   : '暂无成交')
-const returnHref = computed(() => `/strategy-pool${query.get('list') ? `?${query.get('list')}` : ''}`)
+const returnHref = computed(() => {
+  // 从模拟盘等页面跳进来时带 back：返回原页面，而不是固定回全市场列表。
+  const back = query.get('back')
+  if (back && back.startsWith('/strategy-pool/')) return back
+  return `/strategy-pool${query.get('list') ? `?${query.get('list')}` : ''}`
+})
+const returnLabel = computed(() =>
+  query.get('back') ? '← 返回上一页' : '← 返回全市场标的状态',
+)
 const endpoint = `/api/v1/strategy-pool/entries/${encodeURIComponent(market)}/${encodeURIComponent(code)}`
 let requestId = 0
 async function get<T>(url: string): Promise<T> {
@@ -224,7 +232,7 @@ const scopeLabel = computed(
 <template>
     <AppTopbar />
   <main class="content-shell pool-detail" data-testid="pool-detail-page">
-    <a class="text-button detail-back" data-testid="pool-detail-back" :href="returnHref">← 返回全市场标的状态</a>
+    <a class="text-button detail-back" data-testid="pool-detail-back" :href="returnHref">{{ returnLabel }}</a>
     <header class="detail-head">
       <p class="eyebrow">STRATEGY POOL · DETAIL</p>
       <h1>{{ market }} {{ code }} · {{ detail?.name }} 策略详情</h1>

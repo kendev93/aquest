@@ -260,6 +260,15 @@ function equitySeries(item: Simulation): { date: string; value: number }[] {
 
 // 持仓金额按最新收盘价算市值；占比以总资产为分母，与「最大单只权重」同一口径，
 // 总资产为 0 时返回 null 显示 —，不拿股数或成本去凑一个占比。
+function strategyDetailHref(position: Position): string {
+  const params = new URLSearchParams({
+    objective: detail.value?.objective ?? 'annual_return',
+    // 带上当前模拟盘页面地址，详情页的返回链接可以回到这里。
+    back: window.location.pathname + window.location.search,
+  })
+  return `/strategy-pool/${position.market}/${position.code}?${params.toString()}`
+}
+
 function positionValue(position: Position): number {
   return position.size * position.mark
 }
@@ -592,7 +601,7 @@ const detailCurve = computed<IndividualResearchFullBacktest | null>(() => {
           <table>
             <thead><tr><th>标的</th><th>建仓日</th><th>股数</th><th>成本价</th><th>收盘价</th><th>持仓金额</th><th>持仓占比</th><th>持仓价格收益</th></tr></thead>
             <tbody><tr v-for="pos in detail.positions" :key="pos.market + pos.code">
-              <td>{{ pos.market }}{{ pos.code }} {{ pos.name }}</td><td>{{ pos.entry_date }}</td><td>{{ formatNumber(pos.size) }}</td>
+              <td><a class="simulation-symbol" :href="strategyDetailHref(pos)" data-testid="simulation-position-link">{{ pos.market }}{{ pos.code }} {{ pos.name }}</a></td><td>{{ pos.entry_date }}</td><td>{{ formatNumber(pos.size) }}</td>
               <td>{{ formatNumber(pos.entry_price) }}</td><td>{{ formatNumber(pos.mark) }}</td>
               <td>{{ formatNumber(positionValue(pos)) }}</td><td>{{ formatPercent(positionWeight(pos)) }}</td>
               <td>{{ formatSignedPercent(pos.entry_price > 0 ? pos.mark / pos.entry_price - 1 : null) }}</td>
