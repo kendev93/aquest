@@ -523,14 +523,39 @@ const pendingRiskSellSignals = computed<Array<Record<string, unknown>>>(() => cu
     reason: holding.pending_exit_reason ?? '',
     holding_return_pct: holding.holding_return_pct,
   })))
+// 当前持仓：模拟盘补位不会买入已持仓的标的，触发买入面板也按同一口径过滤。
+const heldSymbols = computed(() => new Set(
+  currentHoldings.value.map((holding) => `${holding.market}${holding.code}`),
+))
 // 当天卖出优先：成交于今天但前一交易日触发的风控退出不屏蔽今天的新买入。
+// 持仓快照不完整时不能过滤，否则会把实际已持仓的标的当成新开仓机会。
 const buySignals = computed(() => {
   const asOf = signalResult.value?.as_of_date ?? ''
   const excluded = new Set(ruleSellSignals.value.map((signal) => signal.symbol))
   for (const signal of pendingRiskSellSignals.value) {
     if (!signal.signal_date || signal.signal_date === asOf) excluded.add(`${signal.market}${signal.code}`)
   }
-  return (signalResult.value?.buy_signals ?? []).filter((signal) => !excluded.has(signal.symbol))
+  const held = signalResult.value?.holding_snapshot_complete === true
+    ? heldSymbols.value
+    : new Set<string>()
+  return (signalResult.value?.buy_signals ?? []).filter(
+    (signal) => !excluded.has(signal.symbol) && !held.has(signal.symbol),
+  )
+})
+// 被过滤掉的已持仓买入信号数量：面板上要说明它们去哪了，否则数量变化不可解释。
+const heldBuyCount = computed(() => {
+  if (signalResult.value?.holding_snapshot_complete !== true) return 0
+  const held = heldSymbols.value
+  return (signalResult.value?.buy_signals ?? []).filter((signal) => held.has(signal.symbol)).length
+})
+const buySignalsEmptyText = computed(() => {
+  if (!signalResult.value) return '选择目标后点击“刷新最新交易日信号”，扫描最新完整行情日。'
+  if (heldBuyCount.value > 0 && !buySignals.value.length) {
+    return `当前触发买入的 ${heldBuyCount.value} 只均已持仓，没有新的开仓机会。`
+  }
+  return signalResult.value.buy_signals?.length
+    ? '当前没有可执行的买入信号（同日卖出优先）。'
+    : '当前没有股票触发买入规则。'
 })
 const riskSellSignals = pendingRiskSellSignals
 const sellPanelItems = computed<SellPanelItem[]>(() => {
@@ -568,9 +593,6 @@ const sellPanelItems = computed<SellPanelItem[]>(() => {
     }))
   return [...ruleItems, ...riskItems]
 })
-const heldSymbols = computed(() => new Set(
-  currentHoldings.value.map((holding) => `${holding.market}${holding.code}`),
-))
 const currentHoldingReturns = computed(() => new Map(
   currentHoldings.value.map((holding) => [
     `${holding.market}${holding.code}`,
@@ -1657,7 +1679,7 @@ onUnmounted(() => {
 
         <section class="signal-grid">
           <article class="signal-panel panel-card" data-testid="pool-buy-signals">
-            <div class="section-heading"><div><p class="eyebrow">BUY SIGNALS</p><h2>触发买入 <span>{{ buySignals.length }}</span></h2></div><small>{{ signalAsOf || '信号扫描后显示日期' }}</small></div>
+            <div class="section-heading"><div><p class="eyebrow">BUY SIGNALS</p><h2>触发买入 <span>{{ buySignals.length }}</span></h2></div><small>{{ signalAsOf || '信号扫描后显示日期' }}<template v-if="heldBuyCount"> · {{ heldBuyCount }} 只已持仓未列入</template></small></div>
             <div v-if="buySignals.length" class="signal-list">
               <div v-for="item in visibleBuySignals" :key="item.symbol" class="signal-row">
                 <strong>{{ item.symbol }}<template v-if="item.name"> · {{ item.name }}</template><span v-for="tag in groupTagsOf(item.symbol)" :key="tag" class="focus-group-tag">{{ tag }}</span></strong>
@@ -1679,7 +1701,7 @@ onUnmounted(() => {
               <span>第 {{ buyPage }} / {{ buyPageCount }} 页 · 共 {{ buySignals.length }} 条</span>
               <button class="button-secondary" :disabled="buyPage >= buyPageCount" @click="buyPage += 1">下一页</button>
             </div>
-            <p v-if="!buySignals.length" class="empty-copy">{{ signalResult ? (signalResult.buy_signals?.length ? '当前没有可执行的买入信号（同日卖出优先）。' : '当前没有股票触发买入规则。') : '选择目标后点击“刷新最新交易日信号”，扫描最新完整行情日。' }}</p>
+            <p v-if="!buySignals.length" class="empty-copy">{{ buySignalsEmptyText }}</p>
           </article>
           <article class="signal-panel panel-card" data-testid="pool-sell-signals">
             <div class="section-heading"><div><p class="eyebrow">SELL SIGNALS</p><h2>卖出规则与风控退出 <span>{{ sellPanelItems.length }}</span></h2></div><small>{{ signalAsOf ? `${signalAsOf} 收盘判定卖出规则 · 风控退出在下一交易日开盘成交` : '卖出条件与持仓风控退出' }}</small></div>

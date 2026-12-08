@@ -210,6 +210,43 @@ describe('StrategyPoolPage', () => {
     expect(wrapper.get('[data-testid="pool-sell-signals"]').text()).toContain('当前没有卖出条件')
   })
 
+  it('keeps already-held symbols out of the buy panel and explains the filtered count', async () => {
+    window.localStorage.setItem('aquest.strategy-pool.objective', 'annual_return')
+    const held = signalFor('600000')
+    const fresh = signalFor('600001')
+    vi.mocked(api.getStrategyPoolJob).mockResolvedValue({
+      job_id: 'signal-1',
+      status: 'completed',
+      result: {
+        mode: 'signals',
+        objective: 'annual_return',
+        holding_scope: 'per_stock_strategy',
+        holding_snapshot_complete: true,
+        as_of_date: '2026-10-01',
+        buy_signals: [held, fresh],
+        sell_signals: [],
+        states: [held, fresh],
+        model_portfolio: {
+          available: true,
+          holding_scope: 'per_stock_strategy',
+          holdings: [{
+            market: 'SH', code: '600000', size: 100,
+            entry_date: '2026-09-01', entry_price: 10, close: 11,
+          }],
+          risk_exit_signals: [],
+        },
+      },
+    } as never)
+
+    const wrapper = mount(StrategyPoolPage)
+    await flushPromises()
+
+    const panel = wrapper.get('[data-testid="pool-buy-signals"]')
+    expect(panel.text()).not.toContain('SH600000')
+    expect(panel.text()).toContain('SH600001')
+    expect(panel.text()).toContain('1 只已持仓未列入')
+  })
+
   it('links every signal and holding row to its strategy detail', async () => {
     window.localStorage.setItem('aquest.strategy-pool.objective', 'annual_return')
     const buy = signalFor('600000')
@@ -341,9 +378,9 @@ describe('StrategyPoolPage', () => {
         holding_scope: 'per_stock_strategy',
         holding_snapshot_complete: true,
         as_of_date: '2026-10-01',
-        buy_signals: [buySignal],
+        buy_signals: [signalFor('600001')],
         sell_signals: [],
-        states: [buySignal],
+        states: [signalFor('600001')],
         model_portfolio: {
           available: true,
           holding_scope: 'per_stock_strategy',
@@ -1255,7 +1292,7 @@ describe('StrategyPoolPage', () => {
   it('paginates each daily signal and holding panel by ten rows', async () => {
     window.localStorage.setItem('aquest.strategy-pool.objective', 'annual_return')
     const signals = Array.from({ length: 12 }, (_value, index) => {
-      const code = String(600000 + index)
+      const code = String(620000 + index)
       return {
         ...buySignal,
         code,
@@ -2861,10 +2898,11 @@ describe('StrategyPoolPage', () => {
     it('tags symbols with their custom group names but not the default group', async () => {
       window.localStorage.setItem('aquest.strategy-pool.objective', 'annual_return')
       const focused = { market: 'SH' as const, code: '600000', name: '测试600000' }
+      const heldSymbol = { market: 'SH' as const, code: '600001', name: '测试600001' }
       vi.mocked(api.fetchFocusGroups).mockResolvedValue([
-        { id: 'default', name: '默认分组', items: [focused] },
-        { id: 'annual', name: '年化', items: [focused] },
-        { id: 'swing', name: '短线', items: [focused] },
+        { id: 'default', name: '默认分组', items: [focused, heldSymbol] },
+        { id: 'annual', name: '年化', items: [focused, heldSymbol] },
+        { id: 'swing', name: '短线', items: [focused, heldSymbol] },
       ])
       vi.mocked(api.getStrategyPoolJob).mockResolvedValue({
         job_id: 'signal-1',
@@ -2882,9 +2920,9 @@ describe('StrategyPoolPage', () => {
             available: true,
             holding_scope: 'per_stock_strategy',
             holdings: [
-              { market: 'SH', code: '600000', name: '测试600000', status: 'held', holding_return_pct: 0.05 },
+              { market: 'SH', code: '600001', name: '测试600001', status: 'held', holding_return_pct: 0.05 },
             ],
-            risk_exit_signals: [{ market: 'SH', code: '600000', signal_date: '2026-09-30', date: '2026-10-01', reason: '止损' }],
+            risk_exit_signals: [{ market: 'SH', code: '600001', signal_date: '2026-09-30', date: '2026-10-01', reason: '止损' }],
           },
         },
       })
