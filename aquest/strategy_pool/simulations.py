@@ -111,6 +111,28 @@ def _strategy_replaced(
     return archived is None or archived != position.get("tracking_version_id")
 
 
+def _archived_exits(data: dict[str, Any]) -> dict[str, str]:
+    """归档里的卖出信号：symbol -> 原因（规则卖出、止损、止盈、持有到期）。
+
+    策略池逐股账户的持仓起点与模拟盘不同，持有到期这类结论它自己重算不出来；
+    归档既然已经给了卖出信号，模拟盘就按同一信号在下一交易日开盘执行。
+    """
+
+    rows = data.get("exits")
+    if not isinstance(rows, list):
+        return {}
+    result: dict[str, str] = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        market = str(row.get("market") or "").upper()
+        code = row.get("code")
+        reason = row.get("reason")
+        if market and code and isinstance(reason, str) and reason:
+            result[f"{market}{code}"] = reason
+    return result
+
+
 def _pool_held(row: dict[str, Any]) -> bool:
     """该买入信号是不是策略池已持仓的延续信号。
 
@@ -757,9 +779,12 @@ class PoolSimulations:
         sold: set[str] = set()
         snapshot = _pool_snapshot(data)
         archived_versions = _archived_versions(data)
+        archived_exits = _archived_exits(data)
         for symbol, position in state["positions"].items():
-            if _strategy_replaced(symbol, position, snapshot, archived_versions):
-                reason: str | None = STRATEGY_REPLACED_REASON
+            if symbol in archived_exits:
+                reason: str | None = archived_exits[symbol]
+            elif _strategy_replaced(symbol, position, snapshot, archived_versions):
+                reason = STRATEGY_REPLACED_REASON
             else:
                 reason = self._plan_exit(position, signal_day)
             if reason is None:
@@ -913,6 +938,7 @@ class PoolSimulations:
         trade_day: date,
         snapshot: set[str] | None,
         archived_versions: Mapping[str, str],
+        archived_exits: Mapping[str, str],
     ) -> None:
         quotes: dict[str, tuple[float, float] | None] = {}
 
@@ -975,7 +1001,11 @@ class PoolSimulations:
             if symbol not in state["pending"]:
                 trigger = None
                 reason: str | None = None
-                if _strategy_replaced(symbol, row, snapshot, archived_versions):
+                if symbol in archived_exits:
+                    # 策略池账户当日已判定卖出（规则、风控或持有到期）：模拟盘按同
+                    # 一信号在下一交易日开盘执行，不再用自己不同的持仓起点重算。
+                    reason = archived_exits[symbol]
+                elif _strategy_replaced(symbol, row, snapshot, archived_versions):
                     # 策略池当日收盘已不再持有，且归档里的版本也变了（或彻底不再提
                     # 这只票）：换策后新版本会直接清掉旧持仓，模拟盘只能按快照离场。
                     reason = STRATEGY_REPLACED_REASON
@@ -1145,6 +1175,7 @@ class PoolSimulations:
                 trade_day,
                 _pool_snapshot(data),
                 _archived_versions(data),
+                _archived_exits(data),
             )
             state["warning"] = None
             self._save(key, state)

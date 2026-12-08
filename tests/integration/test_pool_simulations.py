@@ -1022,6 +1022,131 @@ def test_snapshot_gap_with_the_same_version_does_not_replace_the_strategy(
     )
 
 
+def test_archived_exit_sells_even_when_the_local_rules_do_not_fire(tmp_path, monkeypatch):
+    """策略池账户判定持有到期时，模拟盘按归档信号卖出，而不是用自己的持仓起点重算。"""
+
+    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    days = ["2026-11-23", "2026-11-24", "2026-11-25"]
+    monkeypatch.setattr(
+        simulations,
+        "shanghai_now",
+        lambda: datetime(2026, 11, 24, 16, tzinfo=ZoneInfo("Asia/Shanghai")),
+    )
+    pool = PoolSimulations(store)
+    pool.initialize()
+    DuckDbStrategyPoolStore(store).initialize()
+    PoolTrackingStore(store).bootstrap()
+    store.replace_local_bars(
+        "SH",
+        "600000",
+        "stock",
+        pd.DataFrame(
+            {
+                "date": pd.to_datetime(days),
+                "open": [10.0, 10.5, 11.0],
+                "high": [10.0, 10.5, 11.0],
+                "low": [10.0, 10.5, 11.0],
+                "close": [10.0, 10.5, 11.0],
+                "volume": [1000.0] * 3,
+                "amount": [10000.0] * 3,
+                "bar_status": ["completed"] * 3,
+            }
+        ),
+    )
+    with store.state_write_transaction() as con:
+        con.execute(
+            """INSERT INTO pool_tracking_versions
+            (version_id, market, code, objective, source, signature, candidate_json,
+             created_at, is_current, updated_at) VALUES ('600000', 'SH', '600000',
+             'annual_return', 'automatic', 'sig', ?, ?, TRUE, ?)""",
+            [
+                dumps(
+                    {
+                        "config": {},
+                        "buy_rule": {
+                            "conditions": [
+                                {
+                                    "left_value": "price.close",
+                                    "operator": "gt",
+                                    "right_constant": 0,
+                                }
+                            ]
+                        },
+                        "sell_rule": {
+                            "conditions": [
+                                {
+                                    "left_value": "price.close",
+                                    "operator": "lt",
+                                    "right_constant": 0,
+                                }
+                            ]
+                        },
+                    }
+                ),
+                days[0],
+                days[0],
+            ],
+        )
+        con.execute(
+            "INSERT INTO pool_simulation_signals VALUES (?, 'annual_return', ?, ?, ?)",
+            [
+                date(2026, 11, 23),
+                "job-1123",
+                dumps(
+                    {
+                        "buys": [_signal("600000", 0.5)],
+                        "exits": [],
+                        "rank_version": 2,
+                        "holdings": [{"market": "SH", "code": "600000"}],
+                    }
+                ),
+                datetime(2026, 11, 23, 16),
+            ],
+        )
+        # 11-24 池内账户判定持有到期；模拟盘自己的持仓起点更晚，本地重算不会卖。
+        con.execute(
+            "INSERT INTO pool_simulation_signals VALUES (?, 'annual_return', ?, ?, ?)",
+            [
+                date(2026, 11, 24),
+                "job-1124",
+                dumps(
+                    {
+                        "buys": [_signal("600000", 0.5)],
+                        "exits": [{"market": "SH", "code": "600000", "reason": "持有到期"}],
+                        "rank_version": 2,
+                        "holdings": [{"market": "SH", "code": "600000"}],
+                    }
+                ),
+                datetime(2026, 11, 24, 16),
+            ],
+        )
+    config = {
+        "name": "归档卖出盘",
+        "objective": "annual_return",
+        "ranking": "annual_return",
+        "direction": "desc",
+        "initial_cash": 100_000.0,
+        "min_days": 0,
+        "start_date": days[0],
+        "max_positions": 5,
+    }
+    key = pool.create(config)
+    assert pool.read(key)[0]["holding_count"] == 1
+
+    monkeypatch.setattr(
+        simulations,
+        "shanghai_now",
+        lambda: datetime(2026, 11, 25, 16, tzinfo=ZoneInfo("Asia/Shanghai")),
+    )
+    pool.advance()
+    result = pool.read(key)[0]
+    assert result["holding_count"] == 0
+    sell = next(trade for trade in result["trades"] if trade["direction"] == "SELL")
+    assert sell["reason"] == "持有到期"
+    assert sell["signal_date"] == days[1]
+    assert sell["date"] == days[2]
+
+
 def test_simulation_fills_slots_with_fresh_signals_not_pool_held_ones(tmp_path, monkeypatch):
     store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
     days = ["2026-11-23", "2026-11-24"]
