@@ -1246,3 +1246,63 @@ def test_latest_complete_archive_updates_until_simulation_consumes_it(tmp_path):
         assert con.execute("SELECT source_job FROM pool_simulation_signals").fetchone() == (
             "latest",
         )
+
+
+def test_archive_keeps_first_available_time_and_refuses_late_rewrites(
+    tmp_path, monkeypatch
+) -> None:
+    """重算不能改晚首次归档时间；过了执行窗口连内容也不能再覆盖。
+
+    2026-12-04 的信号在当天 20:00 就已归档，之后研究完成触发的自动刷新在
+    12-05、12-07 反复重算同一信号日，把 archived_at 刷成了 12-07 14:56，
+    模拟盘因此误判「12-04 的信号在 12-07 开盘后才生成」。首次时间必须钉住。
+    """
+
+    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store.save_market_trading_calendar(
+        [date(2026, 12, 4), date(2026, 12, 7)],
+        source="eastmoney_sse_composite",
+        coverage_start=date(2026, 12, 1),
+        coverage_end=date(2026, 12, 7),
+    )
+    envelope = {"payload": {"mode": "signals", "as_of_date": "2026-12-04"}}
+
+    def result(code: str) -> dict:
+        return {
+            "simulation_rank_version": 2,
+            "results_by_objective": {
+                "annual_return": {
+                    "buy_signals": [_signal(code, 0.5)],
+                    "sell_signals": [],
+                    "holding_snapshot_complete": True,
+                    "model_portfolio": {"available": True, "holdings": []},
+                }
+            },
+        }
+
+    def archive_at(when: datetime, job: str, code: str) -> None:
+        monkeypatch.setattr(simulation_archive, "shanghai_now", lambda: when)
+        with store.state_write_transaction() as con:
+            simulation_archive.archive_simulation_signals(
+                con, job, envelope, result(code), market_store=store
+            )
+
+    shanghai = ZoneInfo("Asia/Shanghai")
+    archive_at(datetime(2026, 12, 4, 20, 0, tzinfo=shanghai), "first", "600000")
+    # 12-05 重算：仍在 12-07 09:15 执行窗口内，内容可以更新，但首次时间必须保留。
+    archive_at(datetime(2026, 12, 5, 10, 0, tzinfo=shanghai), "second", "600001")
+    with store.state_read_session() as con:
+        archived_at, entries_json = con.execute(
+            "SELECT archived_at, entries_json FROM pool_simulation_signals"
+        ).fetchone()
+    assert archived_at == datetime(2026, 12, 4, 20, 0)
+    assert json.loads(entries_json)["buys"][0]["code"] == "600001"
+
+    # 12-07 14:56 重算：执行窗口已过，内容也不能覆盖。
+    archive_at(datetime(2026, 12, 7, 14, 56, tzinfo=shanghai), "late", "600002")
+    with store.state_read_session() as con:
+        archived_at, entries_json = con.execute(
+            "SELECT archived_at, entries_json FROM pool_simulation_signals"
+        ).fetchone()
+    assert archived_at == datetime(2026, 12, 4, 20, 0)
+    assert json.loads(entries_json)["buys"][0]["code"] == "600001"

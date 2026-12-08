@@ -858,7 +858,11 @@ class DuckDbStrategyJobStore:
                     ).fetchone()
                     if envelope:
                         archive_simulation_signals(
-                            connection, job_id, _load_object(envelope[0]), result
+                            connection,
+                            job_id,
+                            _load_object(envelope[0]),
+                            result,
+                            market_store=self._store,
                         )
             changes = result.get("strategy_changes")
             if row[4] == "market_strategy_pool" and isinstance(changes, Mapping):

@@ -8,8 +8,10 @@ from zoneinfo import ZoneInfo
 
 from aquest.market_data.legacy_duckdb import duckdb
 from aquest.market_data.pool_simulation_schema import ARCHIVE_DDL
+from aquest.market_data.store import DuckDbMarketDataStore
 from aquest.market_data.sync_session import shanghai_now
 
+from .signal_session import execution_cutoff
 from .tracking_store import dumps
 
 SIGNAL_METRICS = ("annual_return", "sharpe", "win_rate", "payoff_ratio")
@@ -49,6 +51,7 @@ def archive_simulation_signals(
     result: Mapping[str, object],
     *,
     finished_at: datetime | None = None,
+    market_store: DuckDbMarketDataStore | None = None,
 ) -> None:
     payload = request.get("payload")
     boards = result.get("results_by_objective")
@@ -96,6 +99,11 @@ def archive_simulation_signals(
     )
     if archived_at.date() < day or (archived_at.date() == day and archived_at.time() < time(15)):
         return
+    cutoff = execution_cutoff(market_store, day) if market_store is not None else None
+    # 过了执行窗口（下一交易日 09:15）才重算出来的结果，不能再覆盖已归档的
+    # 老策略信号：实盘在那个时点已经无法按开盘价交易，覆盖只会把「错过」的
+    # 新策略结果伪装成可执行的历史信号。
+    late_refresh = cutoff is not None and archived_at >= cutoff
     connection.execute(ARCHIVE_DDL)
     follow_keys = set()
     if rank_version == 2:
@@ -221,15 +229,19 @@ def archive_simulation_signals(
         encoded = dumps(entry_payload)
         if (
             finished_at is None
+            and not late_refresh
             and snapshot is not None
             and not result.get("skipped_symbols")
             and not payload.get("replayed")
         ):
-            # Refresh the latest complete board only while no account has consumed it.
+            # 只更新内容，不刷新 archived_at：首次归档时间才是这个信号「何时可供
+            # 交易」的凭据。后续重算把它改晚，模拟盘的时间闸就会把本来在窗口内
+            # 生成的信号误判成开盘后才出现（实测 12-04 的信号被 12-07 的重算
+            # 改坏了时间）。
             connection.execute(
                 """
                 UPDATE pool_simulation_signals
-                SET source_job = ?, entries_json = ?, archived_at = ?
+                SET source_job = ?, entries_json = ?
                 WHERE trade_date = ? AND objective = ? AND archived_at <= ?
                   AND NOT EXISTS (
                       SELECT 1 FROM pool_simulation_signals AS later
@@ -244,7 +256,6 @@ def archive_simulation_signals(
                 [
                     job_id,
                     encoded,
-                    archived_at,
                     day,
                     objective,
                     archived_at,
