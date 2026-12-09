@@ -435,6 +435,8 @@ it('shows the detail return curve with range shortcuts and buy/sell markers', as
     const holdingCells = holdings!.find('tbody tr').findAll('td').map(cell => cell.text())
     expect(holdingCells).toContain('100000.00')
     expect(holdingCells).toContain('9.80%')
+    // 2026-11-26 建仓，最新净值日 2026-11-27，自然日口径持仓 1 天。
+    expect(holdings!.get('[data-testid="simulation-position-days-600000"]').text()).toBe('1 天')
     const metricLabels = wrapper.findAll('.simulation-metrics dt').map(node => node.text())
     expect(metricLabels).toContain('索提诺比率')
     expect(metricLabels).toContain('贝塔系数')

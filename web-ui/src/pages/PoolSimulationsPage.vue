@@ -339,6 +339,30 @@ function positionWeight(position: Position): number | null {
   return total > 0 ? positionValue(position) / total : null
 }
 
+/**
+ * 计算单只持仓的持仓天数。
+ *
+ * 与「平均持仓」一致，按自然日计算：从建仓日到最新净值日。没有净值或日期
+ * 无效时返回 null，页面显示「—」，不拿今天去凑一个数。
+ *
+ * @param position 当前持仓。
+ * @returns 自然日天数；无法计算时返回 null。
+ */
+function positionHoldingDays(position: Position): number | null {
+  const end = detail.value?.equity.at(-1)?.date
+  if (!end) return null
+  const startTime = Date.parse(position.entry_date)
+  const endTime = Date.parse(end)
+  if (!Number.isFinite(startTime) || !Number.isFinite(endTime) || endTime < startTime) return null
+  return Math.round((endTime - startTime) / 86_400_000)
+}
+
+/** 当前持仓的持仓天数文案；取不到时显示 —。 */
+function positionHoldingDaysText(position: Position): string {
+  const days = positionHoldingDays(position)
+  return days === null ? '—' : `${days} 天`
+}
+
 const chart = computed(() => {
   const seriesByItem = items.value.map(item => equitySeries(item))
   const values = seriesByItem.flatMap((series, index) => series.map(point => ({
@@ -660,9 +684,9 @@ const detailCurve = computed<IndividualResearchFullBacktest | null>(() => {
         <h3>当前持仓</h3>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>标的</th><th>建仓日</th><th>股数</th><th>成本价</th><th>收盘价</th><th>持仓金额</th><th>持仓占比</th><th>持仓价格收益</th></tr></thead>
+            <thead><tr><th>标的</th><th>建仓日</th><th title="从建仓日到最新净值日的自然日">持仓天数</th><th>股数</th><th>成本价</th><th>收盘价</th><th>持仓金额</th><th>持仓占比</th><th>持仓价格收益</th></tr></thead>
             <tbody><tr v-for="pos in detail.positions" :key="pos.market + pos.code">
-              <td><a class="simulation-symbol" :href="strategyDetailHref(pos)" data-testid="simulation-position-link">{{ pos.market }}{{ pos.code }} {{ pos.name }}</a></td><td>{{ pos.entry_date }}</td><td>{{ formatNumber(pos.size) }}</td>
+              <td><a class="simulation-symbol" :href="strategyDetailHref(pos)" data-testid="simulation-position-link">{{ pos.market }}{{ pos.code }} {{ pos.name }}</a></td><td>{{ pos.entry_date }}</td><td :data-testid="`simulation-position-days-${pos.code}`">{{ positionHoldingDaysText(pos) }}</td><td>{{ formatNumber(pos.size) }}</td>
               <td>{{ formatNumber(pos.entry_price) }}</td><td>{{ formatNumber(pos.mark) }}</td>
               <td>{{ formatNumber(positionValue(pos)) }}</td><td>{{ formatPercent(positionWeight(pos)) }}</td>
               <td>{{ formatSignedPercent(pos.entry_price > 0 ? pos.mark / pos.entry_price - 1 : null) }}</td>
