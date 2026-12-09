@@ -1731,7 +1731,7 @@ onUnmounted(() => {
             <p v-if="!buySignals.length" class="empty-copy">{{ buySignalsEmptyText }}</p>
           </article>
           <article class="signal-panel panel-card" data-testid="pool-sell-signals">
-            <div class="section-heading"><div><p class="eyebrow">SELL SIGNALS</p><h2>卖出规则与风控退出 <span>{{ sellPanelItems.length }}</span></h2></div><div class="signal-heading-meta"><label v-if="holdingFilterAvailable" class="signal-filter" title="默认隐藏未持仓标的的卖出信号；勾选后放开这层过滤"><input v-model="showUnheldSellSignals" type="checkbox" data-testid="pool-sell-show-unheld" /> 显示未持仓</label><small>{{ signalAsOf ? `${signalAsOf} 收盘判定卖出规则 · 风控退出在下一交易日开盘成交` : '卖出条件与持仓风控退出' }}<template v-if="unheldSellCount"> · {{ unheldSellCount }} 只未持仓未列入</template></small></div></div>
+            <div class="section-heading"><div><p class="eyebrow">SELL SIGNALS</p><h2>卖出规则与风控退出 <span>{{ sellPanelItems.length }}</span></h2></div><div class="signal-heading-meta"><label v-if="holdingFilterAvailable" class="signal-filter" title="默认隐藏未持仓标的的卖出信号；勾选后放开这层过滤"><input v-model="showUnheldSellSignals" type="checkbox" data-testid="pool-sell-show-unheld" /> 显示未持仓</label><small :title="signalAsOf ? `${signalAsOf} 收盘判定卖出规则 · 风控退出在下一交易日开盘成交` : undefined">{{ signalAsOf || '信号扫描后显示日期' }}<template v-if="unheldSellCount"> · {{ unheldSellCount }} 只未持仓未列入</template></small></div></div>
             <div v-if="sellPanelItems.length" class="signal-list">
               <template v-for="item in visibleSellSignals" :key="item.key">
                 <div v-if="item.kind === 'rule'" class="signal-row">
@@ -2023,10 +2023,12 @@ button:disabled { opacity: .48; cursor: not-allowed; }
 /* 标的总数右侧的有效策略数：标签弱化，数字沿用同一档绿色。 */
 .valid-strategy-count { margin-left: 12px; color: #899ab3; font-size: .82rem; font-weight: 400; }
 .signal-panel { min-height: 180px; }
-.signal-panel .section-heading { flex-wrap: wrap; }
-.signal-panel .section-heading small { color: #899ab3; white-space: normal; }
-.signal-heading-meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 10px; }
-.signal-filter { display: inline-flex; align-items: center; gap: 5px; color: #9baac0; font-size: .85rem; white-space: nowrap; cursor: pointer; }
+/* 标题行不换行：复选框始终跟标题同一行，日期说明放不下时省略，完整口径走 tooltip。 */
+.signal-panel .section-heading { flex-wrap: nowrap; }
+.signal-panel .section-heading > div:first-child { min-width: 0; }
+.signal-panel .section-heading small { min-width: 0; overflow: hidden; color: #899ab3; text-overflow: ellipsis; white-space: nowrap; }
+.signal-heading-meta { display: flex; flex: 1 1 auto; flex-wrap: nowrap; align-items: center; justify-content: flex-end; gap: 10px; min-width: 0; }
+.signal-filter { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 5px; color: #9baac0; font-size: .85rem; white-space: nowrap; cursor: pointer; }
 .signal-filter input { width: 14px; height: 14px; margin: 0; accent-color: #18c467; }
 .signal-list { display: grid; gap: 8px; }
 .history-groups, .history-group { display: grid; gap: 8px; }

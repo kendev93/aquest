@@ -1225,7 +1225,10 @@ describe('StrategyPoolPage', () => {
     expect(sells.text()).not.toContain('按风控成交规则处理')
     // 面板标题不能再说「当天触发卖出」：风控退出是昨天收盘触发、今天开盘成交。
     expect(sells.text()).toContain('卖出规则与风控退出 1')
-    expect(sells.text()).toContain('2026-10-01 收盘判定卖出规则 · 风控退出在下一交易日开盘成交')
+    // 标题行保持一行，完整口径放在日期说明的悬停提示里。
+    const sellCaption = sells.get('small')
+    expect(sellCaption.text()).toContain('2026-10-01')
+    expect(sellCaption.attributes('title')).toBe('2026-10-01 收盘判定卖出规则 · 风控退出在下一交易日开盘成交')
     expect(wrapper.text()).toContain('止损、止盈、移动止盈走同一条口径')
 
     // 三个状态并列：风控触发日仍持仓、买入规则照常成立、卖出（次日开盘执行）。
