@@ -557,6 +557,22 @@ const buySignalsEmptyText = computed(() => {
     ? '当前没有可执行的买入信号（同日卖出优先）。'
     : '当前没有股票触发买入规则。'
 })
+// 卖出规则是对每根 K 线独立求值的，空仓时也可能成立；面板只列可执行的卖出，
+// 与买入面板同一口径。归档里的卖出信号不能跟着过滤：模拟盘的持仓和逐股账户
+// 不是同一份，它可能正持有这只票，仍需要这条卖出信号来离场。
+const sellRuleFilterable = computed(() =>
+  signalResult.value?.holding_snapshot_complete === true
+  && signalResult.value?.holding_scope === 'per_stock_strategy'
+  && signalResult.value?.model_portfolio?.available !== false,
+)
+const executableSellSignals = computed(() => {
+  if (!sellRuleFilterable.value) return ruleSellSignals.value
+  const held = heldSymbols.value
+  return ruleSellSignals.value.filter((signal) => held.has(signal.symbol))
+})
+const unheldSellCount = computed(
+  () => ruleSellSignals.value.length - executableSellSignals.value.length,
+)
 const riskSellSignals = pendingRiskSellSignals
 const sellPanelItems = computed<SellPanelItem[]>(() => {
   // 同一标的同一天既触发卖出规则、又触发风控退出时，执行上只是一笔清仓；
@@ -567,7 +583,7 @@ const sellPanelItems = computed<SellPanelItem[]>(() => {
       signal,
     ]),
   )
-  const ruleItems = ruleSellSignals.value.map((signal) => {
+  const ruleItems = executableSellSignals.value.map((signal) => {
     const risk = riskBySymbol.get(signal.symbol)
     return {
       kind: 'rule' as const,
@@ -576,7 +592,7 @@ const sellPanelItems = computed<SellPanelItem[]>(() => {
       riskReason: risk ? String(risk.reason ?? '') : '',
     }
   })
-  const ruleSymbols = new Set(ruleSellSignals.value.map((signal) => signal.symbol))
+  const ruleSymbols = new Set(executableSellSignals.value.map((signal) => signal.symbol))
   const riskItems = riskSellSignals.value
     .filter((signal) => !ruleSymbols.has(`${String(signal.market ?? '')}${String(signal.code ?? '')}`))
     .map((signal, index) => ({
@@ -592,6 +608,13 @@ const sellPanelItems = computed<SellPanelItem[]>(() => {
       },
     }))
   return [...ruleItems, ...riskItems]
+})
+const sellPanelEmptyText = computed(() => {
+  if (!signalResult.value) return '信号扫描会同时检查卖出规则，并复核逐股策略的风控退出。'
+  if (unheldSellCount.value > 0 && !sellPanelItems.value.length) {
+    return `当前触发卖出的 ${unheldSellCount.value} 只均未持仓，没有可执行的卖出。`
+  }
+  return '当前没有卖出条件或持仓风控退出信号。'
 })
 const currentHoldingReturns = computed(() => new Map(
   currentHoldings.value.map((holding) => [
@@ -1704,7 +1727,7 @@ onUnmounted(() => {
             <p v-if="!buySignals.length" class="empty-copy">{{ buySignalsEmptyText }}</p>
           </article>
           <article class="signal-panel panel-card" data-testid="pool-sell-signals">
-            <div class="section-heading"><div><p class="eyebrow">SELL SIGNALS</p><h2>卖出规则与风控退出 <span>{{ sellPanelItems.length }}</span></h2></div><small>{{ signalAsOf ? `${signalAsOf} 收盘判定卖出规则 · 风控退出在下一交易日开盘成交` : '卖出条件与持仓风控退出' }}</small></div>
+            <div class="section-heading"><div><p class="eyebrow">SELL SIGNALS</p><h2>卖出规则与风控退出 <span>{{ sellPanelItems.length }}</span></h2></div><small>{{ signalAsOf ? `${signalAsOf} 收盘判定卖出规则 · 风控退出在下一交易日开盘成交` : '卖出条件与持仓风控退出' }}<template v-if="unheldSellCount"> · {{ unheldSellCount }} 只未持仓未列入</template></small></div>
             <div v-if="sellPanelItems.length" class="signal-list">
               <template v-for="item in visibleSellSignals" :key="item.key">
                 <div v-if="item.kind === 'rule'" class="signal-row">
@@ -1742,7 +1765,7 @@ onUnmounted(() => {
               <span>第 {{ sellPage }} / {{ sellPageCount }} 页 · 共 {{ sellPanelItems.length }} 条</span>
               <button class="button-secondary" :disabled="sellPage >= sellPageCount" @click="sellPage += 1">下一页</button>
             </div>
-            <p v-if="!sellPanelItems.length" class="empty-copy">{{ signalResult ? '当前没有卖出条件或持仓风控退出信号。' : '信号扫描会同时检查卖出规则，并复核逐股策略的风控退出。' }}</p>
+            <p v-if="!sellPanelItems.length" class="empty-copy">{{ sellPanelEmptyText }}</p>
           </article>
           <article class="signal-panel panel-card" data-testid="pool-current-holdings">
             <div class="section-heading"><div><p class="eyebrow">CURRENT HOLDINGS</p><h2>持仓中 <span>{{ currentHoldings.length }}</span></h2></div><small>{{ objectiveLabel(objective) }}目标逐股策略 · {{ signalAsOf || '信号扫描后显示日期' }}</small></div>

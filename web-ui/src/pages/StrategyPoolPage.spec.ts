@@ -247,6 +247,43 @@ describe('StrategyPoolPage', () => {
     expect(panel.text()).toContain('1 只已持仓未列入')
   })
 
+  it('keeps unheld symbols out of the sell panel and explains the filtered count', async () => {
+    window.localStorage.setItem('aquest.strategy-pool.objective', 'annual_return')
+    const held = { ...signalFor('600000'), status: 'sell' as const, signal_type: 'sell' as const }
+    const flat = { ...signalFor('600001'), status: 'sell' as const, signal_type: 'sell' as const }
+    vi.mocked(api.getStrategyPoolJob).mockResolvedValue({
+      job_id: 'signal-1',
+      status: 'completed',
+      result: {
+        mode: 'signals',
+        objective: 'annual_return',
+        holding_scope: 'per_stock_strategy',
+        holding_snapshot_complete: true,
+        as_of_date: '2026-10-01',
+        buy_signals: [],
+        sell_signals: [held, flat],
+        states: [held, flat],
+        model_portfolio: {
+          available: true,
+          holding_scope: 'per_stock_strategy',
+          holdings: [{
+            market: 'SH', code: '600000', size: 100,
+            entry_date: '2026-09-01', entry_price: 10, close: 11,
+          }],
+          risk_exit_signals: [],
+        },
+      },
+    } as never)
+
+    const wrapper = mount(StrategyPoolPage)
+    await flushPromises()
+
+    const panel = wrapper.get('[data-testid="pool-sell-signals"]')
+    expect(panel.text()).toContain('SH600000')
+    expect(panel.text()).not.toContain('SH600001')
+    expect(panel.text()).toContain('1 只未持仓未列入')
+  })
+
   it('links every signal and holding row to its strategy detail', async () => {
     window.localStorage.setItem('aquest.strategy-pool.objective', 'annual_return')
     const buy = signalFor('600000')
@@ -276,6 +313,12 @@ describe('StrategyPoolPage', () => {
             pending_exit_reason: '止损',
             pending_exit_risk_trigger: 'stop_loss',
             pending_exit_signal_date: '2026-10-01',
+          }, {
+            market: 'SH',
+            code: '600001',
+            name: '卖出股',
+            status: 'held',
+            holding_return_pct: 0.04,
           }],
           risk_exit_signals: [],
         },
@@ -363,7 +406,11 @@ describe('StrategyPoolPage', () => {
     const buys = wrapper.get('[data-testid="pool-buy-signals"]')
     expect(buys.text()).toContain('600001')
     expect(buys.text()).not.toContain('600000')
-    expect(wrapper.get('[data-testid="pool-sell-signals"]').text()).toContain('600000')
+    // 卖出规则确实触发，但该标的当前空仓：面板不把它列为可执行卖出。
+    const sells = wrapper.get('[data-testid="pool-sell-signals"]')
+    expect(sells.text()).not.toContain('600000')
+    expect(sells.text()).toContain('1 只未持仓未列入')
+    expect(sells.text()).toContain('当前触发卖出的 1 只均未持仓')
     expect(buys.text()).toContain('触发买入 1')
   })
 
@@ -1310,7 +1357,7 @@ describe('StrategyPoolPage', () => {
       reason: '止损',
       trade_return_pct: -0.08,
     }))
-    const holdings = Array.from({ length: 11 }, (_value, index) => {
+    const holdings = Array.from({ length: 12 }, (_value, index) => {
       const code = String(600000 + index)
       return {
         market: 'SH' as const,
@@ -1320,6 +1367,16 @@ describe('StrategyPoolPage', () => {
         holding_return_pct: index / 100,
       }
     })
+    // 卖出规则只对持仓可执行：用同一批持仓代码构造卖出信号，面板才会完整分页。
+    const sellSignals = holdings.map((holding) => ({
+      ...buySignal,
+      code: holding.code,
+      name: holding.name,
+      symbol: `SH${holding.code}`,
+      candidate_id: `candidate-${holding.code}`,
+      status: 'sell' as const,
+      signal_type: 'sell' as const,
+    }))
     vi.mocked(api.fetchStrategyPoolJobs).mockResolvedValueOnce([{
       job_id: 'signals-paged',
       status: 'completed',
@@ -1337,7 +1394,7 @@ describe('StrategyPoolPage', () => {
         holding_snapshot_complete: true,
         as_of_date: '2026-10-01',
         buy_signals: signals,
-        sell_signals: signals.map((signal) => ({ ...signal, market: 'SZ' as const, symbol: `SZ${signal.code}` })),
+        sell_signals: sellSignals,
         states: [
           { ...buySignal, status: 'flat' },
           { ...buySignal, code: '600001', symbol: 'SH600001', candidate_id: 'candidate-600001', status: 'flat' },
@@ -1373,7 +1430,7 @@ describe('StrategyPoolPage', () => {
 
     expect(wrapper.findAll('[data-testid="pool-buy-signals"] .signal-row')).toHaveLength(2)
     expect(wrapper.findAll('[data-testid="pool-sell-signals"] .signal-row')).toHaveLength(2)
-    expect(wrapper.findAll('[data-testid="pool-current-holdings"] .signal-row')).toHaveLength(1)
+    expect(wrapper.findAll('[data-testid="pool-current-holdings"] .signal-row')).toHaveLength(2)
     expect(wrapper.get('[data-testid="pool-current-holdings"]').text()).toContain('当前持仓收益 +10.00%')
   })
 
