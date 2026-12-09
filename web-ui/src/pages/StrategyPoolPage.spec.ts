@@ -3078,6 +3078,53 @@ describe('StrategyPoolPage', () => {
     expect(firstRow('[data-testid="pool-current-holdings"]')?.find('[data-testid="pool-holding-follow-600000"]').exists()).toBe(true)
   })
 
+  it('pins followed symbols only under the default sort in the buy panel too', async () => {
+    window.localStorage.setItem('aquest.strategy-pool.objective', 'annual_return')
+    vi.mocked(api.fetchStrategyPoolFocus).mockResolvedValue([
+      { market: 'SH', code: '600000', name: '测试600000' },
+    ])
+    vi.mocked(api.fetchStrategyPoolEntries).mockResolvedValue([
+      entryWithQuality('600000', { annual_return: 0.2 }),
+      entryWithQuality('600002', { annual_return: 0.9 }),
+    ])
+    const focused = buySignal
+    const other = signalFor('600002')
+    const held = (code: string) => ({
+      market: 'SH' as const, code, name: `测试${code}`, status: 'held' as const, holding_return_pct: 0.01,
+    })
+    vi.mocked(api.getStrategyPoolJob).mockResolvedValue({
+      job_id: 'signal-1',
+      status: 'completed',
+      result: {
+        mode: 'signals',
+        objective: 'annual_return',
+        holding_scope: 'per_stock_strategy',
+        holding_snapshot_complete: true,
+        as_of_date: '2026-10-01',
+        // 后端顺序把关注票放在前面，指标排序必须把它压回按指标的位置。
+        buy_signals: [focused, other],
+        sell_signals: [],
+        states: [focused, other],
+        model_portfolio: {
+          available: true,
+          holding_scope: 'per_stock_strategy',
+          holdings: [held('600000'), held('600002')],
+          risk_exit_signals: [],
+        },
+      },
+    })
+
+    const wrapper = mount(StrategyPoolPage)
+    await flushPromises()
+    await wrapper.get('[data-testid="pool-buy-show-held"]').setValue(true)
+    const firstBuy = () => wrapper.findAll('[data-testid="pool-buy-signals"] .signal-row')[0]
+    expect(firstBuy()?.text()).toContain('SH600000')
+
+    await wrapper.get('[data-testid="pool-signal-sort"]').setValue('annual_return')
+    await flushPromises()
+    expect(firstBuy()?.text()).toContain('SH600002')
+  })
+
   it('resets the holdings page when the shared signal sort changes', async () => {
     window.localStorage.setItem('aquest.strategy-pool.objective', 'annual_return')
     const codes = Array.from({ length: 11 }, (_, index) => `6000${String(index).padStart(2, '0')}`)
