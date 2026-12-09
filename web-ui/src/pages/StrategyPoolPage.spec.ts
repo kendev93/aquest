@@ -245,6 +245,11 @@ describe('StrategyPoolPage', () => {
     expect(panel.text()).not.toContain('SH600000')
     expect(panel.text()).toContain('SH600001')
     expect(panel.text()).toContain('1 只已持仓未列入')
+
+    // 开关默认关闭；勾选后显示全部买入信号，过滤说明同步消失。
+    await wrapper.get('[data-testid="pool-buy-show-held"]').setValue(true)
+    expect(panel.text()).toContain('SH600000')
+    expect(panel.text()).not.toContain('只已持仓未列入')
   })
 
   it('keeps unheld symbols out of the sell panel and explains the filtered count', async () => {
@@ -282,6 +287,11 @@ describe('StrategyPoolPage', () => {
     expect(panel.text()).toContain('SH600000')
     expect(panel.text()).not.toContain('SH600001')
     expect(panel.text()).toContain('1 只未持仓未列入')
+
+    // 开关默认关闭；勾选后显示全部卖出信号，过滤说明同步消失。
+    await wrapper.get('[data-testid="pool-sell-show-unheld"]').setValue(true)
+    expect(panel.text()).toContain('SH600001')
+    expect(panel.text()).not.toContain('只未持仓未列入')
   })
 
   it('links every signal and holding row to its strategy detail', async () => {

@@ -527,15 +527,23 @@ const pendingRiskSellSignals = computed<Array<Record<string, unknown>>>(() => cu
 const heldSymbols = computed(() => new Set(
   currentHoldings.value.map((holding) => `${holding.market}${holding.code}`),
 ))
-// 当天卖出优先：成交于今天但前一交易日触发的风控退出不屏蔽今天的新买入。
+// 两个面板默认都只显示可执行的信号：买入隐藏已持仓，卖出隐藏未持仓。
 // 持仓快照不完整时不能过滤，否则会把实际已持仓的标的当成新开仓机会。
+const holdingFilterAvailable = computed(() =>
+  signalResult.value?.holding_snapshot_complete === true
+  && signalResult.value?.holding_scope === 'per_stock_strategy'
+  && signalResult.value?.model_portfolio?.available !== false,
+)
+const showHeldBuySignals = ref(false)
+const showUnheldSellSignals = ref(false)
+// 当天卖出优先：成交于今天但前一交易日触发的风控退出不屏蔽今天的新买入。
 const buySignals = computed(() => {
   const asOf = signalResult.value?.as_of_date ?? ''
   const excluded = new Set(ruleSellSignals.value.map((signal) => signal.symbol))
   for (const signal of pendingRiskSellSignals.value) {
     if (!signal.signal_date || signal.signal_date === asOf) excluded.add(`${signal.market}${signal.code}`)
   }
-  const held = signalResult.value?.holding_snapshot_complete === true
+  const held = holdingFilterAvailable.value && !showHeldBuySignals.value
     ? heldSymbols.value
     : new Set<string>()
   return (signalResult.value?.buy_signals ?? []).filter(
@@ -544,7 +552,7 @@ const buySignals = computed(() => {
 })
 // 被过滤掉的已持仓买入信号数量：面板上要说明它们去哪了，否则数量变化不可解释。
 const heldBuyCount = computed(() => {
-  if (signalResult.value?.holding_snapshot_complete !== true) return 0
+  if (!holdingFilterAvailable.value || showHeldBuySignals.value) return 0
   const held = heldSymbols.value
   return (signalResult.value?.buy_signals ?? []).filter((signal) => held.has(signal.symbol)).length
 })
@@ -557,22 +565,18 @@ const buySignalsEmptyText = computed(() => {
     ? '当前没有可执行的买入信号（同日卖出优先）。'
     : '当前没有股票触发买入规则。'
 })
-// 卖出规则是对每根 K 线独立求值的，空仓时也可能成立；面板只列可执行的卖出，
+// 卖出规则是对每根 K 线独立求值的，空仓时也可能成立；面板默认只列可执行的卖出，
 // 与买入面板同一口径。归档里的卖出信号不能跟着过滤：模拟盘的持仓和逐股账户
 // 不是同一份，它可能正持有这只票，仍需要这条卖出信号来离场。
-const sellRuleFilterable = computed(() =>
-  signalResult.value?.holding_snapshot_complete === true
-  && signalResult.value?.holding_scope === 'per_stock_strategy'
-  && signalResult.value?.model_portfolio?.available !== false,
-)
 const executableSellSignals = computed(() => {
-  if (!sellRuleFilterable.value) return ruleSellSignals.value
+  if (!holdingFilterAvailable.value || showUnheldSellSignals.value) return ruleSellSignals.value
   const held = heldSymbols.value
   return ruleSellSignals.value.filter((signal) => held.has(signal.symbol))
 })
-const unheldSellCount = computed(
-  () => ruleSellSignals.value.length - executableSellSignals.value.length,
-)
+const unheldSellCount = computed(() => {
+  if (!holdingFilterAvailable.value || showUnheldSellSignals.value) return 0
+  return ruleSellSignals.value.length - executableSellSignals.value.length
+})
 const riskSellSignals = pendingRiskSellSignals
 const sellPanelItems = computed<SellPanelItem[]>(() => {
   // 同一标的同一天既触发卖出规则、又触发风控退出时，执行上只是一笔清仓；
@@ -1702,7 +1706,7 @@ onUnmounted(() => {
 
         <section class="signal-grid">
           <article class="signal-panel panel-card" data-testid="pool-buy-signals">
-            <div class="section-heading"><div><p class="eyebrow">BUY SIGNALS</p><h2>触发买入 <span>{{ buySignals.length }}</span></h2></div><small>{{ signalAsOf || '信号扫描后显示日期' }}<template v-if="heldBuyCount"> · {{ heldBuyCount }} 只已持仓未列入</template></small></div>
+            <div class="section-heading"><div><p class="eyebrow">BUY SIGNALS</p><h2>触发买入 <span>{{ buySignals.length }}</span></h2></div><div class="signal-heading-meta"><label v-if="holdingFilterAvailable" class="signal-filter" title="默认隐藏已持仓标的的买入信号；勾选后放开这层过滤，同日卖出仍优先"><input v-model="showHeldBuySignals" type="checkbox" data-testid="pool-buy-show-held" /> 显示已持仓</label><small>{{ signalAsOf || '信号扫描后显示日期' }}<template v-if="heldBuyCount"> · {{ heldBuyCount }} 只已持仓未列入</template></small></div></div>
             <div v-if="buySignals.length" class="signal-list">
               <div v-for="item in visibleBuySignals" :key="item.symbol" class="signal-row">
                 <strong>{{ item.symbol }}<template v-if="item.name"> · {{ item.name }}</template><span v-for="tag in groupTagsOf(item.symbol)" :key="tag" class="focus-group-tag">{{ tag }}</span></strong>
@@ -1727,7 +1731,7 @@ onUnmounted(() => {
             <p v-if="!buySignals.length" class="empty-copy">{{ buySignalsEmptyText }}</p>
           </article>
           <article class="signal-panel panel-card" data-testid="pool-sell-signals">
-            <div class="section-heading"><div><p class="eyebrow">SELL SIGNALS</p><h2>卖出规则与风控退出 <span>{{ sellPanelItems.length }}</span></h2></div><small>{{ signalAsOf ? `${signalAsOf} 收盘判定卖出规则 · 风控退出在下一交易日开盘成交` : '卖出条件与持仓风控退出' }}<template v-if="unheldSellCount"> · {{ unheldSellCount }} 只未持仓未列入</template></small></div>
+            <div class="section-heading"><div><p class="eyebrow">SELL SIGNALS</p><h2>卖出规则与风控退出 <span>{{ sellPanelItems.length }}</span></h2></div><div class="signal-heading-meta"><label v-if="holdingFilterAvailable" class="signal-filter" title="默认隐藏未持仓标的的卖出信号；勾选后放开这层过滤"><input v-model="showUnheldSellSignals" type="checkbox" data-testid="pool-sell-show-unheld" /> 显示未持仓</label><small>{{ signalAsOf ? `${signalAsOf} 收盘判定卖出规则 · 风控退出在下一交易日开盘成交` : '卖出条件与持仓风控退出' }}<template v-if="unheldSellCount"> · {{ unheldSellCount }} 只未持仓未列入</template></small></div></div>
             <div v-if="sellPanelItems.length" class="signal-list">
               <template v-for="item in visibleSellSignals" :key="item.key">
                 <div v-if="item.kind === 'rule'" class="signal-row">
@@ -2019,7 +2023,11 @@ button:disabled { opacity: .48; cursor: not-allowed; }
 /* 标的总数右侧的有效策略数：标签弱化，数字沿用同一档绿色。 */
 .valid-strategy-count { margin-left: 12px; color: #899ab3; font-size: .82rem; font-weight: 400; }
 .signal-panel { min-height: 180px; }
-.signal-panel .section-heading small { color: #899ab3; white-space: nowrap; }
+.signal-panel .section-heading { flex-wrap: wrap; }
+.signal-panel .section-heading small { color: #899ab3; white-space: normal; }
+.signal-heading-meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 10px; }
+.signal-filter { display: inline-flex; align-items: center; gap: 5px; color: #9baac0; font-size: .85rem; white-space: nowrap; cursor: pointer; }
+.signal-filter input { width: 14px; height: 14px; margin: 0; accent-color: #18c467; }
 .signal-list { display: grid; gap: 8px; }
 .history-groups, .history-group { display: grid; gap: 8px; }
 .history-groups { gap: 16px; }
