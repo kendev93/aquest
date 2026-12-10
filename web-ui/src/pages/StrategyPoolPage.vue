@@ -122,6 +122,8 @@ const BOARD_OPTIONS: { id: StrategyPoolBoard; label: string }[] = [
 ]
 const researchBoards = ref<StrategyPoolBoard[]>(['main', 'chinext', 'star'])
 const excludeSt = ref(false)
+// 默认只刷当前目标；勾选后同时刷新年化与夏普两套信号（耗时约翻倍）。
+const refreshBothObjectives = ref(false)
 // 点「增量更新策略池」之前的工作量预估：不点按钮也该知道这一轮要跑多少只。
 const researchEstimate = ref<StrategyPoolResearchEstimate | null>(null)
 const researchEstimatePending = ref(false)
@@ -1121,12 +1123,20 @@ async function startManualSignalScan(): Promise<void> {
       + '取消：只刷新最新交易日，中间缺失的日子继续缺着。',
     )
     if (!confirmed) {
-      await startTask({ mode: 'signals', objective: objective.value }, 'signals')
+      await startTask({
+        mode: 'signals',
+        objective: objective.value,
+        dual_objectives: refreshBothObjectives.value,
+      }, 'signals')
       return
     }
     if (!(await runBackfillChain(gapDays))) return
   }
-  await startTask({ mode: 'signals', objective: objective.value }, 'signals')
+  await startTask({
+    mode: 'signals',
+    objective: objective.value,
+    dual_objectives: refreshBothObjectives.value,
+  }, 'signals')
 }
 
 async function runBackfillChain(days: string[]): Promise<boolean> {
@@ -1141,6 +1151,7 @@ async function runBackfillChain(days: string[]): Promise<boolean> {
           mode: 'signals',
           objective: objective.value!,
           as_of_date: day,
+          dual_objectives: refreshBothObjectives.value,
         })
         if (created.skipped) throw new Error('历史信号补齐任务被跳过')
         activeJobId.value = created.job_id
@@ -1193,7 +1204,7 @@ async function pollBackfillJob(jobId: string): Promise<'completed' | 'failed' | 
 }
 
 async function startTask(
-  payload: { mode: StrategyPoolMode; automatic?: boolean; rebuild?: boolean; risk_trials?: 1_000 | 2_000 | 3_000; max_hold_days?: number | null; market?: 'SH' | 'SZ'; code?: string; objective?: StrategyPoolObjective; boards?: StrategyPoolBoard[]; exclude_st?: boolean },
+  payload: { mode: StrategyPoolMode; automatic?: boolean; rebuild?: boolean; risk_trials?: 1_000 | 2_000 | 3_000; max_hold_days?: number | null; market?: 'SH' | 'SZ'; code?: string; objective?: StrategyPoolObjective; boards?: StrategyPoolBoard[]; exclude_st?: boolean; dual_objectives?: boolean },
   intent: StrategyPoolMode,
 ): Promise<void> {
   // 提交到后端要写一次任务行：研究正在跑时库被它占着，这一步可能要等十几秒。
@@ -1639,6 +1650,10 @@ onUnmounted(() => {
             <button class="button-primary" data-testid="pool-start-full" :disabled="isBusy || submittingTask" @click="startFullResearch(true)">清空并重建全市场</button>
             <button class="button-secondary" data-testid="pool-start-incremental" :disabled="isBusy || submittingTask" @click="startFullResearch(false)">增量更新策略池</button>
             <small v-if="researchEstimateText" class="research-estimate" data-testid="pool-research-estimate" :title="researchEstimateTitle">{{ researchEstimateText }}</small>
+            <label class="signal-refresh-option" title="默认只刷新当前目标；勾选后同时刷新年化与夏普两套信号，耗时约翻倍">
+              <input v-model="refreshBothObjectives" type="checkbox" data-testid="pool-refresh-both-objectives" :disabled="isBusy || submittingTask" />
+              同时刷新双目标
+            </label>
             <button class="button-secondary" data-testid="pool-refresh-signals" :disabled="isBusy || submittingTask || !entries.some((item) => item.active_candidate)" @click="startSignalScan()">{{ submittingTask ? '正在提交…' : '刷新最新交易日信号' }}</button>
             <label class="ticker-input">市场
               <select v-model="market" :disabled="isBusy"><option value="SH">SH</option><option value="SZ">SZ</option></select>
@@ -1649,7 +1664,7 @@ onUnmounted(() => {
             <button class="button-secondary" data-testid="pool-rerun-single" :disabled="isBusy || submittingTask" @click="startSingleRerun">逐股重跑</button>
           </div>
 
-          <p class="empty-copy">后台在新收盘行情就绪后每日跟踪两套策略一次；打开页面只读取缓存。需要重算时请点击“刷新最新交易日信号”。</p>
+          <p class="empty-copy">后台在新收盘行情就绪后每日跟踪两套策略一次；打开页面只读取缓存。需要重算时请点击“刷新最新交易日信号”，默认只刷当前目标，勾选“同时刷新双目标”可一并更新另一套。</p>
           <p class="empty-copy">清空重建会删除当前自动策略、手动覆盖和失败记录，从头逐只研究，点击后会先让你确认一次；增量更新保留已有策略并复用未变化的结果。</p>
 
           <div v-if="isBusy" class="pool-progress" data-testid="pool-job-progress">
@@ -1993,6 +2008,8 @@ button:disabled { opacity: .48; cursor: not-allowed; }
 .pool-actions .ticker-input input { width: 140px; }
 .board-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 8px 12px; border: 1px solid #354b69; border-radius: 7px; background: #111c30; }
 .board-option { display: flex; align-items: center; gap: 5px; color: #9baac0; font-size: .9rem; }
+.pool-actions label.signal-refresh-option { display: flex; align-items: center; gap: 6px; color: #9baac0; font-size: .88rem; white-space: nowrap; cursor: pointer; }
+.signal-refresh-option input { width: 14px; height: 14px; margin: 0; accent-color: #18c467; }
 .pool-progress { margin-top: 22px; padding: 16px; border: 1px solid #293c58; }
 .progress-track { height: 8px; overflow: hidden; margin: 12px 0; background: #17243a; }
 .progress-track span { display: block; height: 100%; background: #18c467; transition: width .2s ease; }

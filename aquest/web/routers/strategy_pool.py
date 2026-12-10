@@ -60,6 +60,9 @@ class PoolJobRequest(BaseModel):
     #: 只决定"哪些票参与研究"，不进入研究口径指纹，改勾选不会触发存量重跑。
     boards: list[Literal["main", "chinext", "star"]] | None = Field(default=None, min_length=1)
     exclude_st: bool = False
+    #: 信号扫描是否同时刷新年化与夏普两套目标。None 兼容旧任务（双目标）；
+    #: False 只刷当前 objective，另一套榜单保留上次结果。
+    dual_objectives: bool | None = None
 
     @model_validator(mode="after")
     def validate_mode(self) -> PoolJobRequest:
@@ -77,6 +80,8 @@ class PoolJobRequest(BaseModel):
             raise ValueError("信号扫描或组合回测必须选择年化收益或夏普目标")
         if self.mode not in {"signals", "portfolio"} and self.objective is not None:
             raise ValueError("年化/夏普目标只用于信号扫描或组合回测")
+        if self.dual_objectives is not None and self.mode != "signals":
+            raise ValueError("双目标开关只用于信号扫描")
         if self.mode == "signals" and (self.market is None) != (self.code is None):
             raise ValueError("定向信号扫描必须同时提供市场和证券代码")
         if self.mode == "portfolio" and (self.market is not None or self.code is not None):

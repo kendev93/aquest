@@ -420,10 +420,18 @@ class PoolTrackingRunner:
                 "phase_label": "读取策略版本，检查行情与快照",
             },
         )
-        versions = _read_with_retry(self.tracks.current_versions)
-        names = _read_with_retry(lambda: self._instrument_names(versions))
-        benchmarks, research_ends = _read_with_retry(lambda: self._entry_context(versions))
-        pool_total = len(versions)
+        all_versions = _read_with_retry(self.tracks.current_versions)
+        selected_goal = str(payload.get("objective") or "annual_return")
+        # False = 只刷当前目标（默认的手动刷新）；None/True 兼容旧任务，双目标都刷。
+        single_objective = payload.get("dual_objectives") is False
+        versions = (
+            [v for v in all_versions if str(v["objective"]) == selected_goal]
+            if single_objective
+            else all_versions
+        )
+        names = _read_with_retry(lambda: self._instrument_names(all_versions))
+        benchmarks, research_ends = _read_with_retry(lambda: self._entry_context(all_versions))
+        pool_total = len(all_versions)
         results: dict[str, dict[str, Any]] = {
             goal: dict(
                 mode="signals",
@@ -447,13 +455,13 @@ class PoolTrackingRunner:
         }
         applied = {
             (v["market"], v["code"], v["objective"]): v
-            for v in versions
+            for v in all_versions
             if v["source"] == "automatic"
         }
         applied.update(
             {
                 (v["market"], v["code"], v["objective"]): v
-                for v in versions
+                for v in all_versions
                 if v["source"] == "manual"
             }
         )
@@ -464,6 +472,10 @@ class PoolTrackingRunner:
 
         groups: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
         selected_ids = payload.get("version_ids")
+        if selected_ids is None and single_objective:
+            # 单目标全市场扫描也走「只处理选中版本」的路径：另一目标由下面的
+            # 缓存摘要补全，不重放、不覆盖它的信号归档。
+            selected_ids = {v["version_id"] for v in versions}
         selected_versions = [
             v for v in versions if selected_ids is None or v["version_id"] in selected_ids
         ]
@@ -719,7 +731,7 @@ class PoolTrackingRunner:
         # 带两套面板）；同一个目标内不再投影未选中的标的——单只任务的结果保持
         # 目标标的自身，页面按「单只增量」合并时才不会把整块榜单重复追加。
         if selected_ids is not None:
-            for v in versions:
+            for v in all_versions:
                 if (
                     v["version_id"] not in selected_ids
                     and str(v["objective"]) not in selected_objectives
@@ -1060,9 +1072,8 @@ class PoolTrackingRunner:
                 for key in REPLAY_PHASE_KEYS
             ),
         )
-        goal = str(payload.get("objective") or "annual_return")
         return {
-            **results[goal],
+            **results[selected_goal],
             "results_by_objective": results,
             "simulation_rank_version": 2,
             "total_symbols": total,

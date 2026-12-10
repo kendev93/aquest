@@ -401,6 +401,8 @@ def _queue_research_signal_refresh(request: Request, job_id: str) -> str | None:
                 "as_of_date": session.scanned.isoformat(),
                 "data_lag": session.lag,
                 "research_job_id": job_id,
+                # 研究完成后的自动刷新只补当前目标；另一套榜单等用户切过去再刷。
+                "dual_objectives": False,
             },
             description="策略更新后刷新信号",
             worker_count=1,

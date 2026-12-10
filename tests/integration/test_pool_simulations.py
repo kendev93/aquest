@@ -651,6 +651,50 @@ def test_archive_records_replayed_flag(tmp_path):
     assert json.loads(row[0])["replayed"] is True
 
 
+def test_archive_single_objective_scan_keeps_the_other_board(tmp_path):
+    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+
+    def board(code_annual: str, code_sharpe: str) -> dict:
+        return {
+            "simulation_rank_version": 2,
+            "results_by_objective": {
+                "annual_return": {"buy_signals": [_signal(code_annual, 0.5)], "sell_signals": []},
+                "sharpe": {"buy_signals": [_signal(code_sharpe, 0.6)], "sell_signals": []},
+            },
+        }
+
+    with store.state_write_transaction() as con:
+        simulation_archive.archive_simulation_signals(
+            con,
+            "full",
+            {"payload": {"mode": "signals", "as_of_date": "2026-11-25"}},
+            board("600000", "600001"),
+        )
+        simulation_archive.archive_simulation_signals(
+            con,
+            "single",
+            {
+                "payload": {
+                    "mode": "signals",
+                    "objective": "annual_return",
+                    "dual_objectives": False,
+                    "as_of_date": "2026-11-26",
+                }
+            },
+            board("600002", "600003"),
+        )
+        rows = con.execute(
+            "SELECT objective, CAST(trade_date AS VARCHAR) FROM pool_simulation_signals"
+            " ORDER BY 1, 2"
+        ).fetchall()
+    # 单目标刷新只写年化；夏普仍停在 11-25，不能被 11-26 的缓存摘要覆盖。
+    assert [tuple(row) for row in rows] == [
+        ("annual_return", "2026-11-25"),
+        ("annual_return", "2026-11-26"),
+        ("sharpe", "2026-11-25"),
+    ]
+
+
 def test_archive_stores_holding_snapshot_only_when_complete(tmp_path):
     store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
 

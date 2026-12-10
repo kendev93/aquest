@@ -1621,6 +1621,27 @@ def test_partial_tracking_projects_only_applied_versions_for_both_objectives(tmp
     assert len(sharpe["model_portfolio"]["holdings"]) == 1
     assert sharpe["model_portfolio"]["holdings"][0]["label"] == "automatic sharpe"
 
+    # 不传 version_ids 时，dual_objectives=False 只重放当前目标；另一目标走缓存摘要，
+    # 既不会白跑一遍，也不会把它的信号面板清空。
+    single = PoolTrackingRunner(store, EvaluationWorkerBudget(2)).run(
+        {
+            "objective": "annual_return",
+            "as_of_date": "2026-09-03",
+            "dual_objectives": False,
+        },
+        progress=lambda *args: None,
+        abort_check=lambda: False,
+        writer=write,
+    )
+    assert single["total_symbols"] == 2
+    assert single["pool_total_symbols"] == 3
+    assert len(single["results_by_objective"]["annual_return"]["states"]) == 1
+    assert (
+        single["results_by_objective"]["annual_return"]["states"][0]["tracking_version_id"]
+        == manual_annual["version_id"]
+    )
+    assert len(single["results_by_objective"]["sharpe"]["states"]) == 1
+
     # 修正同一天的数据，逼出一次真正的回放；否则会被「行情没变就复用快照」短路，
     # 测不到 writer 拒绝时「不投影」的那条分支。
     corrected = bars(3)

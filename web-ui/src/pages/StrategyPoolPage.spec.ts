@@ -2539,11 +2539,35 @@ describe('StrategyPoolPage', () => {
       await wrapper.get('[data-testid="pool-refresh-signals"]').trigger('click')
       await flushPromises()
       expect(api.createStrategyPoolJob).toHaveBeenCalledExactlyOnceWith({
-        mode: 'signals', objective: 'sharpe',
+        mode: 'signals', objective: 'sharpe', dual_objectives: false,
       })
     } finally {
       wrapper.unmount()
     }
+  })
+
+  it('refreshes only the current objective unless the dual-objective switch is on', async () => {
+    window.localStorage.setItem('aquest.strategy-pool.objective', 'annual_return')
+    const wrapper = mount(StrategyPoolPage)
+    await flushPromises()
+    const toggle = wrapper.get<HTMLInputElement>('[data-testid="pool-refresh-both-objectives"]')
+    expect(toggle.element.checked).toBe(false)
+    await wrapper.get('[data-testid="pool-refresh-signals"]').trigger('click')
+    await flushPromises()
+    expect(api.createStrategyPoolJob).toHaveBeenLastCalledWith(expect.objectContaining({
+      mode: 'signals', objective: 'annual_return', dual_objectives: false,
+    }))
+    wrapper.unmount()
+
+    vi.mocked(api.createStrategyPoolJob).mockClear()
+    const both = mount(StrategyPoolPage)
+    await flushPromises()
+    await both.get('[data-testid="pool-refresh-both-objectives"]').setValue(true)
+    await both.get('[data-testid="pool-refresh-signals"]').trigger('click')
+    await flushPromises()
+    expect(api.createStrategyPoolJob).toHaveBeenLastCalledWith(expect.objectContaining({
+      mode: 'signals', objective: 'annual_return', dual_objectives: true,
+    }))
   })
 
   it('does not append a signal scan when full research completes', async () => {

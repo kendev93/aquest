@@ -114,7 +114,12 @@ def archive_simulation_signals(
                 "UNION SELECT market, code FROM strategy_pool_focus_members"
             ).fetchall()
         }
-    for objective in ("annual_return", "sharpe"):
+    # 单目标扫描只写当前目标：另一套榜单由缓存摘要补全给页面看，但不能拿它
+    # 覆盖上一次真实扫描的归档。
+    objectives: tuple[str, ...] = ("annual_return", "sharpe")
+    if payload.get("dual_objectives") is False:
+        objectives = (str(payload.get("objective") or "annual_return"),)
+    for objective in objectives:
         board = boards.get(objective)
         if not isinstance(board, Mapping):
             continue

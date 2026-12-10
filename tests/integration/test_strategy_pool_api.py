@@ -344,6 +344,8 @@ def test_worker_checkpoints_only_accept_claimed_pool_jobs(tmp_path) -> None:
         assert followup["job_id"] == followup_id
         assert followup["request"]["payload"]["research_job_id"] == job_id
         assert "version_ids" not in followup["request"]["payload"]
+        # 研究后的自动刷新只补当前目标，另一套榜单等用户切过去再刷。
+        assert followup["request"]["payload"]["dual_objectives"] is False
         entries = client.get("/api/v1/strategy-pool/entries")
 
     assert wrong_worker.status_code == 409

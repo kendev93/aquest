@@ -1081,7 +1081,8 @@ def _pool_history_summary(
         "rebuild": payload.get("rebuild") is True,
         "automatic": payload.get("automatic") is True,
         "dual_objectives": payload.get("mode") == "signals"
-        and request.get("operation") == "market_strategy_pool_tracking",
+        and request.get("operation") == "market_strategy_pool_tracking"
+        and payload.get("dual_objectives") is not False,
         "objective": payload.get("objective"),
         "market": payload.get("market"),
         "code": payload.get("code"),

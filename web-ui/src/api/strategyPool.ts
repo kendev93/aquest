@@ -34,6 +34,7 @@ interface StrategyPoolJobRequest {
   as_of_date?: string
   boards?: StrategyPoolBoard[]
   exclude_st?: boolean
+  dual_objectives?: boolean
 }
 
 export type StrategyPoolBoard = 'main' | 'chinext' | 'star'
