@@ -120,7 +120,7 @@ test('daily signals are not repeated on reload or objective switch, and manual s
   expect(requests).toHaveLength(0)
   await page.getByTestId('pool-refresh-signals').click()
   await expect.poll(() => requests.length).toBe(1)
-  expect(requests[0]).toEqual({ mode: 'signals', objective: 'sharpe' })
+  expect(requests[0]).toEqual({ mode: 'signals', objective: 'sharpe', dual_objectives: false })
 })
 
 // 研究跑动中列表按 20 秒节流重取（见 StrategyPoolPage 的 ENTRIES_REFRESH_MIN_MS），
