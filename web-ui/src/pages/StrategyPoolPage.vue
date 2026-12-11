@@ -1108,19 +1108,24 @@ async function startSignalScan(target?: { market: 'SH' | 'SZ'; code: string }, a
 async function startManualSignalScan(): Promise<void> {
   if (submittingTask.value || !objective.value) return
   let gapDays: string[] = []
+  let latest: string | null = null
   try {
     const gap = await fetchStrategyPoolSignalGap()
     if (Array.isArray(gap.days)) gapDays = gap.days
+    latest = gap.latest
   } catch {
     // 缺口读不到就按原来的单日刷新走，不挡主流程。
   }
   if (gapDays.length) {
     const first = gapDays[0]
     const last = gapDays[gapDays.length - 1]
+    const missingDates = first === last ? first : `${first} 至 ${last}`
+    const latestLabel = latest ? `最新交易日（${latest}）` : '最新交易日'
     const confirmed = window.confirm(
-      `发现 ${gapDays.length} 个缺失交易日（${first} 至 ${last}）。\n\n`
-      + '继续：逐日回放补齐历史信号（每天一轮全市场扫描，耗时较长），补完再刷新最新交易日。\n'
-      + '取消：只刷新最新交易日，中间缺失的日子继续缺着。',
+      `本次将刷新${latestLabel}的信号。\n`
+      + `另有 ${gapDays.length} 个历史交易日的信号待补齐（${missingDates}）。\n\n`
+      + '确定：先逐日补齐历史信号（耗时较长），再刷新最新交易日。\n'
+      + '取消：仅刷新最新交易日。',
     )
     if (!confirmed) {
       await startTask({
