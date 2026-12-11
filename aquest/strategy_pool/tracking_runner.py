@@ -24,6 +24,7 @@ from zoneinfo import ZoneInfo
 from aquest.concurrency import visible_cpu_count
 from aquest.indicators.cache import IndicatorCache
 from aquest.market_data.adapter import DuckDbMarketDataAdapter
+from aquest.market_data.risk_warning import is_risk_warning_name
 from aquest.market_data.store import DuckDbMarketDataStore, MarketDataStoreError
 from aquest.portfolio_backtest.service import PortfolioBacktestService
 from aquest.screening.jobs import TaskCancelledError, TaskUserError
@@ -45,6 +46,7 @@ from .resources import (
     memory_status,
     pool_worker_cap,
 )
+from .store import DuckDbStrategyPoolStore
 from .tracking import account_summary, replay_account
 from .tracking_store import ENGINE_VERSION, OBJECTIVES, PoolTrackingStore, encode_snapshot
 
@@ -430,6 +432,8 @@ class PoolTrackingRunner:
             else all_versions
         )
         names = _read_with_retry(lambda: self._instrument_names(all_versions))
+        settings = _read_with_retry(DuckDbStrategyPoolStore(self.store).read_research_settings)
+        exclude_st = (settings or {}).get("exclude_st") is True
         benchmarks, research_ends = _read_with_retry(lambda: self._entry_context(all_versions))
         pool_total = len(all_versions)
         results: dict[str, dict[str, Any]] = {
@@ -659,6 +663,7 @@ class PoolTrackingRunner:
                 and summary["signal_buy"]
                 and not summary.get("buy_blocked_reason")
                 and not weak_reasons
+                and not (exclude_st and is_risk_warning_name(row["name"]))
             )
             sell = fresh and summary["signal_sell"] and not weak_reasons
             # 状态列同样只认可执行的买入：被冷却期挡掉的行退回 held/flat，不再标 buy。

@@ -1963,6 +1963,10 @@ class MarketStrategyPoolService:
         progress_callback: PoolProgressCallback | None,
         abort_check: Callable[[], bool] | None,
     ) -> dict[str, object]:
+        exclude_st = (
+            self._pool_store is not None
+            and (self._pool_store.read_research_settings() or {}).get("exclude_st") is True
+        )
         objective = str(payload.get("objective") or "annual_return")
         if objective not in {"annual_return", "sharpe"}:
             raise ValueError("策略池目标必须是 annual_return 或 sharpe")
@@ -2088,7 +2092,12 @@ class MarketStrategyPoolService:
                     research_end=research_end_from_entry(entry),
                 )
                 weak_reasons = weak_strategy_reasons(weak_metrics, weak_benchmark)
-                buy = buy and not blocked and not weak_reasons
+                buy = (
+                    buy
+                    and not blocked
+                    and not weak_reasons
+                    and not (exclude_st and is_risk_warning_symbol(ref))
+                )
                 sell = sell and not weak_reasons
                 if buy:
                     buy_signals.append(_signal_row(ref, active_candidate, objective, as_of, "buy"))

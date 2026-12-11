@@ -24,6 +24,7 @@ from aquest.market_data.benchmark import (
 )
 from aquest.market_data.models import MarketCode
 from aquest.market_data.pool_simulation_schema import ARCHIVE_DDL, SIMULATION_DDL
+from aquest.market_data.risk_warning import is_risk_warning_name
 from aquest.market_data.store import DuckDbMarketDataStore
 from aquest.market_data.store_base import STATE_WRITE_LOCK
 from aquest.market_data.sync_session import shanghai_now
@@ -37,6 +38,7 @@ from .holdings_benchmark import holdings_benchmark
 from .signal_session import EXECUTION_OPEN_TIME, execution_cutoff
 from .simulation_archive import SIGNAL_METRICS, required_rank_version
 from .simulation_metrics import day_return, detail_metrics, series_return
+from .store import DuckDbStrategyPoolStore
 from .tracking_store import dumps
 
 logger = logging.getLogger(__name__)
@@ -826,7 +828,7 @@ class PoolSimulations:
         held = set(remaining)
         for rank, candidate in enumerate(
             rank_buys(
-                _fresh_buys(
+                self._eligible_opening_buys(
                     [
                         row
                         for row in (data.get("buys") or [])
@@ -887,6 +889,20 @@ class PoolSimulations:
             "actions": actions,
             "warning": "模拟盘已暂停，恢复后才会执行" if state["paused"] else None,
         }
+
+    def _eligible_opening_buys(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        candidates = _fresh_buys(rows)
+        if not candidates:
+            return candidates
+        settings = DuckDbStrategyPoolStore(self.store).read_research_settings()
+        if not (settings or {}).get("exclude_st"):
+            return candidates
+        names = self.store.instrument_names((row["market"], row["code"]) for row in candidates)
+        return [
+            row
+            for row in candidates
+            if not is_risk_warning_name(names.get((row["market"], row["code"])) or row.get("name"))
+        ]
 
     def _plan_exit(self, row: dict[str, Any], signal_day: date) -> str | None:
         pinned = self._version(row, signal_day)
@@ -1132,7 +1148,7 @@ class PoolSimulations:
         execute_orders(
             state,
             rank_buys(
-                _fresh_buys(
+                self._eligible_opening_buys(
                     [row for row in rows if row.get("tracking_version_id") not in late_versions]
                 ),
                 config,

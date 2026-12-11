@@ -1833,3 +1833,22 @@ def test_archive_keeps_first_available_time_and_refuses_late_rewrites(
         ).fetchone()
     assert archived_at == datetime(2026, 12, 4, 20, 0)
     assert json.loads(entries_json)["buys"][0]["code"] == "600001"
+
+
+def test_pool_opening_filter_uses_current_name_for_st_and_delisting(tmp_path):
+    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    pool = PoolSimulations(store)
+    settings = DuckDbStrategyPoolStore(store)
+    store.status()
+    with store.locked_write_transaction() as con:
+        con.execute(
+            "INSERT INTO instruments (market,code,name,instrument_type,updated_at) "
+            "VALUES ('SH','600000','浦发银行','stock',current_timestamp)"
+        )
+    settings.save_research_settings(boards=["main"], exclude_st=True)
+    archived = [{**_signal("600000", 0.5), "name": "浦发银行"}]
+    assert pool._eligible_opening_buys(archived) == archived
+    store.update_instrument_names({("SH", "600000"): "*ST浦发"})
+    assert pool._eligible_opening_buys(archived) == []
+    store.update_instrument_names({("SH", "600000"): "浦发银行"})
+    assert pool._eligible_opening_buys([{**archived[0], "name": "*ST浦发"}])

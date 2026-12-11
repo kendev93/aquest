@@ -113,7 +113,7 @@ const successMessage = ref('')
 const riskTrials = ref<1_000 | 2_000 | 3_000>(3_000)
 // 最长持仓交易日数（≈ 天数×7/5 的自然日）。20 交易日 ≈ 30 自然日。
 const maxHoldDays = ref<number>(20)
-// 研究范围（板块 + 过滤 ST）：只决定哪些票参与全市场研究，改动即时保存到后端，
+// 研究范围即时保存到后端。过滤 ST 还会阻止信号和模拟盘新开仓，
 // 下次提交任务自动带上。默认三板块全开、不过滤 ST——与未保存偏好时的行为一致。
 const BOARD_OPTIONS: { id: StrategyPoolBoard; label: string }[] = [
   { id: 'main', label: '主板' },
