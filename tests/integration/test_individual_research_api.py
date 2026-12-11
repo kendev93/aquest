@@ -213,6 +213,9 @@ def test_single_security_backtest_runs_without_ranking_output(tmp_path: Path) ->
     assert payload["ranking_value"] is None
     assert payload["rank_order"] is None
     assert payload["ranking_events"] == []
+    buys = [trade for trade in payload["trades"] if trade["direction"] == "BUY"]
+    assert buys
+    assert all(trade["reason"] == "买入条件" for trade in buys)
 
 
 class FakeExitOptimizer:

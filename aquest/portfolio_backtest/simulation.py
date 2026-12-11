@@ -1192,7 +1192,7 @@ class PortfolioSimulationMixin(_PortfolioServiceState):
                     "slippage": float(slippage),
                     "pnl": 0.0,
                     "cost_basis": 0.0,
-                    "reason": "排名入选",
+                    "reason": "买入条件" if config.single_security_mode else "排名入选",
                     "rejected": False,
                 }
             )

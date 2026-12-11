@@ -52,8 +52,9 @@ def _fast_date_text(value: int) -> str:
 _MAX_CELLS = 2_000_000
 _MAX_TRADE_ROWS = 4_000_000
 
-# 原因编码：0 规则卖出、1 持有到期、2/3/4 风险退出（止损/止盈/移动止盈）、5 排名买入。
-_REASON_LABELS = ("卖出条件", "持有到期", "止损", "止盈", "移动止盈", "排名入选")
+# 原因编码：0 规则卖出、1 持有到期、2/3/4 风险退出（止损/止盈/移动止盈）、
+# 5 排名买入、6 单标的买入条件。
+_REASON_LABELS = ("卖出条件", "持有到期", "止损", "止盈", "移动止盈", "排名入选", "买入条件")
 _REASON_LABEL_SET = frozenset(_REASON_LABELS)
 _TRIGGER_NAMES = ("", "", "stop_loss", "take_profit", "trailing_stop", "")
 
@@ -758,6 +759,7 @@ def _portfolio_kernel_impl(  # noqa: PLR0913 - 内核参数即预处理后的市
                 equity_before_out = equity_before
             else:
                 equity_before_out = nan
+            buy_reason = 6 if single_security else 5
             n_trades = _record_trade(
                 t_day,
                 t_sig,
@@ -786,7 +788,7 @@ def _portfolio_kernel_impl(  # noqa: PLR0913 - 内核参数即预处理后的市
                 slip,
                 0.0,
                 0.0,
-                5,
+                buy_reason,
                 -1,
                 -1,
                 equity_before_out,
@@ -1612,7 +1614,7 @@ def _build_result(
             "cost_basis": float(t_cb[i]),
             "reason": (
                 _REASON_LABELS[reason_id]
-                if reason_id in (0, 1, 5)
+                if reason_id in (0, 1, 5, 6)
                 else _risk_trigger_label(_TRIGGER_NAMES[reason_id])
             ),
             "rejected": False,
