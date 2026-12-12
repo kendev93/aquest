@@ -22,6 +22,7 @@ from aquest.market_data.store_base import _WRITE_LOCK
 from aquest.portfolio_backtest.benchmark import curve_return
 from aquest.strategy_discovery.duckdb_job_store import DuckDbStrategyJobStore
 from aquest.strategy_discovery.job_backend import StrategyJobBackend
+from aquest.strategy_pool.research_scheduler import AUTO_RESEARCH_SETTING_KEY
 from aquest.strategy_pool.service import MarketStrategyPoolService
 from aquest.strategy_pool.signal_session import resolve_signal_session
 from aquest.strategy_pool.store import DuckDbStrategyPoolStore, Objective
@@ -473,6 +474,25 @@ def estimate_research_workload(payload: PoolJobRequest, request: Request) -> dic
 
 DEFAULT_RESEARCH_BOARDS: tuple[str, ...] = ("main", "chinext", "star")
 VALID_RESEARCH_BOARDS = frozenset(DEFAULT_RESEARCH_BOARDS)
+
+
+class AutoResearchRequest(BaseModel):
+    enabled: bool
+
+
+@router.get("/auto-research")
+def get_auto_research(request: Request) -> dict[str, object]:
+    with store_guard("自动增量更新设置暂时无法读取", include_runtime=False):
+        saved = _market_store(request).get_meta(AUTO_RESEARCH_SETTING_KEY)
+    default = getattr(request.app.state, "automatic_pool_research_default", False)
+    return {"data": {"enabled": default if saved is None else saved == "1"}}
+
+
+@router.put("/auto-research")
+def update_auto_research(payload: AutoResearchRequest, request: Request) -> dict[str, object]:
+    with store_guard("自动增量更新设置暂时无法保存", include_runtime=False):
+        _market_store(request).set_meta(AUTO_RESEARCH_SETTING_KEY, "1" if payload.enabled else "0")
+    return {"data": {"enabled": payload.enabled}}
 
 
 class ResearchSettingsRequest(BaseModel):

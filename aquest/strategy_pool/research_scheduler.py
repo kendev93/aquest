@@ -23,6 +23,9 @@ from aquest.strategy_discovery.job_store import JobOperation
 
 logger = logging.getLogger(__name__)
 
+AUTO_RESEARCH_SETTING_KEY = "pool_auto_incremental_enabled"
+HOURLY_RESEARCH_SECONDS = 3600
+
 #: 每次检查的间隔（秒）。到期节奏以天计，查得太勤只是白读库。
 RESEARCH_CHECK_INTERVAL_SECONDS = 30 * 60
 #: 两次自动提交之间的最小间隔（秒）：一天最多一次。
@@ -100,6 +103,7 @@ class PoolResearchScheduler:
         busy_retry_seconds: float = BUSY_RETRY_SECONDS,
         failure_retry_seconds: float = FAILURE_RETRY_SECONDS,
         clock: Callable[[], float] = time.monotonic,
+        enabled: Callable[[], bool] | None = None,
     ) -> None:
         self.pool_store = pool_store
         self.backend = backend
@@ -112,13 +116,14 @@ class PoolResearchScheduler:
         self.busy_retry_seconds = busy_retry_seconds
         self.failure_retry_seconds = failure_retry_seconds
         self._clock = clock
+        self._enabled = enabled or (lambda: True)
         self._next_attempt = 0.0
 
     def submit_if_due(self) -> str | None:
         """到期且有工作量时提交一次增量研究；返回任务 ID，跳过时返回 None。"""
 
         now = self._clock()
-        if now < self._next_attempt:
+        if now < self._next_attempt or not self._enabled():
             return None
         if not self.pool_store.list_entries():
             # 首次全市场研究仍由用户明确发起；调度器只维护已有的池子。
@@ -160,7 +165,7 @@ class PoolResearchScheduler:
             return None
         # 预估不持锁；提交前在写锁里重新确认没有任务抢跑，和手动提交同一把锁。
         with _WRITE_LOCK:
-            if self._busy():
+            if not self._enabled() or self._busy():
                 self._next_attempt = now + self.busy_retry_seconds
                 return None
             try:

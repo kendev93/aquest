@@ -27,6 +27,8 @@ vi.mock('../api/strategyPool', () => ({
   clearStrategyPoolOverride: vi.fn(),
   createStrategyPoolJob: vi.fn(),
   fetchResearchSettings: vi.fn(),
+  fetchAutoResearch: vi.fn().mockResolvedValue(false),
+  saveAutoResearch: vi.fn(),
   fetchPoolSignalDays: vi.fn(),
   fetchStrategyPoolEntries: vi.fn(),
   fetchStrategyPoolFocus: vi.fn(),

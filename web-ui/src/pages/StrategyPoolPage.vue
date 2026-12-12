@@ -11,6 +11,7 @@ import {
   cancelStrategyPoolJob,
   createStrategyPoolJob,
   fetchResearchSettings,
+  fetchAutoResearch,
   fetchStrategyPoolEntries,
   fetchStrategyPoolJobStats,
   fetchStrategyPoolJobs,
@@ -19,6 +20,7 @@ import {
   fetchStrategyPoolSignalGap,
   getStrategyPoolJob,
   saveResearchSettings,
+  saveAutoResearch,
   type StrategyPoolBoard,
   type StrategyPoolJobRequest,
 } from '../api/strategyPool'
@@ -945,6 +947,31 @@ function formatResearchElapsed(startedAt: number | null): string {
     .map((value) => String(value).padStart(2, '0')).join(':')
 }
 
+const autoResearch = ref(false)
+const autoResearchBusy = ref(false)
+
+async function loadAutoResearch(): Promise<void> {
+  autoResearchBusy.value = true
+  try {
+    autoResearch.value = await fetchAutoResearch()
+  } catch {
+    // 读取失败时保留现有显示，用户仍可重新设置。
+  } finally {
+    autoResearchBusy.value = false
+  }
+}
+
+async function toggleAutoResearch(): Promise<void> {
+  autoResearchBusy.value = true
+  try {
+    autoResearch.value = await saveAutoResearch(!autoResearch.value)
+  } catch (error) {
+    errorMessage.value = apiMessage(error)
+  } finally {
+    autoResearchBusy.value = false
+  }
+}
+
 async function loadResearchSettings(): Promise<void> {
   try {
     const settings = await fetchResearchSettings()
@@ -1522,6 +1549,7 @@ function apiMessage(error: unknown): string {
 
 async function initialize(): Promise<void> {
   void loadResearchSettings()
+  void loadAutoResearch()
   void loadFocus()
   const params = new URLSearchParams(window.location.search)
   searchQuery.value = params.get('search') ?? ''
@@ -1654,6 +1682,7 @@ onUnmounted(() => {
             </label>
             <button class="button-primary" data-testid="pool-start-full" :disabled="isBusy || submittingTask" @click="startFullResearch(true)">清空并重建全市场</button>
             <button class="button-secondary" data-testid="pool-start-incremental" :disabled="isBusy || submittingTask" @click="startFullResearch(false)">增量更新策略池</button>
+            <button type="button" class="button-secondary" role="switch" :aria-checked="autoResearch" :disabled="autoResearchBusy" data-testid="pool-auto-research" @click="toggleAutoResearch">每小时自动更新：{{ autoResearch ? '开' : '关' }}</button>
             <small v-if="researchEstimateText" class="research-estimate" data-testid="pool-research-estimate" :title="researchEstimateTitle">{{ researchEstimateText }}</small>
             <label class="signal-refresh-option" title="默认只刷新当前目标；勾选后同时刷新年化与夏普两套信号，耗时约翻倍">
               <input v-model="refreshBothObjectives" type="checkbox" data-testid="pool-refresh-both-objectives" :disabled="isBusy || submittingTask" />

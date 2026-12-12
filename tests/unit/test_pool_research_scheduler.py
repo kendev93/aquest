@@ -291,3 +291,32 @@ def test_submits_when_only_part_of_the_pool_is_pending() -> None:
 
     assert scheduler.submit_if_due() == "job-1"
     assert len(backend.calls) == 1
+
+
+def test_hourly_switch_skips_busy_slot_without_catching_up() -> None:
+    enabled = [False]
+    clock = [0.0]
+    backend = _Backend([{"operation": "market_strategy_pool_tracking"}])
+    service = _Service(pending=1)
+    scheduler = PoolResearchScheduler(
+        _Store(),
+        backend,
+        _Runner(),
+        lambda: service,
+        enabled=lambda: enabled[0],
+        clock=lambda: clock[0],
+        busy_retry_seconds=3600,
+        min_interval_seconds=3600,
+    )
+    assert scheduler.submit_if_due() is None
+    assert not service.payloads
+    enabled[0] = True
+    assert scheduler.submit_if_due() is None
+    backend.active.clear()
+    clock[0] = 3599
+    assert scheduler.submit_if_due() is None
+    clock[0] = 3600
+    assert scheduler.submit_if_due() == "job-1"
+    clock[0] = 7200
+    enabled[0] = False
+    assert scheduler.submit_if_due() is None

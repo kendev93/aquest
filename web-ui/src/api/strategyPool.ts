@@ -121,6 +121,18 @@ export async function fetchStrategyPoolJobStats(): Promise<StrategyPoolJobStats>
   return response.data
 }
 
+export async function fetchAutoResearch(): Promise<boolean> {
+  const response = await request<{ data: { enabled: boolean } }>(`${API_BASE}/auto-research`)
+  return response.data.enabled
+}
+
+export async function saveAutoResearch(enabled: boolean): Promise<boolean> {
+  const response = await request<{ data: { enabled: boolean } }>(`${API_BASE}/auto-research`, {
+    method: 'PUT', body: JSON.stringify({ enabled }),
+  })
+  return response.data.enabled
+}
+
 export async function fetchResearchSettings(): Promise<StrategyPoolResearchSettings> {
   const response = await request<{ data: StrategyPoolResearchSettings }>(
     `${API_BASE}/research-settings`,

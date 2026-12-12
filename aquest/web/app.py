@@ -65,7 +65,11 @@ from aquest.strategy_discovery.job_sweeper import StaleJobSweeper
 from aquest.strategy_discovery.resources import resolve_discovery_workers
 from aquest.strategy_discovery.service import StrategyDiscoveryService
 from aquest.strategy_fitness.service import StrategyFitnessService
-from aquest.strategy_pool.research_scheduler import PoolResearchScheduler
+from aquest.strategy_pool.research_scheduler import (
+    AUTO_RESEARCH_SETTING_KEY,
+    HOURLY_RESEARCH_SECONDS,
+    PoolResearchScheduler,
+)
 from aquest.strategy_pool.service import MarketStrategyPoolService
 from aquest.strategy_pool.simulations import PoolSimulations
 from aquest.strategy_pool.store import DuckDbStrategyPoolStore
@@ -434,9 +438,13 @@ def create_app(
                     selected_store, selected_strategy_backend, selected_runner
                 ).run()
             )
-        # 到期策略的自动增量研究跟着自动行情同步走：没有新行情时不重研，
-        # 有任务在跑时调度器自己会让路；首次全市场研究仍由用户手动发起。
-        if owns_runner and selected_auto_sync_enabled and selected_pool_research_enabled:
+
+        def automatic_pool_research_enabled() -> bool:
+            saved = selected_store.get_meta(AUTO_RESEARCH_SETTING_KEY)
+            return selected_pool_research_enabled if saved is None else saved == "1"
+
+        app.state.automatic_pool_research_default = selected_pool_research_enabled
+        if owns_runner and pool_research_enabled is not False:
             pool_research_task = asyncio.create_task(
                 PoolResearchScheduler(
                     selected_strategy_pool_store,
@@ -447,6 +455,12 @@ def create_app(
                         adapter=cast(BatchMarketDataAdapter, selected_adapter),
                         pool_store=selected_strategy_pool_store,
                     ),
+                    enabled=automatic_pool_research_enabled,
+                    check_interval_seconds=HOURLY_RESEARCH_SECONDS,
+                    min_interval_seconds=HOURLY_RESEARCH_SECONDS,
+                    idle_interval_seconds=HOURLY_RESEARCH_SECONDS,
+                    busy_retry_seconds=HOURLY_RESEARCH_SECONDS,
+                    failure_retry_seconds=HOURLY_RESEARCH_SECONDS,
                     research_params_loader=(
                         selected_strategy_job_store.latest_full_research_payload
                     ),

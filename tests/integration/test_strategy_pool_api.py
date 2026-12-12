@@ -1346,3 +1346,15 @@ def test_pool_entry_batch_rolls_back_when_a_later_entry_is_invalid(tmp_path) -> 
     pool.persist_worker_entries([first, second], source_job_id="batch")
     assert pool.get("SH", "600000") is not None
     assert pool.get("SZ", "000001") is not None
+
+
+def test_auto_research_switch_is_persisted_separately_from_scope(tmp_path):
+    store = _store(tmp_path)
+    app = create_app(market_data_store=store, auto_sync_enabled=False, pool_research_enabled=False)
+    url = "/api/v1/strategy-pool/auto-research"
+    with TestClient(app) as client:
+        assert client.get(url).json()["data"] == {"enabled": False}
+        assert client.put(url, json={"enabled": True}).json()["data"] == {"enabled": True}
+        assert client.get(url).json()["data"] == {"enabled": True}
+        assert client.put(url, json={"enabled": False}).json()["data"] == {"enabled": False}
+    assert store.get_meta("pool_auto_incremental_enabled") == "0"
