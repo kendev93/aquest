@@ -1,4 +1,5 @@
 import json
+from datetime import datetime, timezone
 
 import numpy as np
 import pandas as pd
@@ -605,3 +606,22 @@ def test_snapshot_reuse_requires_same_date_revision_and_engine() -> None:
         },
     }
     assert not _snapshot_reusable(partial, "rev-1", "2026-10-19")
+
+
+def test_versions_before_uses_old_strategy_when_replaced_at_cutoff(tmp_path):
+    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    cutoff = datetime(2026, 12, 11, 1, 15, tzinfo=timezone.utc)
+    with store.state_write_transaction() as con:
+        con.execute(
+            """
+            INSERT INTO pool_tracking_versions
+                 (version_id, market, code, objective, source, signature, candidate_json,
+                  created_at, stopped_at, is_current, updated_at)
+            VALUES ('old','SZ','000001','annual_return','automatic','a','{}',?, ?,FALSE,?),
+                   ('new','SZ','000001','annual_return','automatic','b','{}',?,NULL,TRUE,?)
+            """,
+            ["2026-12-10T10:00:00+00:00", *[cutoff.isoformat()] * 4],
+        )
+    assert [row["version_id"] for row in PoolTrackingStore(store).versions_before(cutoff)] == [
+        "old"
+    ]

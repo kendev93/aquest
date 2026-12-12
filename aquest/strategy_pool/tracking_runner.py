@@ -17,7 +17,8 @@ from concurrent.futures import (
     wait,
 )
 from contextlib import ExitStack
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
+from datetime import time as day_time
 from typing import Any, TypeVar, cast
 from zoneinfo import ZoneInfo
 
@@ -46,6 +47,7 @@ from .resources import (
     memory_status,
     pool_worker_cap,
 )
+from .signal_session import execution_cutoff
 from .store import DuckDbStrategyPoolStore
 from .tracking import account_summary, replay_account
 from .tracking_store import ENGINE_VERSION, OBJECTIVES, PoolTrackingStore, encode_snapshot
@@ -422,7 +424,16 @@ class PoolTrackingRunner:
                 "phase_label": "读取策略版本，检查行情与快照",
             },
         )
-        all_versions = _read_with_retry(self.tracks.current_versions)
+        historical = payload.get("replayed") is True and isinstance(payload.get("as_of_date"), str)
+        if historical:
+            signal_day = date.fromisoformat(payload["as_of_date"])
+            cutoff = _read_with_retry(lambda: execution_cutoff(self.store, signal_day))
+            cutoff = cutoff or datetime.combine(signal_day + timedelta(days=1), day_time.min)
+            cutoff = cutoff.replace(tzinfo=ZoneInfo("Asia/Shanghai"))
+            all_versions = _read_with_retry(lambda: self.tracks.versions_before(cutoff))
+        else:
+            all_versions = _read_with_retry(self.tracks.current_versions)
+
         selected_goal = str(payload.get("objective") or "annual_return")
         # False = 只刷当前目标（默认的手动刷新）；None/True 兼容旧任务，双目标都刷。
         single_objective = payload.get("dual_objectives") is False
@@ -434,7 +445,9 @@ class PoolTrackingRunner:
         names = _read_with_retry(lambda: self._instrument_names(all_versions))
         settings = _read_with_retry(DuckDbStrategyPoolStore(self.store).read_research_settings)
         exclude_st = (settings or {}).get("exclude_st") is True
-        benchmarks, research_ends = _read_with_retry(lambda: self._entry_context(all_versions))
+        benchmarks, research_ends = (
+            ({}, {}) if historical else _read_with_retry(lambda: self._entry_context(all_versions))
+        )
         pool_total = len(all_versions)
         results: dict[str, dict[str, Any]] = {
             goal: dict(
@@ -476,6 +489,12 @@ class PoolTrackingRunner:
 
         groups: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
         selected_ids = payload.get("version_ids")
+        if historical and payload.get("market") and payload.get("code"):
+            selected_ids = {
+                v["version_id"]
+                for v in versions
+                if v["market"] == payload["market"] and v["code"] == payload["code"]
+            }
         if selected_ids is None and single_objective:
             # 单目标全市场扫描也走「只处理选中版本」的路径：另一目标由下面的
             # 缓存摘要补全，不重放、不覆盖它的信号归档。
@@ -541,6 +560,8 @@ class PoolTrackingRunner:
             """上一份检查点的压缩块：窗口里没有再补一批（正常就是接下来要用的那几只）。"""
 
             nonlocal blob_cursor
+            if historical:
+                return None
             if version_id in blob_window:
                 return blob_window.pop(version_id)
             chunk_ids = replay_ids[blob_cursor : blob_cursor + SNAPSHOT_PREFETCH]
@@ -751,13 +772,14 @@ class PoolTrackingRunner:
             failed += len(group)
             for v in group:
                 try:
-                    writer(
-                        dict(
-                            version_id=v["version_id"],
-                            signature=v["signature"],
-                            error=message,
+                    if not historical:
+                        writer(
+                            dict(
+                                version_id=v["version_id"],
+                                signature=v["signature"],
+                                error=message,
+                            )
                         )
-                    )
                 except Exception:
                     logger.exception(
                         "无法记录策略追踪失败状态 version_id=%s",
@@ -771,6 +793,11 @@ class PoolTrackingRunner:
         def apply_snapshot(group: list[dict[str, Any]], blob: str, summary: dict[str, Any]) -> None:
             nonlocal completed, failed, skipped
             for v in group:
+                if historical:
+                    if is_applied(v):
+                        project(v, summary)
+                    completed += 1
+                    continue
                 entry = dict(
                     version_id=v["version_id"],
                     signature=v["signature"],

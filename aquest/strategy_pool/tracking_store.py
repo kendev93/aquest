@@ -419,6 +419,15 @@ class PoolTrackingStore:
             [datetime.now(timezone.utc).isoformat()],
         )
 
+    def versions_before(self, cutoff: datetime) -> list[dict[str, Any]]:
+        """Versions in force immediately before the execution cutoff."""
+        return self._query(
+            "WHERE CAST(created_at AS TIMESTAMPTZ) < ? "
+            "AND (stopped_at IS NULL OR CAST(stopped_at AS TIMESTAMPTZ) >= ?) "
+            "ORDER BY market,code,objective,source,created_at,version_id",
+            [cutoff, cutoff],
+        )
+
     def current_versions(self, *, with_candidate: bool = True) -> list[dict[str, Any]]:
         return self._query(
             "WHERE is_current ORDER BY market,code,objective,source", with_candidate=with_candidate
