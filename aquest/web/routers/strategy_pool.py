@@ -639,28 +639,38 @@ def delete_focus_group(group_id: str, request: Request) -> dict[str, object]:
 
 
 @router.get("/signals/gap")
-def signal_gap(request: Request) -> dict[str, object]:
-    """最新扫描日之前、两个目标都还没有归档的已收盘交易日。"""
+def signal_gap(
+    request: Request, objective: Literal["annual_return", "sharpe"] | None = None
+) -> dict[str, object]:
+    """查指定目标的历史缺口；未指定时检查两个目标。"""
 
     with store_guard("暂时无法读取信号缺口"):
         store = _market_store(request)
         latest = resolve_signal_session(store).scanned
         if latest is None:
             return {"data": {"days": [], "latest": None}}
+        predicate = " WHERE objective = ?" if objective else ""
+        parameters = [objective] if objective else []
+        required = 1 if objective else 2
         with store.state_read_session() as connection:
             last_rows = connection.execute(
-                "SELECT objective, MAX(trade_date) FROM pool_simulation_signals GROUP BY objective"
+                "SELECT objective, MAX(trade_date) FROM pool_simulation_signals"
+                + predicate
+                + " GROUP BY objective",
+                parameters,
             ).fetchall()
             covered_rows = connection.execute(
                 "SELECT trade_date, COUNT(DISTINCT objective) FROM pool_simulation_signals"
-                " GROUP BY trade_date"
+                + predicate
+                + " GROUP BY trade_date",
+                parameters,
             ).fetchall()
         last_days = [
             row[1] if isinstance(row[1], date) else date.fromisoformat(str(row[1])[:10])
             for row in last_rows
             if row[1] is not None
         ]
-        if len(last_days) < 2:
+        if len(last_days) < required:
             return {"data": {"days": [], "latest": latest.isoformat()}}
         covered_through = min(last_days)
         covered = {
@@ -672,7 +682,7 @@ def signal_gap(request: Request) -> dict[str, object]:
         days = [
             day.isoformat()
             for day in store.read_completed_trading_dates()
-            if covered_through < day < latest and covered.get(day, 0) < 2
+            if covered_through < day < latest and covered.get(day, 0) < required
         ]
         return {
             "data": {

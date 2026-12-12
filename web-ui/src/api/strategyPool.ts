@@ -60,8 +60,8 @@ export interface StrategyPoolSignalGap {
 }
 
 /** 最新扫描日之前、两个目标都还没有归档的已收盘交易日。 */
-export async function fetchStrategyPoolSignalGap(): Promise<StrategyPoolSignalGap> {
-  const response = await request<{ data: StrategyPoolSignalGap }>(`${API_BASE}/signals/gap`)
+export async function fetchStrategyPoolSignalGap(objective?: StrategyPoolObjective): Promise<StrategyPoolSignalGap> {
+  const response = await request<{ data: StrategyPoolSignalGap }>(`${API_BASE}/signals/gap${objective ? `?objective=${objective}` : ''}`)
   return response.data
 }
 

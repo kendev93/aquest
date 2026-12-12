@@ -606,6 +606,25 @@ def test_signal_gap_lists_unarchived_sessions_and_accepts_replay_date(tmp_path):
         assert gap["days"] == ["2026-11-24", "2026-11-25"]
         assert gap["latest"] == "2026-11-26"
         assert gap["covered_through"] == "2026-11-23"
+        with store.state_write_transaction() as connection:
+            connection.execute(
+                "INSERT INTO pool_simulation_signals VALUES (?, ?, ?, ?, ?)",
+                [
+                    date(2026, 11, 24),
+                    "annual_return",
+                    "annual-only",
+                    "{}",
+                    datetime(2026, 11, 24, 16),
+                ],
+            )
+        gap_url = "/api/v1/strategy-pool/signals/gap"
+        assert client.get(gap_url, params={"objective": "annual_return"}).json()["data"][
+            "days"
+        ] == ["2026-11-25"]
+        assert client.get(gap_url, params={"objective": "sharpe"}).json()["data"]["days"] == [
+            "2026-11-24",
+            "2026-11-25",
+        ]
 
         response = client.post(
             "/api/v1/strategy-pool/jobs",

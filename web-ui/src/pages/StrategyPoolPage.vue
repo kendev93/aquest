@@ -1137,7 +1137,7 @@ async function startManualSignalScan(): Promise<void> {
   let gapDays: string[] = []
   let latest: string | null = null
   try {
-    const gap = await fetchStrategyPoolSignalGap()
+    const gap = await fetchStrategyPoolSignalGap(refreshBothObjectives.value ? undefined : objective.value ?? undefined)
     if (Array.isArray(gap.days)) gapDays = gap.days
     latest = gap.latest
   } catch {
