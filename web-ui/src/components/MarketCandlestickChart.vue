@@ -314,7 +314,11 @@ function beginPan(event: PointerEvent): void {
   dragStartPan = windowStart.value
   suppressNextClick = false
   const target = event.currentTarget as SVGElement | null
-  target?.setPointerCapture?.(event.pointerId)
+  try {
+    target?.setPointerCapture?.(event.pointerId)
+  } catch {
+    // 合成事件、元素已卸载或指针已失效时浏览器会拒绝捕获；拖动仍可继续。
+  }
 }
 
 function movePan(event: PointerEvent): void {
@@ -327,7 +331,13 @@ function movePan(event: PointerEvent): void {
 
 function endPan(event: PointerEvent): void {
   const target = event.currentTarget as SVGElement | null
-  target?.releasePointerCapture?.(event.pointerId)
+  try {
+    if (target?.hasPointerCapture?.(event.pointerId)) {
+      target.releasePointerCapture(event.pointerId)
+    }
+  } catch {
+    // 指针已失效或元素已卸载时忽略释放失败。
+  }
   dragStartX = null
 }
 

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 
@@ -54,6 +54,11 @@ describe('MarketCandlestickChart', () => {
     expect(wrapper.get('[data-testid="market-chart-note"]').text()).toContain('第 81–300 根')
 
     const surface = wrapper.get('[data-testid="market-chart-pan-surface"]')
+    // jsdom 不维护真实指针状态，setPointerCapture 会抛 InvalidStateError；
+    // 拖动逻辑不依赖指针捕获，测试里用空实现替代。
+    surface.element.setPointerCapture = vi.fn()
+    surface.element.releasePointerCapture = vi.fn()
+    surface.element.hasPointerCapture = vi.fn(() => true)
     await firePointer(surface.element, 'pointerdown', 100, 1)
     await firePointer(surface.element, 'pointermove', 500, 1)
     await firePointer(surface.element, 'pointerup', 500, 1)
