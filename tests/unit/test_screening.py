@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from aquest.adapters.local_day_adapter import StockRef
+from aquest.market_data.models import StockRef
 from aquest.screening.engine import ScanOutcome, ScreenEngine, combine_matches
 from aquest.screening.models import ScanConfig
 

@@ -1,7 +1,7 @@
 """全量重刷（先删后下）的接口测试。
 
 常规同步只补最新一段、全量补齐只补已有区间之外的缺口，中间写歪的那段两个入口
-都覆盖不到——尤其本地导入的行永久压过在线行。重刷的价值就在"删干净再整段下"，
+都覆盖不到——尤其是历史上通过本地写入的行。重刷的价值就在"删干净再整段下"，
 所以断言都钉在**删除确实发生了、并且删掉的位置能被在线行重新写上**。
 """
 
@@ -134,7 +134,7 @@ def _wait(client: TestClient, job_id: str) -> dict[str, object]:
 
 
 def test_refresh_deletes_stored_bars_before_redownloading(tmp_path: Path) -> None:
-    """重刷的核心：本地导入的行被清掉，原来被它们压住的位置能重新写进在线行。"""
+    """重刷的核心：历史本地写入的行被清掉，原来被它们压住的位置能重新写进在线行。"""
 
     with _client(tmp_path, {"600000": [20.0, 21.0]}) as (client, service):
         store = client.app.state.market_data_store

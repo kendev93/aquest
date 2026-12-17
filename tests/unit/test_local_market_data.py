@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from aquest.adapters.local_day_adapter import StockRef
+from aquest.market_data.models import StockRef
 from aquest.market_data.service import LocalMarketDataService
 
 
@@ -76,7 +76,7 @@ class FakeMarketDataAdapter:
 def test_lists_local_instruments_with_pagination_and_summary() -> None:
     service = LocalMarketDataService(FakeMarketDataAdapter())
 
-    page = service.list_instruments("/data/vipdoc", market="SH", keyword="600", page=2, page_size=1)
+    page = service.list_instruments(market="SH", keyword="600", page=2, page_size=1)
 
     assert page.total == 2
     assert page.pages == 2
@@ -91,7 +91,7 @@ def test_lists_local_instruments_with_pagination_and_summary() -> None:
 def test_lists_local_instruments_by_chinese_name() -> None:
     service = LocalMarketDataService(FakeMarketDataAdapter())
 
-    page = service.list_instruments("/data/vipdoc", keyword="浦发")
+    page = service.list_instruments(keyword="浦发")
 
     assert page.total == 1
     assert page.items[0].code == "600000"
@@ -130,9 +130,7 @@ def test_lists_data_bearing_instruments_first_from_persisted_summary() -> None:
             del ref
             raise AssertionError("列表摘要不应重新读取每个标的的全部 K 线")
 
-    page = LocalMarketDataService(SummaryOnlyAdapter()).list_instruments(
-        "/data/vipdoc", page=1, page_size=2
-    )
+    page = LocalMarketDataService(SummaryOnlyAdapter()).list_instruments(page=1, page_size=2)
 
     assert [item.code for item in page.items] == ["600519", "000001"]
     assert page.items[0].bars == 807
@@ -144,15 +142,14 @@ def test_builds_daily_monthly_and_yearly_chart_data_with_indicators() -> None:
     service = LocalMarketDataService(FakeMarketDataAdapter())
 
     daily = service.get_chart(
-        "/data/vipdoc",
         "SH",
         "600000",
         period="daily",
         start_date=date(2024, 1, 1),
         end_date=date(2024, 3, 31),
     )
-    monthly = service.get_chart("/data/vipdoc", "SH", "600000", period="monthly")
-    yearly = service.get_chart("/data/vipdoc", "SH", "600000", period="yearly")
+    monthly = service.get_chart("SH", "600000", period="monthly")
+    yearly = service.get_chart("SH", "600000", period="yearly")
 
     assert daily.period == "daily"
     assert daily.data_start == "2024-01-01"
@@ -177,7 +174,6 @@ def test_builds_requested_formula_indicator_panels_from_full_daily_history() -> 
     service = LocalMarketDataService(FakeMarketDataAdapter())
 
     chart = service.get_chart(
-        "/data/vipdoc",
         "SH",
         "600000",
         period="daily",
@@ -201,4 +197,4 @@ def test_rejects_unknown_or_empty_local_instrument() -> None:
     service = LocalMarketDataService(FakeMarketDataAdapter())
 
     with pytest.raises(ValueError, match="找不到本地行情"):
-        service.get_chart("/data/vipdoc", "SH", "601999")
+        service.get_chart("SH", "601999")

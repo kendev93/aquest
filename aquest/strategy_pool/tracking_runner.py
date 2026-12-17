@@ -261,7 +261,7 @@ def _replay_batch(
 def _snapshot_reusable(version: Mapping[str, Any], revision: str | None, target_date: str) -> bool:
     """行情日、数据修订与回放引擎都没变时，上一份快照就是这一轮的结果。
 
-    只比日期不够：同一天的数据被修正（本地导入/全量刷新）时修订号会变，必须重放。
+    只比日期不够：同一天的数据被修正（全量重刷）时修订号会变，必须重放。
     旧快照没有修订号/引擎版本，第一次扫描重放一遍后写入摘要，之后才可复用。
     """
 

@@ -1,7 +1,4 @@
-"""Read-only endpoints over a local vipdoc tree.
-
-这些接口不碰行情库，直接读宿主机挂载进来的 .day 文件，用于导入前的预览。
-"""
+"""本地行情库的只读浏览接口（品种列表与 K 线图）。"""
 
 from __future__ import annotations
 
@@ -16,7 +13,7 @@ from fastapi.responses import JSONResponse
 from aquest.market_data.service import ChartPeriod
 from aquest.market_data.store import MarketDataStoreError
 
-from ._shared import _local_service, _resolved_vipdoc_path
+from ._shared import _local_service
 
 router = APIRouter(tags=["market-data"])
 logger = logging.getLogger(__name__)
@@ -53,7 +50,6 @@ def local_instruments(
 ) -> dict[str, object] | JSONResponse:
     try:
         result = _local_service(request).list_instruments(
-            _resolved_vipdoc_path(None),
             market=market,
             keyword=keyword,
             page=page,
@@ -91,7 +87,6 @@ def local_market_bars(
     try:
         if requested_formula_ids:
             result = _local_service(request).get_chart(
-                _resolved_vipdoc_path(None),
                 market,
                 code,
                 period=period,
@@ -101,7 +96,6 @@ def local_market_bars(
             )
         else:
             result = _local_service(request).get_chart(
-                _resolved_vipdoc_path(None),
                 market,
                 code,
                 period=period,

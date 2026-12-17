@@ -6,9 +6,7 @@
 
 from __future__ import annotations
 
-import os
 from datetime import date
-from threading import Lock
 from typing import Protocol, cast
 
 from fastapi import HTTPException, Request, status
@@ -24,10 +22,7 @@ from aquest.adapters.market_sync import (
 from aquest.indicators.cache import IndicatorCache
 from aquest.indicators.precompute import IndicatorPrecomputeService
 from aquest.market_data.auto_sync import MARKET_SYNC_JOB_DESCRIPTIONS
-from aquest.market_data.local_adapter import map_host_path
-from aquest.market_data.local_import import LocalDayImportService
 from aquest.market_data.models import DataStoreStatus, MarketCode, stored_end_year
-from aquest.market_data.paths import ensure_local_path
 from aquest.market_data.service import (
     ChartPeriod,
     LocalInstrumentPage,
@@ -60,7 +55,6 @@ class MarketSyncService(Protocol):
 class LocalMarketDataServiceLike(Protocol):
     def list_instruments(
         self,
-        vipdoc_path: str,
         *,
         market: str,
         keyword: str,
@@ -70,7 +64,6 @@ class LocalMarketDataServiceLike(Protocol):
 
     def get_chart(
         self,
-        vipdoc_path: str,
         market: MarketCode,
         code: str,
         *,
@@ -99,22 +92,6 @@ def _store(request: Request) -> MarketDataStore:
 
 def _market_status(request: Request) -> DataStoreStatus:
     return resolve_market_status(request)
-
-
-_LOCAL_IMPORT_LOCK = Lock()
-
-
-def _local_import_service(request: Request) -> LocalDayImportService:
-    """优先用 create_app 装配好的实例；兼容非标准 app 时也在锁内懒建一次。"""
-
-    service = getattr(request.app.state, "local_day_import_service", None)
-    if service is None:
-        with _LOCAL_IMPORT_LOCK:
-            service = getattr(request.app.state, "local_day_import_service", None)
-            if service is None:
-                service = LocalDayImportService(_store(request))
-                request.app.state.local_day_import_service = service
-    return cast(LocalDayImportService, service)
 
 
 def _precomputer(request: Request) -> IndicatorPrecomputeService:
@@ -155,13 +132,6 @@ def _stored_end_year(status: DataStoreStatus) -> int | None:
     """Calendar year of the newest stored bar, or None when the store is empty."""
 
     return stored_end_year(status)
-
-
-def _resolved_vipdoc_path(vipdoc_path: str | None) -> str:
-    raw = vipdoc_path or os.getenv("AQUEST_VIPDOC_PATH") or "/data/vipdoc"
-    # 目录来自浏览器：映射到容器挂载点之后仍要落在允许的根目录内，
-    # 否则一个 `/etc` 就能让后端递归遍历并尝试导入整盘。
-    return str(ensure_local_path(map_host_path(raw), what="行情目录"))
 
 
 def _reject_duplicate_market_job(runner: ScreenJobRunner) -> None:

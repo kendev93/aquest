@@ -2,7 +2,7 @@
 
 ## Project Structure
 
-`aquest/` contains the Python backend, organized by domain; `aquest/web/` holds FastAPI setup, routers, and schemas. Backend tests live in `tests/unit/` and `tests/integration/`. The Vue 3 frontend is in `web-ui/src/`, with component and page tests beside their files and Playwright specs in `web-ui/e2e/`. Shared build, verification, packaging, and maintenance commands are under `scripts/`; product and architecture notes are under `docs/`. Local market files belong in `data/vipdoc/` and must not be committed.
+`aquest/` contains the Python backend, organized by domain; `aquest/web/` holds FastAPI setup, routers, and schemas. Backend tests live in `tests/unit/` and `tests/integration/`. The Vue 3 frontend is in `web-ui/src/`, with component and page tests beside their files and Playwright specs in `web-ui/e2e/`. Shared build, verification, packaging, and maintenance commands are under `scripts/`; product and architecture notes are under `docs/`.
 
 ## Build, Run, and Verify
 

@@ -12,11 +12,11 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from aquest.adapters.local_day_adapter import StockRef
 from aquest.formulas.custom import parse_formula
 from aquest.individual_research.service import _report_metrics
 from aquest.jit import fast_sim_stats
 from aquest.market_data.adjustment import CorporateAction, compute_factor_ratio
+from aquest.market_data.models import StockRef
 from aquest.portfolio_backtest.context import SortedDateIndex
 from aquest.portfolio_backtest.models import (
     PortfolioBacktestConfig,

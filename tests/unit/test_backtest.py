@@ -8,9 +8,9 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from aquest.adapters.local_day_adapter import StockRef
 from aquest.backtest.models import BacktestConfig
 from aquest.backtest.service import BacktestService
+from aquest.market_data.models import StockRef
 from aquest.screening.models import ScreenCondition
 from aquest.screening.rules import RuleGroup
 

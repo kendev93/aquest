@@ -191,23 +191,6 @@ python -m pip install -e ".[dev,catalog]"
 
 没装也能正常启动，只是目录会退回东方财富——**而那个接口目前是封禁状态，所以表现是「同步成功但拿不到新标的」**，日志里会有明确告警。Docker 镜像已默认安装。
 
-## 导入通达信本地日线（可选）
-
-容器自带行情同步能力，不依赖任何外部行情软件；这一节只在你想用通达信已下载的日线做覆盖或补全时才需要。
-
-在通达信里执行「盘后数据下载」下载日线，然后把 vipdoc 目录挂进容器：
-
-```bash
-TDX_VIPDOC_PATH=/你的/通达信/vipdoc docker compose \
-  -f docker-compose.yml -f docker-compose.tdx.yml up -d
-docker compose build backend && docker compose \
-  -f docker-compose.yml -f docker-compose.tdx.yml up -d
-```
-
-也可以只挂上级目录 `TDX_HOST_ROOT=...`（挂到容器内 `/host`），之后在页面上填 `/host` 下的任意子路径即可。后端跑在容器里，只能看到已挂载的路径，直接填电脑上的原始目录是找不到的。
-
-之后在「本地行情」页（`/market-data`）点「自动检测」，找到的目录会自动填入；导入按同一只股票同一天覆盖库里已有的行情，目录里没有的日期保持原样。
-
 ## 清理历史库里的非股票数据
 
 代码层面已经不再接受 ETF/基金、指数、债券和 B 股，但**升级前同步进来的旧数据还留在库里**。用下面这个脚本清掉（默认只体检，不会改数据；建议先停 backend 避免并发写入）：

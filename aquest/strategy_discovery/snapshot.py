@@ -29,8 +29,8 @@ from aquest.market_data.adapter import (
     parse_universe_code,
 )
 from aquest.market_data.adjustment import mark_adjusted
+from aquest.market_data.classification import classify_board
 from aquest.market_data.dates import parse_iso_date
-from aquest.market_data.day_format import classify_board
 from aquest.market_data.models import InstrumentBoard, InstrumentType, MarketCode, StockRef
 from aquest.market_data.store import MarketDataStore
 from aquest.portfolio_backtest.context import SortedDateIndex

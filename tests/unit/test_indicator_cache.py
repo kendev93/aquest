@@ -11,7 +11,6 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from aquest.adapters.local_day_adapter import StockRef
 from aquest.backtest.models import BacktestConfig
 from aquest.backtest.service import BacktestService
 from aquest.formulas.custom import evaluate_custom_formula, parse_formula
@@ -23,6 +22,7 @@ from aquest.indicators.precompute import (
     _year_windows,
 )
 from aquest.market_data.adapter import StoreMarketDataAdapter
+from aquest.market_data.models import StockRef
 from aquest.market_data.store import MarketDataStore
 from aquest.market_data.store_indicator_cache import _fingerprint_matches_revision
 from aquest.portfolio_backtest.models import PortfolioBacktestConfig

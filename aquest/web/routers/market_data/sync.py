@@ -1,7 +1,7 @@
 """Online market-data synchronization endpoints.
 
 同步、回填、兼容别名 ``/sync`` 共用 ``_create_sync_job``：这条路径只走在线
-通道和本地行情库，本地 vipdoc 导入在 ``local_import`` 里另有一套。
+通道和本地行情库。
 """
 
 from __future__ import annotations
@@ -62,7 +62,7 @@ from .precompute import submit_precompute_job
 router = APIRouter(tags=["market-data"])
 logger = logging.getLogger(__name__)
 
-#: 重刷要删掉两种写入来源：本地导入的行永久压过在线行，只删 online 覆盖不到它们。
+#: 重刷要删掉两种写入来源：历史通过本地写入的行不会被 online 覆盖，必须一并清理。
 _BAR_SOURCES = ("online", "local")
 #: 结果里只点名前几只"删了没补回来"的标的，全列会淹掉整份报告。
 _EMPTY_REPORT_LIMIT = 20
@@ -399,7 +399,7 @@ def _already_covered_session(
     if stamp is None or not stamp.usable_for(session=session, scope=scope):
         return None
     if stamp.instruments != status.instrument_count:
-        # 记号只能说明「那个范围跑过一轮」，管不了记号之后库里又多了标的：本地导入或
+        # 记号只能说明「那个范围跑过一轮」，管不了记号之后库里又多了标的：刚入库的
         # 刚入库的新票没有那天的数据，必须放行下载，否则它们永远补不上。
         return None
     return {

@@ -119,13 +119,13 @@ E2E 通过 Playwright 路由模拟 API，不需要真实行情数据库；真实
 ## 配置与数据安全
 
 - `.env.example` 是配置项的唯一参考，新增配置必须同步更新它；
-- **不要提交**：密钥与 token、本地数据库文件、导入的行情数据、缓存、构建产物（`data/vipdoc/` 下的本地行情文件一律不入库）；
+- **不要提交**：密钥与 token、本地数据库文件、导入的行情数据、缓存、构建产物；
 - 涉及 schema 的改动需要说明迁移与备份影响，并补充回归覆盖。
 
 ## 改动在线数据接口时
 
 1. 需要调整在线行情接口时，先读 [docs/upstream-api-audit.md](docs/upstream-api-audit.md)；
-2. 修改 `.day` 系数、字段或 PostgreSQL schema 时，先补幂等初始化逻辑和回归测试；
+2. 修改行情字段或 PostgreSQL schema 时，先补幂等初始化逻辑和回归测试；
 3. 运行后端公式、导入、协议、回测和 API 集成测试；
 4. 运行前端 typecheck/build 及 E2E；
 5. 检查 `git diff`，确认没有绝对路径依赖、密钥、临时文件或数据库文件。

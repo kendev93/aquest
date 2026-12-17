@@ -18,7 +18,7 @@ from typing import get_args
 import numpy as np
 import pandas as pd
 
-from .day_format import classify_board
+from .classification import classify_board
 from .models import (
     BacktestHistoryType,
     DataStoreStatus,
@@ -58,7 +58,7 @@ _APP_DATA_DIR_NAME = ".aquest"
 #: 计算用事件表派生出的复权价，成交、股数、整手、涨跌停与实时对齐一律用真实价。
 DEFAULT_PRICE_BASIS = "raw"
 
-#: 行情保留的统一起点，下载、本地导入与"全历史"预设共用一个值。
+#: 行情保留的统一起点，下载与"全历史"预设共用一个值。
 HISTORY_START = date(2015, 1, 1)
 
 #: 研究窗口的统一起点：回测、寻优、基准都从这里起跑。
@@ -354,7 +354,7 @@ class _StoreBase:
                 "amount": normalized["amount"].astype(float),
                 "source": source,
                 "provider": provider or ("local" if source == "local" else "tdx"),
-                # 口径默认统一为 raw（不复权）。在线下载与本地 vipdoc 导入现在同
+                # 口径默认统一为 raw（不复权）。
                 # 口径，所以测试/工具播种的数据也能被默认读取路径看到；确有其它口
                 # 径的本地文件时可显式传 price_basis。复权不在这里做，也不落盘。
                 "price_basis": price_basis or DEFAULT_PRICE_BASIS,

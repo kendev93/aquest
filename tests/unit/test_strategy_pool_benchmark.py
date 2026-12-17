@@ -14,9 +14,9 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from aquest.adapters.local_day_adapter import StockRef
 from aquest.individual_research.models import IndividualResearchConfig
 from aquest.market_data.adjustment import CorporateAction, compute_factor_ratio
+from aquest.market_data.models import StockRef
 from aquest.strategy_pool.service import (
     BENCHMARK_CALIBER_VERSION,
     _symbol_benchmark,

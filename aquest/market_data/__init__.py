@@ -2,7 +2,7 @@
 
 The package exposes a flat compatibility facade for embedders, but imports are
 resolved lazily: importing ``aquest.market_data`` for one symbol must not pull
-in the local import service and every adapter.
+in the online sync service and every adapter.
 """
 
 from __future__ import annotations
@@ -11,19 +11,10 @@ from importlib import import_module
 
 _EXPORTS: dict[str, str] = {
     "BatchMarketDataAdapter": "aquest.market_data.adapter",
+    "classify_board": "aquest.market_data.classification",
+    "classify_instrument": "aquest.market_data.classification",
     "StoreMarketDataAdapter": "aquest.market_data.adapter",
     "MarketDataAdapter": "aquest.market_data.adapter",
-    "DayFileError": "aquest.market_data.day_format",
-    "DayFileResult": "aquest.market_data.day_format",
-    "classify_board": "aquest.market_data.day_format",
-    "classify_instrument": "aquest.market_data.day_format",
-    "discover_day_files": "aquest.market_data.day_format",
-    "read_day_file": "aquest.market_data.day_format",
-    "LocalDayMarketDataAdapter": "aquest.market_data.local_adapter",
-    "suggested_vipdoc_path": "aquest.market_data.local_adapter",
-    "LocalDayImportCancelled": "aquest.market_data.local_import",
-    "LocalDayImportError": "aquest.market_data.local_import",
-    "LocalDayImportService": "aquest.market_data.local_import",
     "DataStoreStatus": "aquest.market_data.models",
     "InstrumentBoard": "aquest.market_data.models",
     "InstrumentRef": "aquest.market_data.models",

@@ -26,15 +26,11 @@ web-ui/.vite/
 web-ui/test-results/
 web-ui/playwright-report/
 
-data/vipdoc/*
-!data/vipdoc/.gitkeep
 # DATA_DIR 指到仓库内时（docker-compose.bind.yml / AQUEST_DATA_DIR）整个运行目录都是
 # 派生数据：同步分片、worker token 与各种缓存，`git add -A` 不能把凭据一起提交。
 data/market/
 *.strategy-worker-token
 strategy-worker-token
-# docker-compose.tdx.yml 未设 TDX_* 时用的空占位目录（Docker 会自动建出来）。
-.tdx-unset/
 
 
 .DS_Store

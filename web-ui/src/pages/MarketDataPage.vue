@@ -8,11 +8,8 @@ import {
   cancelMarketDataJob,
   createHealthCheck,
   createHealthRepair,
-  createLocalImport,
   createOnlineRefresh,
   createOnlineSync,
-  deleteMarketBars,
-  detectLocalVipdoc,
   fetchActiveMarketDataJobs,
   fetchLocalChart,
   fetchLocalInstruments,
@@ -27,7 +24,6 @@ import type {
   LocalInstrumentMeta,
   LocalMarketChart,
   LocalMarketScope,
-  LocalVipdocCandidate,
   MarketChartPeriod,
   MarketDataHealthReport,
   MarketHealthJobState,
@@ -48,24 +44,13 @@ const MA_OPTIONS = [
   { key: 'ma60', label: 'MA60' },
 ]
 
-// 本系统只研究股票：基金（含 ETF）、指数和 B 股既不在线同步也不本地导入，
-// 所以不再作为可选项出现。在线通道与本地导入的范围现在是同一套。
+// 本系统只研究股票：基金（含 ETF）、指数和 B 股不在同步范围内，不作为可选项出现。
 const form = reactive({
   syncUniverse: 'all' as 'all' | 'sh' | 'sz',
   syncInstrumentTypes: ['stock'] as InstrumentType[],
   syncBoards: [] as InstrumentBoard[],
   // 默认不强制：本交易日已经下完时，点一次应该什么都没发生，而不是把 5000 多只重新问一遍。
   syncForce: false,
-  // 本地导入走自己的范围：默认不限制，否则会沿用在线的默认勾选，
-  // 把未勾选的板块静默过滤掉而界面上完全看不出来。
-  localInstrumentTypes: [] as InstrumentType[],
-  localBoards: [] as InstrumentBoard[],
-  vipdocPath: '',
-  vipdocDetected: [] as LocalVipdocCandidate[],
-  vipdocMountHint: '',
-  vipdocDetecting: false,
-  vipdocDetectNote: '',
-  vipdocHostPrefix: '',
   market: 'all' as LocalMarketScope,
   keyword: '',
   page: 1,
@@ -467,34 +452,10 @@ function syncScopePayload(): {
   }
 }
 
-function localScopePayload(): {
-  instrument_types?: InstrumentType[]
-  boards?: InstrumentBoard[]
-} {
-  return {
-    ...(form.localInstrumentTypes.length > 0
-      ? { instrument_types: [...form.localInstrumentTypes] }
-      : {}),
-    ...(form.localBoards.length > 0 ? { boards: [...form.localBoards] } : {}),
-  }
-}
-
 function toggleInstrumentType(type: InstrumentType): void {
   form.syncInstrumentTypes = form.syncInstrumentTypes.includes(type)
     ? form.syncInstrumentTypes.filter((item) => item !== type)
     : [...form.syncInstrumentTypes, type]
-}
-
-function toggleLocalInstrumentType(type: InstrumentType): void {
-  form.localInstrumentTypes = form.localInstrumentTypes.includes(type)
-    ? form.localInstrumentTypes.filter((item) => item !== type)
-    : [...form.localInstrumentTypes, type]
-}
-
-function toggleLocalBoard(board: InstrumentBoard): void {
-  form.localBoards = form.localBoards.includes(board)
-    ? form.localBoards.filter((item) => item !== board)
-    : [...form.localBoards, board]
 }
 
 function toggleBoard(board: InstrumentBoard): void {
@@ -701,7 +662,7 @@ async function syncOnlineData(): Promise<void> {
 async function refreshOnlineData(): Promise<void> {
   if (
     !window.confirm(
-      '将删除所选范围内标的的全部历史日线，再整段重新下载（本地导入的行也会一起删掉）。在线源已经没有数据的标的（如退市）删了就补不回来，会在结果里单独列出。确定继续？',
+      '将删除所选范围内标的的全部历史日线，再整段重新下载。在线源已经没有数据的标的（如退市）删了就补不回来，会在结果里单独列出。确定继续？',
     )
   ) {
     return
@@ -732,83 +693,6 @@ async function refreshOnlineData(): Promise<void> {
     syncLoading.value = false
     syncLabel.value = ''
   }
-}
-
-async function detectVipdocPath(fillWhenEmpty: boolean): Promise<void> {
-  form.vipdocDetecting = true
-  form.vipdocDetectNote = ''
-  try {
-    const result = await detectLocalVipdoc()
-    form.vipdocDetected = result.candidates
-    form.vipdocMountHint = result.mount_hint
-    form.vipdocHostPrefix = result.host_mount_prefix ?? ''
-    if (!result.candidates.length) {
-      form.vipdocDetectNote = '没有在容器里找到通达信行情目录。' + result.mount_hint
-      return
-    }
-    const best = result.candidates[0]
-    if (fillWhenEmpty && !form.vipdocPath.trim()) {
-      form.vipdocPath = best.path
-    }
-    const total = result.candidates.reduce((sum, item) => sum + item.file_count, 0)
-    const hostHint = form.vipdocHostPrefix
-      ? `；也可以直接填电脑上 ${form.vipdocHostPrefix} 开头的路径`
-      : ''
-    form.vipdocDetectNote = `找到 ${result.candidates.length} 个目录、共 ${total} 个日线文件，已填入文件最多的：${best.path}${hostHint}`
-  } catch (error) {
-    form.vipdocDetectNote = apiMessage(error)
-  } finally {
-    form.vipdocDetecting = false
-  }
-}
-
-async function importLocalDayFiles(): Promise<void> {
-  syncLoading.value = true
-  syncLabel.value = '正在导入本地行情…'
-  message.value = ''
-  try {
-    const job = await createLocalImport({
-      universe: form.syncUniverse,
-      ...(form.vipdocPath.trim() ? { vipdoc_path: form.vipdocPath.trim() } : {}),
-      ...localScopePayload(),
-    })
-    beginJob(job.job_id, job.status)
-    await waitForJob(job.job_id)
-    await loadStoreStatus()
-    await loadInstruments()
-  } catch (error) {
-    message.value = apiMessage(error)
-  } finally {
-    syncLoading.value = false
-    syncLabel.value = ''
-  }
-}
-
-const undoingLocalImport = ref(false)
-
-async function undoLocalImport(): Promise<void> {
-  if (!window.confirm('将删除所有「本地导入」写入的日线，在线同步写入的数据保留。删除后需要重新导入或重新在线同步补齐。确定继续？')) {
-    return
-  }
-  undoingLocalImport.value = true
-  message.value = ''
-  try {
-    const result = await deleteMarketBars({ source: 'local', universe: form.syncUniverse, confirm: true })
-    await loadStoreStatus()
-    await loadInstruments()
-    // loadInstruments() 会把 message 清空，所以提示必须放在刷新之后。
-    message.value = `已删除 ${result.deleted_bars} 根本地导入的日线，请重新导入或在线同步补齐。`
-  } catch (error) {
-    message.value = apiMessage(error)
-  } finally {
-    undoingLocalImport.value = false
-  }
-}
-
-/** 本地导入的报告用的是另一套键名，结果面板要单独渲染，否则全是 0。 */
-function isLocalImportResult(result: Record<string, unknown> | null | undefined): boolean {
-  if (!result) return false
-  return result.source === 'local' || typeof result.discovered_files === 'number'
 }
 
 const healthReport = ref<MarketDataHealthReport | null>(null)
@@ -1016,26 +900,6 @@ function continueHealthRepair(): void {
   void repairHealth(checks, nextRepairOffset(outcome))
 }
 
-const localImportSummary = computed(() => {
-  const result = marketJob.value?.result as Record<string, unknown> | undefined
-  if (!isLocalImportResult(result)) return null
-  const value = result as Record<string, any>
-  const reasons = Object.entries(value.failure_reasons ?? {}).map(
-    ([reason, count]) => `${reason} × ${count}`,
-  )
-  return {
-    discovered: value.discovered_files ?? 0,
-    selected: value.selected_files ?? 0,
-    filtered: value.filtered_files ?? 0,
-    instruments: value.imported_instruments ?? 0,
-    bars: value.imported_bars ?? 0,
-    replaced: value.replaced_bars ?? 0,
-    skipped: value.skipped_files ?? 0,
-    range: value.range_start && value.range_end ? `${value.range_start} → ${value.range_end}` : '—',
-    reasons,
-  }
-})
-
 async function loadInstruments(): Promise<void> {
   if (pageUnmounted) return
   const requestId = ++instrumentsRequestId
@@ -1152,7 +1016,6 @@ onMounted(async () => {
   await loadStoreStatus()
   if (pageUnmounted) return
   if (!marketJob.value) await loadInstruments()
-  if (!pageUnmounted) await detectVipdocPath(true)
 })
 
 function instrumentLabel(type: LocalInstrument['instrument_type']): string {
@@ -1202,28 +1065,11 @@ function instrumentLabel(type: LocalInstrument['instrument_type']): string {
             <div class="scope-options"><span>证券类型</span><label v-for="option in INSTRUMENT_TYPE_OPTIONS" :key="option.key"><input type="checkbox" :data-testid="`market-sync-type-${option.key}`" :checked="form.syncInstrumentTypes.includes(option.key)" @change="toggleInstrumentType(option.key)">{{ option.label }}</label></div>
             <div class="scope-options"><span>板块</span><label v-for="option in BOARD_OPTIONS" :key="option.key"><input type="checkbox" :data-testid="`market-sync-board-${option.key}`" :checked="form.syncBoards.includes(option.key)" @change="toggleBoard(option.key)">{{ option.label }}</label></div>
             <div class="scope-options" data-testid="market-sync-force-row"><span>重复下载</span><label><input id="market-sync-force" v-model="form.syncForce" data-testid="market-sync-force" type="checkbox" :disabled="syncLoading">强制重新下载本交易日</label></div>
-            <small class="scope-helper" data-testid="market-sync-helper">板块未勾选表示不限制；类型和板块同时选择时取交集。在线同步下载不复权日线（raw）；除权跳空由指标计算时按分红送转事件校正，成交价始终是真实价。<b>同步行情</b>按每只标的自己的覆盖决定拉哪段：库里没有这只标的就从 2015-01-01 全量下载；已有行情就补到最新交易日，并把它最近 10 天一起重下用作对照——逐值比过没变就不写库，也不会因此重算指标，只有上游改写了近期数据才会覆盖。已经拉到本交易日收盘的那几只当天不再问一次；同一范围在同一个交易日里第二次点「同步行情」会直接回「本地已覆盖 X 收盘，无需下载」，什么都不下载（要重下就勾「强制重新下载」，怀疑上游改写了近期数据时也用它）。<b>删除并重下全部历史</b>先删掉所选范围内标的的全部日线（含本地导入）再整段重下，只有它能修正已经写歪的中间那段，耗时最久。</small>
+            <small class="scope-helper" data-testid="market-sync-helper">板块未勾选表示不限制；类型和板块同时选择时取交集。在线同步下载不复权日线（raw）；除权跳空由指标计算时按分红送转事件校正，成交价始终是真实价。<b>同步行情</b>按每只标的自己的覆盖决定拉哪段：库里没有这只标的就从 2015-01-01 全量下载；已有行情就补到最新交易日，并把它最近 10 天一起重下用作对照——逐值比过没变就不写库，也不会因此重算指标，只有上游改写了近期数据才会覆盖。已经拉到本交易日收盘的那几只当天不再问一次；同一范围在同一个交易日里第二次点「同步行情」会直接回「本地已覆盖 X 收盘，无需下载」，什么都不下载（要重下就勾「强制重新下载」，怀疑上游改写了近期数据时也用它）。<b>删除并重下全部历史</b>先删掉所选范围内标的的全部日线再整段重下，只有它能修正已经写歪的中间那段，耗时最久。</small>
           </div>
           <div class="market-sync-actions">
             <button class="primary-button" data-testid="market-sync-online" type="button" :disabled="syncLoading" @click="syncOnlineData">同步行情</button>
             <button class="secondary-button" data-testid="market-online-refresh" type="button" :disabled="syncLoading" @click="refreshOnlineData">{{ syncLoading ? '重下中…' : '删除并重下全部历史' }}</button>
-          </div>
-          <div class="local-import-row">
-            <div class="local-import-field">
-              <label for="market-local-import-path">通达信行情目录<TermHint term="vipdoc" /></label>
-              <input id="market-local-import-path" v-model="form.vipdocPath" data-testid="market-local-import-path" type="text" :placeholder="form.vipdocDetected.length ? form.vipdocDetected[0].path : '/data/vipdoc（容器内路径）'" :list="'vipdoc-candidates'">
-              <datalist id="vipdoc-candidates">
-                <option v-for="item in form.vipdocDetected" :key="item.path" :value="item.path">{{ item.file_count }} 个日线文件 · {{ item.markets.join('/') }}</option>
-              </datalist>
-            </div>
-            <button class="secondary-button" data-testid="market-local-import-detect" type="button" :disabled="form.vipdocDetecting" @click="detectVipdocPath(false)">{{ form.vipdocDetecting ? '检测中…' : '自动检测' }}</button>
-            <button class="secondary-button" data-testid="market-local-import" type="button" :disabled="syncLoading" @click="importLocalDayFiles">导入通达信行情</button>
-            <button class="text-button" data-testid="market-local-import-undo" type="button" :disabled="undoingLocalImport" @click="undoLocalImport">{{ undoingLocalImport ? '清理中…' : '撤销本地导入' }}</button>
-          </div>
-          <div class="scope-options local-import-scope" data-testid="market-local-import-scope"><span>导入范围</span><label v-for="option in INSTRUMENT_TYPE_OPTIONS" :key="option.key"><input type="checkbox" :data-testid="`market-local-type-${option.key}`" :checked="form.localInstrumentTypes.includes(option.key)" @change="toggleLocalInstrumentType(option.key)">{{ option.label }}</label><label v-for="option in BOARD_OPTIONS" :key="`board-${option.key}`"><input type="checkbox" :data-testid="`market-local-board-${option.key}`" :checked="form.localBoards.includes(option.key)" @change="toggleLocalBoard(option.key)">{{ option.label }}</label><small>全部不勾 = 导入目录里所有股票（默认）。目录里的非股票文件会自动跳过。</small></div>
-          <small v-if="form.vipdocDetectNote" class="scope-helper" data-testid="market-local-import-note">{{ form.vipdocDetectNote }}</small>
-          <small v-if="!form.vipdocDetected.length && form.vipdocMountHint" class="scope-warning">{{ form.vipdocMountHint }}在宿主机上执行：<code>TDX_VIPDOC_PATH=/你的/通达信/vipdoc docker compose -f docker-compose.yml -f docker-compose.tdx.yml up -d</code>，然后重建镜像 <code>docker compose build backend</code>。</small>
-          <small class="scope-helper">先在通达信里「盘后数据下载」下载日线，再点「自动检测」让后端找目录<template v-if="form.vipdocHostPrefix">；也可以直接填电脑上 {{ form.vipdocHostPrefix }} 开头的路径</template>。导入会按同一只股票同一天覆盖库里已有的行情，目录里没有的日期保持原样。注意：通达信日线是不复权原始价（raw），与在线同步同口径，两者可以直接互相覆盖；指标计算时会按分红送转事件做除权校正，成交价则用这里的真实价。</small>
           </div>
           <div v-if="marketJob" class="sync-progress" data-testid="market-data-progress">
           <div class="sync-progress-heading"><span>{{ marketJobTitle }}</span><div class="sync-progress-actions"><button v-if="marketJob.status === 'queued' || marketJob.status === 'running'" class="text-button" data-testid="market-sync-cancel" type="button" :disabled="marketJob.cancel_requested || marketJob.phase === 'cancelling'" @click="cancelActiveMarketJob(marketJob.job_id)">{{ marketJob.cancel_requested || marketJob.phase === 'cancelling' ? '取消中…' : '取消任务' }}</button><strong>{{ Math.round(marketJob.progress * 100) }}%</strong></div></div>
@@ -1235,18 +1081,7 @@ function instrumentLabel(type: LocalInstrument['instrument_type']): string {
             <div class="sync-current-heading"><span>{{ currentSyncDetailLabel(marketJob) }}</span><strong>{{ currentSyncInstrumentText(marketJob) }}</strong><span>{{ currentSyncStatusText(marketJob) }}</span></div>
             <div class="sync-current-meta"><span>同步区间 <strong>{{ currentSyncRangeText(marketJob) }}</strong></span><span v-if="currentSyncBarCount(marketJob) !== null">{{ currentSyncBarCount(marketJob) }} 根日线</span><span v-if="currentSyncRetry(marketJob) > 0">重试 {{ currentSyncRetry(marketJob) }} 次</span><span v-if="currentSyncWorkerText(marketJob)">{{ currentSyncWorkerText(marketJob) }}</span></div>
           </div>
-          <div v-if="localImportSummary" class="sync-result-stats" data-testid="local-import-result">
-            <span>发现文件 {{ localImportSummary.discovered }}</span>
-            <span>符合范围 {{ localImportSummary.selected }}</span>
-            <span>范围外跳过 {{ localImportSummary.filtered }}</span>
-            <span>写入标的 {{ localImportSummary.instruments }}</span>
-            <span>写入 K 线 {{ localImportSummary.bars }}</span>
-            <span>覆盖旧数据 {{ localImportSummary.replaced }}</span>
-            <span :class="{ negative: localImportSummary.skipped > 0 }">跳过文件 {{ localImportSummary.skipped }}</span>
-            <span>覆盖区间 {{ localImportSummary.range }}</span>
-            <span v-for="reason in localImportSummary.reasons" :key="reason" class="negative">{{ reason }}</span>
-          </div>
-          <div v-else-if="marketJob.result" class="sync-result-stats">
+          <div v-if="marketJob.result" class="sync-result-stats">
             <span v-if="marketJob.result.execution_mode === 'process_pool_staging'">执行模式 {{ marketJob.result.worker_count ?? 0 }} 进程分片</span>
             <span v-if="marketJob.result.staged_rows !== undefined">暂存 {{ marketJob.result.staged_rows }} 根</span>
             <span v-if="marketJob.result.merged_rows !== undefined">合并 {{ marketJob.result.merged_rows }} 根</span>
@@ -1254,6 +1089,7 @@ function instrumentLabel(type: LocalInstrument['instrument_type']): string {
             <span v-if="catalogCountsText">分类 {{ catalogCountsText }}</span>
             <span :class="{ negative: (marketJob.result.errors ?? 0) > 0 }">失败 {{ marketJob.result.errors ?? 0 }}</span>
           </div>
+        </div>
         </div>
       </section>
 

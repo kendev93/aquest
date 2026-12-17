@@ -6,8 +6,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from aquest.adapters.local_day_adapter import StockRef
 from aquest.market_data.adjustment import CorporateAction, compute_factor_ratio
+from aquest.market_data.models import StockRef
 from aquest.portfolio_backtest.models import PortfolioBacktestConfig
 from aquest.screening.models import ScreenCondition
 from aquest.screening.rules import RuleGroup

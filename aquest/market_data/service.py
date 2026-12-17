@@ -128,7 +128,6 @@ class LocalMarketDataService:
 
     def list_instruments(
         self,
-        vipdoc_path: str | Path,
         *,
         market: MarketScope = "all",
         keyword: str = "",
@@ -141,7 +140,7 @@ class LocalMarketDataService:
             raise ValueError("每页数量必须在 1 到 200 之间")
 
         universe = "all" if market == "all" else market.lower()
-        refs = self._adapter.list_stock_refs(vipdoc_path, universe)
+        refs = self._adapter.list_stock_refs("", universe)
         query = keyword.strip().casefold()
         filtered = [
             ref
@@ -167,7 +166,6 @@ class LocalMarketDataService:
 
     def get_chart(
         self,
-        vipdoc_path: str | Path,
         market: MarketCode,
         code: str,
         *,
@@ -176,7 +174,7 @@ class LocalMarketDataService:
         end_date: date | None = None,
         formula_ids: tuple[str, ...] = (),
     ) -> LocalMarketChart:
-        ref = self._adapter.stock_ref(vipdoc_path, market, code)
+        ref = self._adapter.stock_ref("", market, code)
         daily = _normalise_frame(self._adapter.read_stock(ref))
         if daily.empty:
             raise ValueError(f"{market} {code} 没有可用日线数据")

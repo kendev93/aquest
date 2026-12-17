@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from aquest.individual_research.models import IndividualResearchConfig
 from aquest.individual_research.search_policy import CANDIDATE_LIMIT
-from aquest.market_data.day_format import classify_instrument
+from aquest.market_data.classification import classify_instrument
 from aquest.strategy_discovery.catalog import default_indicator_catalog
 
 from ..date_ranges import DateRangeMode, validate_date_range_request

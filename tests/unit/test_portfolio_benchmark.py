@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from aquest.adapters.local_day_adapter import StockRef
+from aquest.market_data.models import StockRef
 from aquest.portfolio_backtest.benchmark import (
     BENCHMARK_LABEL,
     BenchmarkCurve,

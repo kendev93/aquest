@@ -11,7 +11,7 @@
 
 一个独立的跨平台指标筛选、组合与回测应用，使用 Vue/TypeScript + FastAPI。行情保存在 PostgreSQL，可在本项目内自行同步，在此基础上计算和验证交易指标信号。
 
-在线股票行情默认使用项目自有客户端；项目内置 `.day` 读取器用于本地文件导入。
+在线股票行情默认使用项目自有客户端，同步写入 PostgreSQL 行情库。
 
 ![AQuest workflow](assets/branding/aquest-overview.png)
 
@@ -49,7 +49,7 @@
 | `/candidate-library` | 候选库 | 持久化保存研究推荐出来的候选条件，带完整证据快照，可采纳、淘汰、发布成策略 |
 | `/history-compare` | 回测历史对比 | 把做过的实验摆在一起：归一化曲线叠绘加关键指标并排 |
 | `/strategy-tracking` | 策略追踪 | 把已保存策略作为参考，从追踪日启动观察账户，每交易日收盘后重算 |
-| `/market-data` | 本地行情 | 行情仓库入口：查看覆盖到哪天、同步日线、导入通达信文件、健康检查与 K 线查看 |
+| `/market-data` | 本地行情 | 行情仓库入口：查看覆盖到哪天、同步日线、健康检查与 K 线查看 |
 | `/user-manual` | 使用手册 | 汇总各页能回答什么、不能回答什么，以及每个数字的口径；网页版支持搜索 |
 
 每个页面「能回答什么、不能回答什么、数字是怎么算的」都写在 [docs/user-manual.md](docs/user-manual.md)；应用内每个页面顶部的「这个功能怎么用」是同一份内容，三处由 `web-ui/src/data/pageGuides.json` 统一生成。
@@ -102,7 +102,7 @@ sh scripts/start.sh
 
 启动后在浏览器打开 <http://127.0.0.1:5173/aquest>。第一次使用，跟着 [docs/tutorial.md](docs/tutorial.md) 从同步行情走到第一个策略上线。
 
-首次配置：`cp .env.example .env` 后按需修改（端口、并发数等都在里面）；部署细节、数据目录、备份恢复、行情数据源与通达信导入见 [docs/standalone-deployment.md](docs/standalone-deployment.md)。
+首次配置：`cp .env.example .env` 后按需修改（端口、并发数等都在里面）；部署细节、数据目录、备份恢复与行情数据源见 [docs/standalone-deployment.md](docs/standalone-deployment.md)。
 
 ### 桌面端（macOS / Windows）
 
@@ -119,7 +119,7 @@ sh scripts/start.sh
 |---|---|
 | [docs/tutorial.md](docs/tutorial.md) | 新手教程：从同步行情到第一个策略上线的完整路径 |
 | [docs/user-manual.md](docs/user-manual.md) | 16 个页面的用法、口径与边界（自动生成） |
-| [docs/standalone-deployment.md](docs/standalone-deployment.md) | 部署、数据目录、备份恢复、行情源、通达信导入、数据清理 |
+| [docs/standalone-deployment.md](docs/standalone-deployment.md) | 部署、数据目录、备份恢复、行情源、数据清理 |
 | [docs/architecture.md](docs/architecture.md) | 系统架构、API 清单，以及跨股票可比的指标输出表 |
 | [docs/research-performance-log.md](docs/research-performance-log.md) | 研究管线性能档案：瓶颈定位、实测数据、调参指引与后续方向 |
 | [docs/packaging.md](docs/packaging.md) | 依赖锁定与打包 |
@@ -138,6 +138,6 @@ sh scripts/start.sh
 
 本项目源代码以 [GNU Affero General Public License v3（AGPL-3.0）](LICENSE) 发布：你可以自由地使用、学习、修改和再分发；但若将修改后的版本作为网络服务对外提供，必须向服务使用者开放该版本完整的源代码。具体权利和义务以根目录的 [LICENSE](LICENSE) 全文为准。
 
-项目内置 `.day` 解析代码的来源、归属及第三方 MIT 许可说明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+第三方组件与数据来源说明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 欢迎提交 Issue 与 Pull Request。**向本项目提交 PR 即视为你同意：该贡献以 AGPL-3.0 授权项目使用，同时授权项目维护者将该贡献随项目以其他许可证（包括未来的商业许可）发布。** 你保留对自身贡献的完整版权，本条款不改变你对自己原始作品的权利。

@@ -21,7 +21,7 @@ from aquest.formulas.registry import FORMULA_REGISTRY, FormulaRegistry
 from aquest.indicators.cache import IndicatorCache, frame_fingerprint
 from aquest.market_data.adapter import StoreMarketDataAdapter
 from aquest.market_data.adjustment import CorporateAction
-from aquest.market_data.day_format import classify_board, classify_instrument
+from aquest.market_data.classification import classify_board, classify_instrument
 from aquest.market_data.models import (
     InstrumentBoard,
     InstrumentType,

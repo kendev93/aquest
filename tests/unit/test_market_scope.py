@@ -5,7 +5,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from aquest.market_data.day_format import classify_board
+from aquest.market_data.classification import classify_board
 from aquest.market_data.scope import InstrumentScope
 from aquest.market_data.store import MarketDataStore
 

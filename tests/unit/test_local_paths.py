@@ -15,7 +15,7 @@ def _only_root(monkeypatch: pytest.MonkeyPatch, root: Path) -> None:
 def test_path_inside_allowed_root_is_resolved(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    allowed = tmp_path / "vipdoc"
+    allowed = tmp_path / "data"
     allowed.mkdir()
     _only_root(monkeypatch, tmp_path)
 
@@ -25,7 +25,7 @@ def test_path_inside_allowed_root_is_resolved(
 def test_path_outside_allowed_root_is_rejected(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    allowed = tmp_path / "vipdoc"
+    allowed = tmp_path / "data"
     outside = tmp_path / "outside"
     allowed.mkdir()
     outside.mkdir()
@@ -38,7 +38,7 @@ def test_path_outside_allowed_root_is_rejected(
 def test_symlink_cannot_escape_the_allowed_root(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    allowed = tmp_path / "vipdoc"
+    allowed = tmp_path / "data"
     outside = tmp_path / "outside"
     allowed.mkdir()
     outside.mkdir()

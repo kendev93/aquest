@@ -1,9 +1,8 @@
 """Local filesystem boundaries for user-supplied paths.
 
-The API accepts two kinds of paths from the browser: a TongDaXin ``vipdoc``
-directory and a custom universe file.  Both used to be passed straight to
-``Path(...)``, so any directory or file on the server could be probed (and, in
-the vipdoc case, recursively imported).
+The API accepts user-supplied paths from the browser, such as a custom
+universe file.  They used to be passed straight to ``Path(...)``, so any file on
+the server could be probed.
 
 Deployments that need a directory outside the defaults can list it in
 ``AQUEST_LOCAL_DATA_ROOTS`` (``:``- or ``,``-separated).  The list replaces the
@@ -34,13 +33,11 @@ def allowed_local_roots() -> tuple[Path, ...]:
                 Path("/data"),
                 Path("/host"),
                 Path.cwd(),
-                Path.home() / "vipdoc",
             ]
         )
-        for env_name in ("AQUEST_VIPDOC_PATH", "AQUEST_DATA_DIR"):
-            configured = os.getenv(env_name, "").strip()
-            if configured:
-                candidates.append(Path(configured).expanduser())
+        configured = os.getenv("AQUEST_DATA_DIR", "").strip()
+        if configured:
+            candidates.append(Path(configured).expanduser())
     roots: list[Path] = []
     for candidate in candidates:
         try:

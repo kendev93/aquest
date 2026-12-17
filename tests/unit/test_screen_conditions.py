@@ -7,9 +7,9 @@ import pandas as pd
 import pytest
 from pydantic import ValidationError
 
-from aquest.adapters.local_day_adapter import StockRef
 from aquest.formulas.registry import FORMULA_REGISTRY
 from aquest.formulas.types import FormulaResult
+from aquest.market_data.models import StockRef
 from aquest.screening.engine import ScreenEngine, evaluate_rule_group
 from aquest.screening.models import ScanConfig, ScreenCondition
 from aquest.screening.rules import RuleGroup

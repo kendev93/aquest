@@ -30,7 +30,6 @@ from aquest.market_data.adapter import (
     StoreMarketDataAdapter,
 )
 from aquest.market_data.auto_sync import AutomaticMarketSyncScheduler
-from aquest.market_data.local_import import LocalDayImportService
 from aquest.market_data.service import LocalMarketDataService
 from aquest.market_data.staging import cleanup_stale_staging, staging_directory
 from aquest.market_data.store import MarketDataStore
@@ -479,7 +478,6 @@ def create_app(
         store=selected_store,
     )
     # 懒加载会与并发首次请求撞出两份实例；一律在 app 装配时建好。
-    app.state.local_day_import_service = LocalDayImportService(selected_store)
     # 策略池任务状态缓存按 app 实例隔离，取消时可主动失效，不再用模块级字典。
     app.state.strategy_pool_job_state_cache = {}
     app.state.auto_sync_enabled = selected_auto_sync_enabled

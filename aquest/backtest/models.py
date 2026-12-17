@@ -11,7 +11,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Literal
 
-from aquest.market_data.day_format import classify_board, classify_instrument
+from aquest.market_data.classification import classify_board, classify_instrument
 from aquest.market_data.models import InstrumentBoard, InstrumentType, MarketCode
 from aquest.screening.rules import RuleGroup
 

@@ -11,7 +11,6 @@ const request = createRequestClient({
 export interface InstrumentLabScope {
   market?: 'SH' | 'SZ'
   code: string
-  vipdoc_path?: string
   start_date?: string | null
   end_date?: string | null
 }

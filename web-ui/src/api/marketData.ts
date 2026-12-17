@@ -6,7 +6,6 @@ import type {
   LocalInstrumentMeta,
   LocalMarketChart,
   LocalMarketScope,
-  LocalVipdocCandidate,
   MarketChartPeriod,
 } from '../types'
 import type { MarketSyncJobState, MarketSyncResult } from '../types'
@@ -82,33 +81,6 @@ export async function createMarketDataSync(payload: {
   return response.data
 }
 
-export interface LocalVipdocDetection {
-  candidates: LocalVipdocCandidate[]
-  default_path: string
-  mount_hint: string
-  host_mount_prefix?: string | null
-}
-
-export async function detectLocalVipdoc(): Promise<LocalVipdocDetection> {
-  const response = await request<{ data: LocalVipdocDetection }>(
-    `${API_BASE}/local-import/detect`,
-  )
-  return response.data
-}
-
-export async function createLocalImport(payload: {
-  vipdoc_path?: string
-  universe?: 'all' | 'sh' | 'sz'
-  instrument_types?: InstrumentType[]
-  boards?: InstrumentBoard[]
-} = {}): Promise<{ job_id: string; status: string }> {
-  const response = await request<{ data: { job_id: string; status: string } }>(
-    `${API_BASE}/local-import`,
-    { method: 'POST', body: JSON.stringify(payload) },
-  )
-  return response.data
-}
-
 /** 点「同步行情」的两种结果：建了任务（有 job_id），或后端判定不用下载（skipped）。 */
 export interface MarketSyncSubmit {
   job_id: string | null
@@ -153,22 +125,6 @@ export async function cancelMarketDataJob(jobId: string): Promise<{
   const response = await request<{ data: { job_id: string; status: string; cancel_requested: boolean } }>(
     `${API_BASE}/jobs/${encodeURIComponent(jobId)}/cancel`,
     { method: 'POST' },
-  )
-  return response.data
-}
-
-/** 撤销一次本地导入：本地行永久压过在线行，没有这个入口导错了只能重建数据库。 */
-export async function deleteMarketBars(payload: {
-  source: 'local' | 'online'
-  universe?: 'all' | 'sh' | 'sz'
-  codes?: string[]
-  start_date?: string
-  end_date?: string
-  confirm: boolean
-}): Promise<{ deleted_bars: number; source: string }> {
-  const response = await request<{ data: { deleted_bars: number; source: string } }>(
-    `${API_BASE}/bars/delete`,
-    { method: 'POST', body: JSON.stringify(payload) },
   )
   return response.data
 }

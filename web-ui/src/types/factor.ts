@@ -163,7 +163,6 @@ export interface FactorAttributionPayload {
 
 export interface FactorTestPayload {
   universe?: 'all' | 'sh' | 'sz'
-  vipdoc_path?: string
   instrument_types?: InstrumentType[]
   boards?: InstrumentBoard[]
   start_date?: string | null

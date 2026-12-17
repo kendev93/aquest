@@ -9,8 +9,7 @@
 - ``sync``          在线同步、回填、强制全量重刷及兼容别名
 - ``maintenance``   删除已导入的行情
 - ``health``        行情体检报告与一键修复
-- ``local_import``  本地 vipdoc 导入
-- ``local_data``    本地 vipdoc 的只读预览
+- ``local_data``    本地行情库的只读浏览
 """
 
 from __future__ import annotations
@@ -22,7 +21,6 @@ from . import (
     indicator_cache,
     jobs,
     local_data,
-    local_import,
     maintenance,
     precompute,
     status,
@@ -37,7 +35,6 @@ from .jobs import (
     market_data_job_status,
 )
 from .local_data import local_instruments, local_market_bars
-from .local_import import create_local_import_job, detect_local_vipdoc
 from .maintenance import delete_market_bars
 from .precompute import create_indicator_precompute_job
 from .status import market_data_capabilities, market_data_store_status
@@ -62,7 +59,6 @@ _SUBROUTERS = (
     sync.router,
     maintenance.router,
     health.router,
-    local_import.router,
     local_data.router,
 )
 for _sub_router in _SUBROUTERS:
@@ -81,11 +77,9 @@ __all__ = [
     "create_health_check_job",
     "create_health_repair_job",
     "create_indicator_precompute_job",
-    "create_local_import_job",
     "create_online_sync_job",
     "create_sync_job",
     "delete_market_bars",
-    "detect_local_vipdoc",
     "indicator_cache_status",
     "local_instruments",
     "local_market_bars",

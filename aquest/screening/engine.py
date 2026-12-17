@@ -23,7 +23,7 @@ from aquest.formulas.types import FormulaResult
 from aquest.indicators.cache import IndicatorCache
 from aquest.market_data.adapter import MarketDataAdapter, StoreMarketDataAdapter
 from aquest.market_data.adjustment import CorporateAction, mark_adjusted
-from aquest.market_data.day_format import classify_board, classify_instrument
+from aquest.market_data.classification import classify_board, classify_instrument
 from aquest.market_data.models import StockRef
 from aquest.market_data.store import MarketDataStore
 

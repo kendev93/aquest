@@ -19,7 +19,7 @@ verify_inputs() {
     python)
       git ls-tree -r HEAD -- aquest tests pyproject.toml requirements.in requirements.txt \
         scripts .githooks .github/workflows/ci.yml data assets docker Dockerfile \
-        docker-compose.yml docker-compose.bind.yml docker-compose.tdx.yml
+        docker-compose.yml docker-compose.bind.yml
       ;;
     frontend-fast)
       git ls-tree -r HEAD -- web-ui/src web-ui/public web-ui/index.html web-ui/package.json \

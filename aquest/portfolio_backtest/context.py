@@ -23,7 +23,7 @@ from aquest.formulas.types import FormulaResult
 from aquest.indicators.cache import frame_fingerprint
 from aquest.market_data.adapter import parse_universe_code
 from aquest.market_data.adjustment import CorporateAction, mark_adjusted
-from aquest.market_data.day_format import classify_board, classify_instrument
+from aquest.market_data.classification import classify_board, classify_instrument
 from aquest.market_data.models import InstrumentBoard, InstrumentType, MarketCode, StockRef
 from aquest.market_data.risk_warning import is_risk_warning_symbol
 from aquest.market_data.scope import InstrumentScope

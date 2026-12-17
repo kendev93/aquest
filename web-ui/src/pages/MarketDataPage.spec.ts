@@ -18,11 +18,8 @@ vi.mock('../api/marketData', async () => {
     fetchActiveMarketDataJobs: vi.fn(),
     createOnlineSync: vi.fn(),
     createOnlineRefresh: vi.fn(),
-    createLocalImport: vi.fn(),
-    deleteMarketBars: vi.fn(),
     createHealthCheck: vi.fn(),
     createHealthRepair: vi.fn(),
-    detectLocalVipdoc: vi.fn(),
     getMarketDataJob: vi.fn(),
   }
 })
@@ -64,11 +61,6 @@ describe('MarketDataPage', () => {
       job_id: 'active-1',
       status: 'cancelling',
       cancel_requested: true,
-    })
-    vi.mocked(marketApi.detectLocalVipdoc).mockResolvedValue({
-      candidates: [{ path: '/data/vipdoc', file_count: 5400, markets: ['SH', 'SZ'] }],
-      default_path: '/data/vipdoc',
-      mount_hint: '后端运行在容器里，需要先挂载。',
     })
     vi.mocked(marketApi.fetchStoreStatus).mockResolvedValue({
       database_path: '/data/market/aquest-primary',
@@ -312,11 +304,11 @@ describe('MarketDataPage', () => {
   })
 
   it('shows a user-facing error when the local directory cannot be read', async () => {
-    vi.mocked(marketApi.fetchLocalInstruments).mockRejectedValueOnce(new ApiError('vipdoc 路径无效', 422))
+    vi.mocked(marketApi.fetchLocalInstruments).mockRejectedValueOnce(new ApiError('本地行情数据无效', 422))
     const wrapper = mountPage()
     await flushPromises()
 
-    expect(wrapper.get('[data-testid="market-data-message"]').text()).toContain('vipdoc 路径无效')
+    expect(wrapper.get('[data-testid="market-data-message"]').text()).toContain('本地行情数据无效')
     expect(wrapper.get('[data-testid="market-chart-empty"]').text()).toContain('请选择品种')
   })
 
@@ -900,107 +892,6 @@ describe('MarketDataPage', () => {
     expect(marketApi.fetchLocalInstruments).toHaveBeenLastCalledWith(expect.objectContaining({ page: 2 }))
   })
 
-  it('auto-fills the vipdoc path from backend detection', async () => {
-    const wrapper = mountPage()
-    await flushPromises()
-
-    expect(marketApi.detectLocalVipdoc).toHaveBeenCalled()
-    expect(wrapper.get<HTMLInputElement>('[data-testid="market-local-import-path"]').element.value).toBe('/data/vipdoc')
-    expect(wrapper.get('[data-testid="market-local-import-note"]').text()).toContain('5400')
-  })
-
-  it('shows the mount hint when no vipdoc is reachable', async () => {
-    vi.mocked(marketApi.detectLocalVipdoc).mockResolvedValue({
-      candidates: [],
-      default_path: '/data/vipdoc',
-      mount_hint: '后端运行在容器里，需要先挂载。',
-    })
-    const wrapper = mountPage()
-    await flushPromises()
-
-    expect(wrapper.get('[data-testid="market-local-import-note"]').text()).toContain('没有在容器里找到')
-    expect(wrapper.text()).toContain('docker-compose.tdx.yml')
-    expect(wrapper.get<HTMLInputElement>('[data-testid="market-local-import-path"]').element.value).toBe('')
-  })
-
-  it('imports local files without the online default of stocks only', async () => {
-    // 本地导入曾经复用在线的范围（默认只勾股票），未勾选的板块会被静默过滤掉。
-    vi.mocked(marketApi.createLocalImport).mockResolvedValue({ job_id: 'local-1', status: 'queued' })
-    vi.mocked(marketApi.getMarketDataJob).mockResolvedValue({
-      job_id: 'local-1', status: 'completed', progress: 1, total_candidates: 1,
-      total_scanned: 1, errors: 0, error: null, result: {
-        source: 'local', discovered_files: 10, selected_files: 10, filtered_files: 0,
-        imported_instruments: 10, imported_bars: 5000, replaced_bars: 0, skipped_files: 0,
-      },
-    })
-    const wrapper = mountPage()
-    await flushPromises()
-
-    await wrapper.get('[data-testid="market-local-import"]').trigger('click')
-    await flushPromises()
-
-    // 不勾任何范围 = 不限制，不能把在线默认的 instrument_types 带过去。
-    expect(marketApi.createLocalImport).toHaveBeenCalledWith({
-      universe: 'all',
-      vipdoc_path: '/data/vipdoc',
-    })
-  })
-
-  it('renders the local import report with its own keys', async () => {
-    // 结果面板以前只认在线同步那套键名，导入 5000 根后显示「写入 K 线 0」。
-    vi.mocked(marketApi.createLocalImport).mockResolvedValue({ job_id: 'local-2', status: 'queued' })
-    vi.mocked(marketApi.getMarketDataJob).mockResolvedValue({
-      job_id: 'local-2', status: 'completed', progress: 1, total_candidates: 1,
-      total_scanned: 1, errors: 1, error: null, result: {
-        source: 'local', discovered_files: 12, selected_files: 10, filtered_files: 2,
-        imported_instruments: 9, imported_bars: 5000, replaced_bars: 300, skipped_files: 1,
-        range_start: '2024-01-02', range_end: '2026-09-15',
-        failure_reasons: { day_file_truncated: 1 },
-      },
-    })
-    const wrapper = mountPage()
-    await flushPromises()
-
-    await wrapper.get('[data-testid="market-local-import"]').trigger('click')
-    await flushPromises()
-
-    const result = wrapper.get('[data-testid="local-import-result"]').text()
-    expect(result).toContain('写入 K 线 5000')
-    expect(result).toContain('范围外跳过 2')
-    expect(result).toContain('day_file_truncated × 1')
-  })
-
-  it('undoes a local import through the delete endpoint', async () => {
-    // 本地行永久压过在线行，导错了必须能撤销，否则只能重建数据库。
-    vi.mocked(marketApi.deleteMarketBars).mockResolvedValue({ deleted_bars: 4321, source: 'local' })
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
-    const wrapper = mountPage()
-    await flushPromises()
-
-    await wrapper.get('[data-testid="market-local-import-undo"]').trigger('click')
-    await flushPromises()
-
-    expect(marketApi.deleteMarketBars).toHaveBeenCalledWith({
-      source: 'local',
-      universe: 'all',
-      confirm: true,
-    })
-    expect(wrapper.get('[data-testid="market-data-message"]').text()).toContain('4321')
-    confirmSpy.mockRestore()
-  })
-
-  it('does not delete anything when the undo prompt is dismissed', async () => {
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false)
-    const wrapper = mountPage()
-    await flushPromises()
-
-    await wrapper.get('[data-testid="market-local-import-undo"]').trigger('click')
-    await flushPromises()
-
-    expect(marketApi.deleteMarketBars).not.toHaveBeenCalled()
-    confirmSpy.mockRestore()
-  })
-
   it('offers only A-share stocks and boards, with nothing greyed out', async () => {
     const wrapper = mountPage()
     await flushPromises()
@@ -1010,23 +901,18 @@ describe('MarketDataPage', () => {
       expect(wrapper.find(`[data-testid="market-sync-type-${gone}"]`).exists()).toBe(false)
     }
     expect(wrapper.find('[data-testid="market-sync-board-b_share"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="market-local-board-b_share"]').exists()).toBe(false)
-    // 在线与本地现在是同一套范围，没有需要置灰的项。
+    // 在线同步的范围选项全部可用，没有需要置灰的项。
     expect(wrapper.get<HTMLInputElement>('[data-testid="market-sync-type-stock"]').element.disabled).toBe(false)
     expect(wrapper.get<HTMLInputElement>('[data-testid="market-sync-board-main"]').element.disabled).toBe(false)
   })
 
-  it('filters the catalog, pages through it and narrows the local import scope', async () => {
+  it('filters the catalog and pages through it', async () => {
     vi.mocked(marketApi.fetchLocalInstruments).mockResolvedValue({
       items: instruments,
       meta: { total: 4, page: 1, page_size: 2, pages: 2 },
     })
     const wrapper = mountPage()
     await flushPromises()
-
-    // 本地导入范围独立于在线同步范围。
-    await wrapper.get('[data-testid="market-local-type-stock"]').setValue(true)
-    await wrapper.get('[data-testid="market-local-board-main"]').setValue(true)
 
     await wrapper.get('[data-testid="market-scope"]').setValue('SH')
     await wrapper.get('[data-testid="market-keyword"]').setValue('600')

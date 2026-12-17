@@ -66,7 +66,7 @@ def resolve_date_range(
         raise ValueError("本地行情日期范围无效")
     if mode == "full":
         # "全历史"是"研究的全部样本区间"，不是"库里全部日线"。两个裁剪各有
-        # 理由：1990-2014 候选池小到不能代表市场（通达信本地导入若把旧数据灌
+        # 理由：1990-2014 候选池小到不能代表市场（不要把过旧的本地数据灌
         # 回来，这个 max 保证选不到）；2015 全年是 RESEARCH_START 之前的**预热
         # 段**，只喂指标计算，不算研究样本（见 store_base.RESEARCH_START）。
         start = max(resolved_start, RESEARCH_START)

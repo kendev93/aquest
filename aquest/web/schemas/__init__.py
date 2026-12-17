@@ -44,7 +44,6 @@ from .screening import (
     CustomFormulaParseRequest,
     FormulaScreenRequest,
     JobCreatedResponse,
-    LocalImportRequest,
     RuleGroupRequest,
     ScreenConditionRequest,
 )
@@ -78,7 +77,6 @@ __all__ = [
     "InstrumentLabValuesRequest",
     "IndividualResearchRequest",
     "JobCreatedResponse",
-    "LocalImportRequest",
     "MarketRefreshRequest",
     "MarketSyncRequest",
     "PortfolioBacktestRequest",

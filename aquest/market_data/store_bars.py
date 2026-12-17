@@ -10,7 +10,7 @@ from typing import cast
 import pandas as pd
 
 from .adjustment import CorporateAction
-from .day_format import classify_board
+from .classification import classify_board
 from .models import InstrumentBoard, InstrumentRef, InstrumentType, MarketCode, StockRef
 from .postgres_state import PostgresStateSession
 from .staging import StageMergeReport
@@ -207,7 +207,7 @@ class BarsStore:
     ) -> int:
         """Replace one instrument's rows **within one price basis**; local beats online.
 
-        ``price_basis`` 缺省按 source 推断为 raw（本地 vipdoc 是不复权的）；
+        ``price_basis`` 缺省按 source 推断为 raw（不复权）；
         确有后复权本地文件时显式传 ``"hfq"``，否则默认读取路径看不到它。传了哪个
         口径就只替换哪个口径——其它口径的行原样保留。
         """

@@ -26,7 +26,7 @@ import pandas as pd
 from aquest.errors import error_reason
 from aquest.market_data.adjustment import CorporateAction, compute_factor_ratio
 from aquest.market_data.benchmark import BENCHMARK_FETCH_TIMEOUT_SECONDS, BENCHMARK_SYMBOL
-from aquest.market_data.day_format import classify_board, classify_instrument
+from aquest.market_data.classification import classify_board, classify_instrument
 from aquest.market_data.models import (
     InstrumentBoard,
     InstrumentRef,
@@ -63,8 +63,8 @@ logger = logging.getLogger(__name__)
 
 _SHANGHAI_TZ = ZoneInfo("Asia/Shanghai")
 _MARKET_CLOSE = (15, 5)
-#: 全量下载的起点。与本地导入、"全历史"预设共用同一个值，免得三处各写一个
-#: 字面量后不知不觉跑偏（``local_import`` 曾经就是这样把 1990-2014 灌回来的）。
+#: 全量下载的起点。与"全历史"预设共用同一个值，免得两处各写一个
+#: 字面量后不知不觉跑偏（历史曾因此把 1990-2014 的老数据灌回库里）。
 _FULL_HISTORY_START = HISTORY_START
 _INCREMENTAL_OVERLAP_DAYS = 10
 _MAX_RETRIES = 3
@@ -1014,7 +1014,7 @@ class OnlineMarketClient:
             .any()
         ):
             raise OnlineDataError("Tencent 日线响应包含无效日期或数值")
-        # 成交量以"手"入库（与通达信 .day 导入、东财 f56 的口径一致）。
+        # 成交量以"手"入库（与东财 f56 的口径一致）。
         # 腾讯对科创板（688/689）直接给"股"，其余品种（含 ETF 和指数）给的就是
         # "手"，所以只有科创板需要换算，方向是股 → 手。成交额一律是万元、换手率
         # 一律是百分数，这两项跟板块无关。旧实现把三者绑在同一个前缀判断里，于是

@@ -459,7 +459,7 @@ class MarketDataSync:
                         boards=stage_config.boards,
                     ),
                     # 存的是库里当时的标的数，专门用来发现「记号之后又多了标的」：
-                    # 本地导入或刚入库的新票没有那天的数据，闸门不能替它们做主。
+                    # 刚入库的新票没有那天的数据，闸门不能替它们做主。
                     instruments=self._store.status().instrument_count,
                     failed=worker_summary.errors,
                     provider=cast_provider(stage_provider),

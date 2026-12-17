@@ -36,8 +36,7 @@ def _bars(length: int = 80, base: float = 1.0) -> pd.DataFrame:
 
 
 class FakeLocalMarketDataService:
-    def list_instruments(self, vipdoc_path, *, market, keyword, page, page_size):
-        assert vipdoc_path == "/data/vipdoc"
+    def list_instruments(self, *, market, keyword, page, page_size):
         assert market == "SH"
         assert keyword == "600"
         assert page == 1
@@ -59,8 +58,7 @@ class FakeLocalMarketDataService:
             pages=1,
         )
 
-    def get_chart(self, vipdoc_path, market, code, *, period, start_date, end_date):
-        assert vipdoc_path == "/data/vipdoc"
+    def get_chart(self, market, code, *, period, start_date, end_date):
         assert market == "SH"
         assert code == "600000"
         assert period == "monthly"
@@ -101,7 +99,6 @@ def test_local_instrument_list_and_chart_endpoints() -> None:
         instruments = client.get(
             "/api/v1/market-data/local/instruments",
             params={
-                "vipdoc_path": "/data/vipdoc",
                 "market": "SH",
                 "keyword": "600",
                 "page_size": 20,
@@ -110,7 +107,6 @@ def test_local_instrument_list_and_chart_endpoints() -> None:
         chart = client.get(
             "/api/v1/market-data/local/SH/600000/bars",
             params={
-                "vipdoc_path": "/data/vipdoc",
                 "period": "monthly",
                 "start_date": "2024-01-01",
                 "end_date": "2024-12-31",
@@ -195,14 +191,11 @@ def test_bar_delete_drops_the_in_process_indicator_cache(tmp_path: Path) -> None
     assert cache.status()["memory_entries"] == 0
 
 
-def test_local_import_endpoint_is_removed() -> None:
+def test_local_import_endpoints_are_removed() -> None:
     with TestClient(create_app(auto_sync_enabled=False)) as client:
-        response = client.post(
-            "/api/v1/market-data/import-local",
-            json={"vipdoc_path": "/data/vipdoc", "universe": "all"},
-        )
-
-    assert response.status_code == 404
+        assert client.get("/api/v1/market-data/local-import/detect").status_code == 404
+        assert client.post("/api/v1/market-data/import-local", json={}).status_code == 404
+        assert client.post("/api/v1/market-data/local-import", json={}).status_code == 404
 
 
 def _wait_for_market_job(client: TestClient, job_id: str) -> dict[str, object]:
@@ -395,10 +388,10 @@ class FailingLocalMarketDataService:
     def __init__(self, error: Exception) -> None:
         self.error = error
 
-    def list_instruments(self, vipdoc_path, *, market, keyword, page, page_size):
+    def list_instruments(self, *, market, keyword, page, page_size):
         raise self.error
 
-    def get_chart(self, vipdoc_path, market, code, *, period, start_date, end_date, **kwargs):
+    def get_chart(self, market, code, *, period, start_date, end_date, **kwargs):
         raise self.error
 
 

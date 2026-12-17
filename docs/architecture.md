@@ -28,14 +28,14 @@ Tencent（日线首选）／East Money（日线兜底） ─────┘
 
 - `market_data/` 定义项目自己的行情模型、PostgreSQL 存储与仓库、行情适配器、在线同步的分片暂存与合并、自动同步调度和用户资产导入导出；它不写入任何外部数据库。
 - `indicators/` 保存可重建的版本化指标缓存；缓存不是行情事实源。
-- `adapters/` 通过 provider 路由接入在线行情源：Baostock 优先提供证券目录和交易日历，失败时回退 East Money；常规日线同步优先 Tencent，失败时回退 East Money。East Money 使用内置 HTTP 客户端，不需要密钥；Baostock 作为目录依赖安装。系统只研究 A 股：基金（含 ETF）、指数、债券和 B 股既不在线同步也不本地导入（B 股流动性枯竭，回测的成交假设在它身上不成立）。
+- `adapters/` 通过 provider 路由接入在线行情源：Baostock 优先提供证券目录和交易日历，失败时回退 East Money；常规日线同步优先 Tencent，失败时回退 East Money。East Money 使用内置 HTTP 客户端，不需要密钥；Baostock 作为目录依赖安装。系统只研究 A 股：基金（含 ETF）、指数、债券和 B 股不在同步范围内（B 股流动性枯竭，回测的成交假设在它身上不成立）。
 - `formulas/` 是无副作用的数组计算层。公式函数由 `formulas/tdx_math.py` 自己实现，输入输出均为项目内部的 NumPy/Pandas 数据。
 - `screening/` 负责条件合并、批量读取、单标的容错、进度和导出，不处理网络或文件格式。
 - `backtest/` 负责单标的交易模拟和绩效计算；`portfolio_backtest/` 负责动态候选、固定槽位和补位；`strategy_fitness/` 复用这些交易语义完成时间切分评估。
 - `web/` 负责 Pydantic 校验、任务提交/轮询、任务互斥分组和安全错误响应。正式 Docker 运行时，策略发现、二次优化和榜单复核由独立 `strategy-worker` 执行；worker 使用容器内认证 API 上报领取、进度、取消和结果，backend 是任务状态与业务历史的写入者；worker 对行情数据只读，并通过同一 PostgreSQL 写入派生指标缓存，普通任务继续使用进程内 runner。
-- `web-ui/` 负责行情状态展示、同步范围表单、进度和图表；界面上的同步入口只有一个「同步行情」（库里没有的标的从 2015-01-01 全量下载，已有行情的标的补到最新交易日并回看最近若干天做逐值对照），另有强制全量重刷（先删后下）和显式的通达信 `vipdoc` 本地日线导入。East Money 全量补齐端点保留，但不再是界面入口——体检「修复」自己在内部按 `full_history` 配置重下。
+- `web-ui/` 负责行情状态展示、同步范围表单、进度和图表；界面上的同步入口只有一个「同步行情」（库里没有的标的从 2015-01-01 全量下载，已有行情的标的补到最新交易日并回看最近若干天做逐值对照），另有强制全量重刷（先删后下）。East Money 全量补齐端点保留，但不再是界面入口——体检「修复」自己在内部按 `full_history` 配置重下。
 
-行情适配器对业务层提供项目内的 provider 接口和规范化 DataFrame。证券目录和交易日历优先使用 Baostock、回退到 East Money；常规日线优先使用 Tencent、回退到 East Money；全量历史补齐接口固定使用 East Money。项目自有 `.day` 读取器由本地导入服务显式调用，Docker 可通过 `docker-compose.tdx.yml` 只读挂载 `vipdoc`。应用启动时不会扫描或自动导入本地文件。
+行情适配器对业务层提供项目内的 provider 接口和规范化 DataFrame。证券目录和交易日历优先使用 Baostock、回退到 East Money；常规日线优先使用 Tencent、回退到 East Money；全量历史补齐接口固定使用 East Money。行情只来自在线同步与项目自有 PostgreSQL 行情库，不读取本地行情文件。
 
 ## PostgreSQL 数据层
 
@@ -82,7 +82,7 @@ python3 scripts/benchmark_strategy_discovery.py --trials 100,500,1000 --workers 
 
 ## 行情来源与写入边界
 
-PostgreSQL 中的行情表是行情的唯一事实源：只由本项目写入，也不与任何外部软件共享。用户可通过行情数据页显式导入本地通达信 `.day` 文件；应用启动时不会扫描或自动导入。数据库 schema 和写入仍由本项目管理。
+PostgreSQL 中的行情表是行情的唯一事实源：只由本项目写入，也不与任何外部软件共享。数据库 schema 和写入仍由本项目管理。
 
 在线同步的网络 worker 只把规范化结果写进数据目录下的 `.sync-staging/<run_id>/` 分片 CSV 文件，主进程在 worker 全部结束后通过 PostgreSQL COPY 流式导入临时表并按标的事务合并进主库，合并按 `(market, code, trade_date, price_basis)` 幂等去重。同一时刻只允许一个行情同步任务在跑，由任务执行器的互斥分组保证。
 
@@ -100,7 +100,7 @@ PostgreSQL 中的行情表是行情的唯一事实源：只由本项目写入，
 
 East Money 证券目录在服务端按板块收窄（`fs=m:0 t:6,m:0 t:80,m:1 t:2,m:1 t:23`），避免拉取全市场再丢弃大半；接口会把每页硬截成 100 条，所以翻页以响应里的 `total` 为准，不能把"返回行数少于请求页大小"当作最后一页。接口限流时会返回 HTTP 200 + `rc != 0`（或直接断开连接），这两种情况都会被转成 `OnlineProviderError` 并按目录专用退避重试，不会伪装成"证券列表为空"的成功同步。
 
-在线同步不写回 `.day`，也不修改任何外部文件。provider 使用有界的 `spawn` 进程池，每个 worker 把结果写进自己独立的分片 CSV（`market_data/staging.py`，最多 8 个 worker，分片位于数据目录的 `.sync-staging/`），全部结束后由主进程按标的事务合并；活动任务可通过 `/jobs/active` 查询并通过 `/jobs/{job_id}/cancel` 协作取消。`/api/v1/market-data/capabilities` 会报告当前执行模式、worker 数和分片目录。
+在线同步不修改任何外部文件。provider 使用有界的 `spawn` 进程池，每个 worker 把结果写进自己独立的分片 CSV（`market_data/staging.py`，最多 8 个 worker，分片位于数据目录的 `.sync-staging/`），全部结束后由主进程按标的事务合并；活动任务可通过 `/jobs/active` 查询并通过 `/jobs/{job_id}/cancel` 协作取消。`/api/v1/market-data/capabilities` 会报告当前执行模式、worker 数和分片目录。
 
 在线证券列表的 `name` 字段会写入 `instruments`，并在扫描结果 JSON/CSV 和页面中透传。名称刷新失败不会影响已有行情扫描，结果显示 `—` 作为占位。内置公式的扫描结果只透传注册表中的用户可选输出，公式内部中间数组仍保留在指标缓存中；自定义公式透传其命名输出。
 
@@ -321,4 +321,4 @@ East Money 证券目录在服务端按板块收窄（`fs=m:0 t:6,m:0 t:80,m:1 t:
 
 ## 测试重点
 
-单元测试覆盖项目自有的 `.day` 32 字节读取、所有已识别品种系数、残缺尾部、临时 K 线、PostgreSQL schema 与去重、批量查询和只读适配器、在线同步分片与合并幂等、同步区间收敛、自动同步调度、数据导入导出往返、公式结果、逐笔交易和组合补位，以及容器编排（命名卷、worker token 自动生成、不依赖外部行情软件）。集成测试覆盖在线 fake client、空库/错误路径、行情同步任务、数据备份导入导出 API 和全部业务读取路径。
+单元测试覆盖代码区间分类、PostgreSQL schema 与去重、批量查询和只读适配器、在线同步分片与合并幂等、同步区间收敛、自动同步调度、数据导入导出往返、公式结果、逐笔交易和组合补位，以及容器编排（命名卷、worker token 自动生成、不依赖外部行情软件）。集成测试覆盖在线 fake client、空库/错误路径、行情同步任务、数据备份导入导出 API 和全部业务读取路径。

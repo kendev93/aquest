@@ -90,7 +90,6 @@ const metadata: FormulaScreenMetadata = {
   ],
   periods: [{ value: 'daily', label: '日线' }],
   data_directory_help: '本地目录',
-  default_vipdoc_path: '/data/vipdoc',
 }
 
 const presetPayload: ScreenPresetPayload = {

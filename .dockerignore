@@ -18,8 +18,6 @@ web-ui/coverage
 web-ui/test-results
 web-ui/playwright-report
 
-data/vipdoc/*
-!data/vipdoc/.gitkeep
 data/market/*
 .DS_Store
 *.log

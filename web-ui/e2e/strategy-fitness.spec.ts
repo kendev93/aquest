@@ -14,7 +14,6 @@ const metadata = {
   supported_universe: [{ value: 'all', label: '沪深 A 股' }],
   periods: [{ value: 'daily', label: '日线' }],
   data_directory_help: '本地目录',
-  default_vipdoc_path: '/data/vipdoc',
 }
 
 const phase = (name: 'train' | 'validation' | 'test', start: string, end: string, trades: number, totalReturn: number) => ({

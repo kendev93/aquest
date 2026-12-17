@@ -10,7 +10,6 @@ export type ConditionResearchSide = 'buy' | 'sell' | 'both'
 
 export interface ConditionResearchPayload {
   universe: 'all' | 'sh' | 'sz'
-  vipdoc_path?: string
   instrument_types?: InstrumentType[]
   boards?: InstrumentBoard[]
   // null = 不设基础买入条件（持续满仓），由研究直接搜索买入时机。

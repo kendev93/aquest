@@ -1,6 +1,6 @@
 """Indicator precompute job, plus the warm-up step the write paths share.
 
-同步 / 本地导入写完行情之后都走 ``_with_indicator_precompute``，把派生指标补齐；
+同步/回填等写完行情之后都走 ``_with_indicator_precompute``，把派生指标补齐；
 独立入口则允许手动触发一次全量预热。
 """
 

@@ -58,7 +58,7 @@ COPY docker/nginx.conf /etc/nginx/nginx.conf
 COPY docker/supervisord.conf /etc/supervisor/conf.d/supervisord.conf
 
 RUN useradd --create-home --uid 10001 appuser \
-    && mkdir -p /data/vipdoc /data/market \
+    && mkdir -p /data/market \
     && chown -R appuser:appuser /app /data /usr/share/nginx/html
 USER appuser
 
