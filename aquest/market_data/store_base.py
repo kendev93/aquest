@@ -1,49 +1,39 @@
-"""Shared DuckDB lifecycle and normalization primitives.
+"""共享的 PostgreSQL 存储生命周期与数据规范化原语。
 
-The public store is intentionally a small facade.  This module owns the
-connection lifecycle, schema migrations, and invariants shared by the storage
-repositories.
+公开的存储门面很小；本模块负责连接生命周期、schema 隔离、跨进程会话入口
+以及各仓储共用的不变量。
 """
 
 from __future__ import annotations
 
-import logging
 import os
 import re
-import time
 from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import date, datetime, timezone
-from functools import lru_cache
 from pathlib import Path
-from threading import RLock, local
-from typing import TYPE_CHECKING, cast, get_args
-from urllib.parse import quote
+from threading import RLock
+from typing import get_args
 
 import numpy as np
 import pandas as pd
 
-from aquest.market_data.legacy_duckdb import duckdb
-
-if TYPE_CHECKING:
-    from .postgres_state import PostgresStateStore
-
 from .day_format import classify_board
-from .maintenance import cleanup_database_backups, create_database_backup
-from .maintenance_lock import shared_write_lock
 from .models import (
     BacktestHistoryType,
     DataStoreStatus,
     InstrumentBoard,
     InstrumentType,
 )
-from .pool_simulation_schema import ARCHIVE_DDL, SIMULATION_DDL
+from .postgres_schema import STATE_TABLES as _STATE_TABLE_SCHEMAS
+from .postgres_state import (
+    PostgresStateSession,
+    PostgresStateStore,
+    resolve_postgres_dsn,
+    schema_for_database,
+)
 
-# 13 → 17 是三次「加表」顺手带上去的，那几次没有要迁移的旧数据（新表本来就是空
-# 的，DDL 每次启动都会跑）。代价是每个老库升级前先整库备份一遍（4.6GB），一次性
-# 成本，可接受。**不要再把它调回去**：已经升级的库版本号更高，调回去会让它们一律
-# 报「schema 版本过高」直接起不来。往后加表就只写 CREATE TABLE IF NOT EXISTS，
-# 别动这个数（新表顺手加进 ASSET_TABLES，否则导出导入会漏）。
+# 版本号保留给导出清单与状态接口；PostgreSQL 运行期结构由 postgres_schema 幂等初始化。
 SCHEMA_VERSION = 18
 SCREEN_HISTORY_LIMIT = 10
 STRATEGY_DISCOVERY_HISTORY_LIMIT = 20
@@ -69,24 +59,9 @@ _APP_DATA_DIR_NAME = ".aquest"
 DEFAULT_PRICE_BASIS = "raw"
 
 #: 行情保留的统一起点，下载、本地导入与"全历史"预设共用一个值。
-#:
-#: 1990 年全市场只有 4 只股票，2000 年 863 只，2005 年才 1170 只 —— 那段"历史"里
-#: 的候选池根本不能代表市场，在它上面选出来的规则毫无泛化性可言；而且 90 年代至今
-#: 涨跌幅限制、流通市值、退市规则换过好几轮，那个区间寻优出的参数搬不到现在。
-#: 2015 年起覆盖 2577 只、当前 5223 只，才是能代表当下 A 股的样本。
 HISTORY_START = date(2015, 1, 1)
 
 #: 研究窗口的统一起点：回测、寻优、基准都从这里起跑。
-#:
-#: ``HISTORY_START`` 之后的第一年只作**预热**——公式指标的滚动窗口（MA250、
-#: 年线一类）需要一段历史才有值，从 2015-01-05 直接起跑的研究开头一年指标是
-#: 冷的，那些天产生的信号全是半成品。所以 2015 全年只喂给指标计算，不算研究
-#: 样本。引擎侧的配合机制是 ``portfolio_backtest.context`` 的 ``warmup_bars``
-#: （按公式推荐条数取最大，约 268 根）。注意 2015 年只有 244 个交易日，凑不满 268：
-#: 差额由 ``strategy_pool._individual_config`` 让出研究窗口来补，所以老票的研究起点
-#: 也不是恰好 2016-01-01，而是各自预热满 268 根的那一根之后（2026-10-23 全市场
-#: 统一，此前只有 2016 后上市的标的走这条路）。本常量从 ``HISTORY_START``
-#: 派生：数据保留起点挪，研究起点跟着挪。
 RESEARCH_START = date(HISTORY_START.year + 1, HISTORY_START.month, HISTORY_START.day)
 _BAR_COLUMNS = [
     "market",
@@ -107,10 +82,6 @@ _BAR_COLUMNS = [
     "imported_at",
 ]
 _FRAME_COLUMNS = ["date", "open", "high", "low", "close", "volume", "amount", "bar_status"]
-#: 判定"这一次本地导入到底改没改行情"只比这些列：它们决定指标值。``imported_at`` /
-#: ``source`` / ``provider`` 刻意不参与——重导同一份 vipdoc 一定会变它们，可任何一个指标
-#: 都不会因此不同；那时 bump ``instruments.updated_at`` 等于把该标的的全部分块缓存作废、
-#: 白重算一遍。在线写入侧早就按 ``changed_keys`` 规避了这一点。
 _BAR_INDICATOR_COLUMNS = [
     "trade_date",
     "instrument_type",
@@ -125,75 +96,17 @@ _BAR_INDICATOR_COLUMNS = [
     "bar_status",
 ]
 _WRITE_LOCK = RLock()
-#: 状态库的写锁。和行情库分开：行情同步合并日线时，池/跟踪/任务的写入不该跟着一起排队。
+#: 状态库的写锁：进程内保护池、跟踪与任务写事务。
 STATE_WRITE_LOCK = RLock()
-#: 拆到状态库的文件名：与行情库同目录，备份时两个文件一起拿。
-STATE_DB_FILENAME = "state.duckdb"
-#: 拆出去的表：用户资产里写得最频繁、又和日线合并没有关系的那几张。
-#: 池条目与跟踪版本在同一个事务里写，必须整体搬，不能各拆一半。
-STATE_TABLES: tuple[str, ...] = (
-    "strategy_jobs",
-    "strategy_pool_entries",
-    "strategy_pool_focus",
-    "strategy_pool_focus_groups",
-    "strategy_pool_focus_members",
-    "strategy_pool_research_settings",
-    "pool_tracking_versions",
-    "pool_simulation_signals",
-    "pool_simulations",
-)
-#: 状态库建完后写进自己 `data_meta` 的记号；迁移只认这个记号，不认文件在不在。
-STATE_READY_META_KEY = "state_database_ready"
-_CONNECT_RETRY_DELAYS = (0.1, 0.25, 0.5, 1.0, 2.0)
-_CONNECT_RETRY_ENV = "AQUEST_DUCKDB_CONNECT_RETRY_SECONDS"
-_RETRY_LADDER_CACHE: dict[str, tuple[float, ...]] = {}
-
-
-def connect_retry_delays() -> tuple[float, ...]:
-    """库连接的等待阶梯；不设环境变量就沿用内置的短阶梯（约 3.9 秒后放弃）。
-
-    backend 与研究 worker 的处境相反：页面一次读打不开就该快速失败（下一秒还会
-    再轮询，占着请求线程反而把整站拖死），而研究里一次失败就废掉整只标的、白跑
-    几分钟，所以只给 worker 配预算。预算换成 0.1 起翻倍、单步最多 5 秒的阶梯，
-    总等待不超过预算。
-    """
-
-    raw = os.getenv(_CONNECT_RETRY_ENV, "").strip()
-    if not raw:
-        return _CONNECT_RETRY_DELAYS
-    cached = _RETRY_LADDER_CACHE.get(raw)
-    if cached is not None:
-        return cached
-    try:
-        budget = float(raw)
-    except ValueError as exc:
-        raise ValueError(f"{_CONNECT_RETRY_ENV} 必须是数字秒数") from exc
-    if budget <= 0:
-        raise ValueError(f"{_CONNECT_RETRY_ENV} 必须大于 0")
-    ladder: list[float] = []
-    total = 0.0
-    step = 0.1
-    while total + step <= budget:
-        ladder.append(step)
-        total += step
-        step = min(step * 2, 5.0)
-    delays = tuple(ladder)
-    _RETRY_LADDER_CACHE[raw] = delays
-    return delays
-
-
+#: 状态表清单：用户资产里写得最频繁、和日线合并没有关系的那几张。
+STATE_TABLES = tuple(_STATE_TABLE_SCHEMAS)
 # 本系统只研究股票；基金、债券、指数都不入库。
 _INSTRUMENT_TYPES = {"stock"}
-# DuckDB 默认按**宿主机**内存给自己配额，看不到容器的 cgroup 上限。批量写指标
-# 缓存（十几 GB 的 blob）时它会一路吃内存直到被容器 OOM 杀掉——实测就是这样
-# 把整个后端打崩的。显式给定一个上限，DuckDB 才会主动淘汰缓冲页。
-_DUCKDB_MEMORY_RATIO = 0.5
-_DUCKDB_MIN_MEMORY_BYTES = 1 << 30
 _INSTRUMENT_BOARDS = {"main", "star", "chinext"}
 
 
 class MarketDataStoreError(RuntimeError):
-    """Safe, user-facing storage failure without exposing DuckDB internals."""
+    """Safe, user-facing storage failure without exposing database internals."""
 
 
 def default_data_dir() -> Path:
@@ -204,23 +117,14 @@ def default_data_dir() -> Path:
 
 
 def default_database_path() -> Path:
-    return default_data_dir() / "market.duckdb"
+    """返回当前部署的逻辑数据库标识路径。
 
-
-def drain_result(connection: duckdb.DuckDBPyConnection) -> None:
-    """把连接上挂起的结果读干净。
-
-    DuckDB 2.0 起，只要上一次查询还有没读完的行，``register`` / ``unregister`` 就会
-    报 ``ResourceInUseException``（1.x 会默默丢弃）。``fetchone()`` 只取一行正好会
-    留下这个尾巴，所以注册与注销前显式收尾；没有打开结果集时什么也不做。
+    PostgreSQL 模式下不再存在对应的数据库文件；该路径用于：
+    - 确定本地分片目录（其父目录）与旧 JSON 任务根目录；
+    - 在测试会话中作为 schema 隔离键。
     """
 
-    if not isinstance(connection, duckdb.DuckDBPyConnection):
-        return
-    try:
-        connection.fetchall()
-    except duckdb.Error:
-        pass
+    return default_data_dir() / "aquest-primary"
 
 
 def _now() -> datetime:
@@ -266,88 +170,8 @@ def _append_filter(
     parameters.extend(selected)
 
 
-def _read_memory_limit_bytes() -> int | None:
-    for raw_path in (
-        "/sys/fs/cgroup/memory.max",
-        "/sys/fs/cgroup/memory/memory.limit_in_bytes",
-    ):
-        try:
-            raw = Path(raw_path).read_text(encoding="ascii").strip()
-        except (OSError, ValueError):
-            continue
-        if not raw or raw == "max":
-            continue
-        try:
-            limit = int(raw)
-        except ValueError:
-            continue
-        if 0 < limit < 1 << 60:
-            return limit
-    try:
-        total = int(os.sysconf("SC_PHYS_PAGES")) * int(os.sysconf("SC_PAGE_SIZE"))
-    except (AttributeError, OSError, ValueError):
-        return None
-    return total if total > 0 else None
-
-
-@lru_cache(maxsize=1)
-def _duckdb_memory_limit() -> str | None:
-    """Return a DuckDB `memory_limit` matching what this process may really use."""
-
-    limit = _read_memory_limit_bytes()
-    if limit is None:
-        return None
-    budget = max(int(limit * _DUCKDB_MEMORY_RATIO), _DUCKDB_MIN_MEMORY_BYTES)
-    return f"{budget // (1 << 30)}GiB" if budget >= (1 << 30) else f"{budget // (1 << 20)}MiB"
-
-
-@lru_cache(maxsize=1)
-def _duckdb_threads() -> int | None:
-    """Return the DuckDB ``threads`` cap from ``AQUEST_DUCKDB_THREADS``, if set.
-
-    研究负载里全是单标的小查询，DuckDB 默认按可见 CPU 数起的内部线程池只会空转
-    吃核——单个 worker 就能占满整机 CPU，多开并发反而互相踩踏。取值必须整进程
-    一致并随 connect 传入：同一进程对同一库文件用不同 config 开连接时 DuckDB
-    直接拒绝。非法值与 ``0`` 按未配置处理，回到 DuckDB 默认行为。
-    """
-
-    raw = (os.getenv("AQUEST_DUCKDB_THREADS") or "").strip()
-    if not raw:
-        return None
-    try:
-        threads = int(raw)
-    except ValueError:
-        return None
-    return threads if threads >= 1 else None
-
-
-def _connect_config() -> dict[str, str | bool | int | float | list[str]] | None:
-    limit = _duckdb_memory_limit()
-    threads = _duckdb_threads()
-    config: dict[str, str | bool | int | float | list[str]] = {}
-    #: 必须在 connect 时就带上：事后 `SET memory_limit` 在只读连接上会失败。
-    if limit is not None:
-        config["memory_limit"] = limit
-    if threads is not None:
-        config["threads"] = threads
-    return config or None
-
-
-def open_database(path: str | Path, *, read_only: bool) -> duckdb.DuckDBPyConnection:
-    """打开行情库的唯一入口：配置必须一模一样。
-
-    DuckDB 规定同一进程内针对同一个库文件的后一把连接必须与已有连接配置一致，否则直接
-    拒绝（`Can't open a connection to same database file with a different configuration
-    than existing connections`）。而这里的配置是自动按 cgroup 推导的 `memory_limit`
-    加上 `AQUEST_DUCKDB_THREADS`：只要有一处图省事写裸 `duckdb.connect(...)`，那个进程
-    里所有正经读写就都会随机变成打不开库——排查起来像锁冲突，其实是配置不一致。
-    """
-
-    return duckdb.connect(str(path), read_only=read_only, config=_connect_config())
-
-
-class _DuckDbStoreBase:
-    """Own connections and shared invariants for all storage repositories."""
+class _StoreBase:
+    """持有 PostgreSQL 会话入口与全部存储仓储共用的不变量。"""
 
     def __init__(
         self,
@@ -357,69 +181,50 @@ class _DuckDbStoreBase:
         pool_read_connections: bool = False,
     ) -> None:
         self.database_path = Path(database_path or default_database_path()).expanduser()
-        # 状态表拆出去之后放这里；没拆（测试单库、迁移前）时状态表仍然在行情库里。
-        self.state_database_path = self.database_path.with_name(STATE_DB_FILENAME)
         self.read_only = read_only
-        self._initialized = False
-        # 打开一条 DuckDB 连接实测约 9.5 ms（占 read_bars 的 57%），逐标的读取时
-        # 是主要开销。默认关闭：写库进程里长期持有只读连接可能读到本进程刚写入前的快照。
-        # 跨阶段一致性不受影响——研究的三个阶段各自新建进程池，也就是各自新建连接，
-        # 因此阶段之间的行情变化仍会被指纹校验捕获。
-        #
-        # 也**不要**给研究 worker 打开它：共享卷上 DuckDB 的读写打开是独占的，研究
-        # 进程长期持有只读句柄会把 backend 的池表读写顶死（实测 Could not set lock
-        # on file … Conflicting lock is held）。逐候选那趟查询已经由「公司行动按
-        # 批次刷新」消掉，复用连接在这里没有收益，只有把偶发锁冲突变成常驻的风险。
+        # 保留参数供并行研究显式声明只读连接；PostgreSQL 连接池天然复用连接，
+        # 不再需要按线程缓存句柄。
         self.pool_read_connections = pool_read_connections
-        self._read_sessions = local()
-        self._postgres_dsn = os.getenv("AQUEST_POSTGRES_STATE_DSN")
-        if not self._postgres_dsn and (password_file := os.getenv("AQUEST_POSTGRES_PASSWORD_FILE")):
-            password = quote(Path(password_file).read_text(encoding="utf-8").strip(), safe="")
-            self._postgres_dsn = f"postgresql://aquest:{password}@postgres:5432/aquest"
-        self.postgres_state_enabled = bool(self._postgres_dsn)
-        self.postgres_history_enabled = os.getenv("AQUEST_POSTGRES_HISTORY_ENABLED") == "1"
-        if self.postgres_history_enabled and not self.postgres_state_enabled:
-            raise ValueError("启用 PostgreSQL 历史库需要 AQUEST_POSTGRES_STATE_DSN")
-        self.postgres_market_enabled = os.getenv("AQUEST_POSTGRES_MARKET_ENABLED") == "1"
-        if self.postgres_market_enabled and not self.postgres_history_enabled:
-            raise ValueError("启用 PostgreSQL 行情库需要启用 PostgreSQL 历史库")
         self._postgres_state: PostgresStateStore | None = None
         self._postgres_state_lock = RLock()
 
-    @contextmanager
-    def _postgres_state_session(self, *, write: bool) -> Iterator[duckdb.DuckDBPyConnection]:
-        from .postgres_state import PostgresStateStore
+    def _postgres_store(self) -> PostgresStateStore:
+        """懒创建并复用当前 schema 的 PostgreSQL 连接池。"""
 
         with self._postgres_state_lock:
             if self._postgres_state is None:
-                if not self._postgres_dsn:
-                    raise MarketDataStoreError("缺少 PostgreSQL 连接配置")
-                self._postgres_state = PostgresStateStore(self._postgres_dsn)
-            store = self._postgres_state
-        with store.session(write=write) as connection:
-            # State repositories share execute/fetch operations during the migration.
-            yield cast(duckdb.DuckDBPyConnection, connection)
+                self._postgres_state = PostgresStateStore(
+                    resolve_postgres_dsn(),
+                    schema=schema_for_database(self.database_path),
+                    read_only=self.read_only,
+                )
+            return self._postgres_state
 
     @contextmanager
-    def history_read_session(self) -> Iterator[duckdb.DuckDBPyConnection]:
-        manager = (
-            self._postgres_state_session(write=False)
-            if self.postgres_history_enabled
-            else self.read_session()
-        )
-        with manager as connection:
+    def _postgres_state_session(self, *, write: bool) -> Iterator[PostgresStateSession]:
+        store = self._postgres_store()
+        with store.session(write=write) as connection:
             yield connection
 
     @contextmanager
-    def history_write_connection(self) -> Iterator[duckdb.DuckDBPyConnection]:
+    def _connect(self, *, read_only: bool | None = None) -> Iterator[PostgresStateSession]:
+        """兼容旧调用方的自动提交会话入口。"""
+
+        del read_only
+        with self._postgres_state_session(write=False) as connection:
+            yield connection
+
+    @contextmanager
+    def history_read_session(self) -> Iterator[PostgresStateSession]:
+        with self._postgres_state_session(write=False) as connection:
+            yield connection
+
+    @contextmanager
+    def history_write_connection(self) -> Iterator[PostgresStateSession]:
+        """自动提交写连接：调用方自行用 BEGIN/COMMIT 控制事务边界。"""
+
         self._require_writer()
-        # Existing history commands own their explicit BEGIN/COMMIT where needed.
-        manager = (
-            self._postgres_state_session(write=False)
-            if self.postgres_history_enabled
-            else self.locked_write_connection()
-        )
-        with manager as connection:
+        with self._postgres_state_session(write=False) as connection:
             yield connection
 
     def close_postgres_state(self) -> None:
@@ -428,116 +233,29 @@ class _DuckDbStoreBase:
                 self._postgres_state.close()
                 self._postgres_state = None
 
-    def _connect(self, *, read_only: bool | None = None) -> duckdb.DuckDBPyConnection:
-        mode = self.read_only if read_only is None else read_only
-        if mode:
-            if not self.read_only:
-                self._ensure_initialized()
-            elif not self.database_path.exists():
-                raise FileNotFoundError(f"行情数据库不存在: {self.database_path}")
-        else:
-            self._ensure_initialized()
-        last_error: duckdb.Error | None = None
-        for delay in (0.0, *connect_retry_delays()):
-            if delay:
-                time.sleep(delay)
-            try:
-                connection = self._open(read_only=mode)
-            except duckdb.Error as exc:
-                last_error = exc
-                continue
-            return connection
-        raise MarketDataStoreError(
-            "行情数据库当前被其它进程占用或存在瞬态 I/O 错误，请稍后重试"
-        ) from last_error
-
     @contextmanager
-    def _open_session(self, *, read_only: bool) -> Iterator[duckdb.DuckDBPyConnection]:
-        connection = self._open(read_only=read_only)
-        try:
+    def read_session(self) -> Iterator[PostgresStateSession]:
+        with self._postgres_state_session(write=False) as connection:
             yield connection
-        finally:
-            connection.close()
-
-    def _open(self, *, read_only: bool) -> duckdb.DuckDBPyConnection:
-        return open_database(self.database_path, read_only=read_only)
-
-    def _open_read(self) -> duckdb.DuckDBPyConnection:
-        """只读快路径：先无等待地试一次，被自己已有的读写连接打回就退回实例默认模式。
-
-        只读打开会在两种完全不同的情况下失败：别的进程以读写模式占着库（该等，而且
-        等得到），以及**同一个进程**里已经开了读写连接（DuckDB 报 `Conflicting lock
-        is held in PID 0`——PID 0 就是本进程）。后者再等多久都不会成功，所以必须先
-        试只读、失败立刻交给 `_connect()` 按实例自己的读写模式走完整重试阶梯。
-        既读又写同一张表的进程（后端与策略 worker）就是靠这条退路不被自己锁死。
-        """
-
-        try:
-            return self._open(read_only=True)
-        except duckdb.Error:
-            return self._connect()
 
     @contextmanager
-    def read_session(self) -> Iterator[duckdb.DuckDBPyConnection]:
-        """读会话：只读优先 + 打不开就退回实例模式等待；开池时按线程复用同一条。"""
+    def write_transaction(self) -> Iterator[PostgresStateSession]:
+        """一个显式写事务；异常时自动回滚。"""
 
-        if self.postgres_market_enabled:
-            with self._postgres_state_session(write=False) as connection:
-                yield connection
-            return
-
-        self._ensure_initialized()
-        if not self.pool_read_connections:
-            connection = self._open_read()
-            try:
-                yield connection
-            finally:
-                connection.close()
-            return
-        existing = getattr(self._read_sessions, "connection", None)
-        if existing is None:
-            existing = self._open_read()
-            self._read_sessions.connection = existing
-        yield existing
+        self._require_writer()
+        with self._postgres_state_session(write=True) as connection:
+            yield connection
 
     @contextmanager
-    def write_transaction(self) -> Iterator[duckdb.DuckDBPyConnection]:
-        """一个连接上跑完一个写事务；跨进程还要与整理换库互斥。"""
+    def locked_write_connection(self) -> Iterator[PostgresStateSession]:
+        """进程内互斥的自动提交写连接；调用方自行控制 BEGIN/COMMIT。"""
 
-        if self.postgres_market_enabled:
-            self._require_writer()
-            with self._postgres_state_session(write=True) as connection:
-                yield connection
-            return
-
-        with shared_write_lock(self.database_path):
-            connection = self._connect()
-            connection.execute("BEGIN TRANSACTION")
-            try:
-                yield connection
-                connection.execute("COMMIT")
-            except BaseException:
-                connection.execute("ROLLBACK")
-                raise
-            finally:
-                connection.close()
+        self._require_writer()
+        with _WRITE_LOCK, self._connect() as connection:
+            yield connection
 
     @contextmanager
-    def locked_write_connection(self) -> Iterator[duckdb.DuckDBPyConnection]:
-        """进程内互斥的写连接，不隐式开事务；适合单条自动提交语句。"""
-
-        if self.postgres_market_enabled:
-            self._require_writer()
-            with self._postgres_state_session(write=False) as connection:
-                yield connection
-            return
-
-        with _WRITE_LOCK, shared_write_lock(self.database_path):
-            with self._connect() as connection:
-                yield connection
-
-    @contextmanager
-    def locked_write_transaction(self) -> Iterator[duckdb.DuckDBPyConnection]:
+    def locked_write_transaction(self) -> Iterator[PostgresStateSession]:
         """进程内互斥 + 显式写事务；异常时回滚。"""
 
         with _WRITE_LOCK:
@@ -545,1024 +263,35 @@ class _DuckDbStoreBase:
                 yield connection
 
     @contextmanager
-    def locked_read_session(self) -> Iterator[duckdb.DuckDBPyConnection]:
-        """需要和进程内写者互斥的读；走 read_session 的只读优先退路。"""
+    def locked_read_session(self) -> Iterator[PostgresStateSession]:
+        """需要和进程内写者互斥的读。"""
 
         with _WRITE_LOCK:
             with self.read_session() as connection:
                 yield connection
 
-    def has_state_database(self) -> bool:
-        """状态库是否已经启用。
-
-        只看文件在不在：迁移是先建 ``.tmp``、写完 CHECKPOINT 再原子改名，所以这个名字
-        出现时必然是一份完整的库。这里刻意不去连库探测——探测在别的进程握着写锁时会失败，
-        而「探测失败就退回行情库」正是最不该发生的事：一半写入落状态库、一半落行情库。
-        """
-
-        return self.state_database_path != self.database_path and self.state_database_path.exists()
-
-    def state_connect(self, *, read_only: bool | None = None) -> duckdb.DuckDBPyConnection:
-        """状态表的连接：拆库后指向 state.duckdb，否则就是行情库自己。"""
-
-        if not self.has_state_database():
-            return self._connect(read_only=read_only)
-        mode = self.read_only if read_only is None else read_only
-        # backend 与 worker 是两个进程，共享卷上 DuckDB 的读写打开互斥：worker 读状态库时
-        # backend 的写入会拿不到锁（反过来也一样），报
-        # `Could not set lock on file … Conflicting lock is held in PID 0`——跨容器看不到
-        # 对方 PID，所以显示 0。这种撞车是毫秒级的，按行情库同一套阶梯等一下即可。
-        last_error: duckdb.Error | None = None
-        for delay in (0.0, *connect_retry_delays()):
-            if delay:
-                time.sleep(delay)
-            try:
-                return open_database(self.state_database_path, read_only=mode)
-            except duckdb.Error as exc:
-                last_error = exc
-                continue
-        raise MarketDataStoreError("状态库当前被其它进程占用，请稍后重试") from last_error
-
-    def _open_state_read(self) -> duckdb.DuckDBPyConnection:
-        if not self.has_state_database():
-            # 没拆库：仍旧走行情库那条「只读优先、被自己打回再退回读写」的老路。
-            try:
-                return self._open(read_only=True)
-            except duckdb.Error:
-                return self._connect()
-        # 状态库不再单独开只读连接：同一个文件在同进程里混着只读/读写打开，DuckDB 会报
-        # "Can't open a connection to same database file with a different configuration"，
-        # 而状态库每时每刻都有 worker 在写任务状态，撞上的概率很高（实测 worker claim
-        # 一半 500）。这里统一用实例自己的模式：读写进程就是读写，worker 本来就是只读。
-        return self.state_connect()
-
     @contextmanager
-    def state_read_session(self) -> Iterator[duckdb.DuckDBPyConnection]:
-        """状态表的读会话；拆库后走 state.duckdb，没拆就是行情库。"""
-
-        if self.postgres_state_enabled:
-            with self._postgres_state_session(write=False) as connection:
-                yield connection
-            return
-        connection = self._open_state_read()
-        try:
+    def state_read_session(self) -> Iterator[PostgresStateSession]:
+        with self._postgres_state_session(write=False) as connection:
             yield connection
-        finally:
-            connection.close()
 
     @contextmanager
     def state_write_transaction(
         self, *, operation: str = "其他状态写入"
-    ) -> Iterator[duckdb.DuckDBPyConnection]:
-        """状态库写事务：独立写锁 + 独立连接，行情合并时池的写入不再跟着排队。"""
+    ) -> Iterator[PostgresStateSession]:
+        """状态表写事务；operation 仅用于兼容调用方签名。"""
 
-        if self.postgres_state_enabled:
-            if self.read_only:
-                raise MarketDataStoreError("只读进程不能写入 PostgreSQL 状态库")
-            with self._postgres_state_session(write=True) as connection:
-                yield connection
-            return
-
-        started = time.monotonic()
-        phases: dict[str, float] = {}
-        with STATE_WRITE_LOCK:
-            phase = "等锁"
-            phase_started = started
-            try:
-                phases[phase] = time.monotonic() - phase_started
-                phase = "连接"
-                phase_started = time.monotonic()
-                connection = self.state_connect()
-                try:
-                    connection.execute("BEGIN TRANSACTION")
-                    phases[phase] = time.monotonic() - phase_started
-                    phase = "执行"
-                    phase_started = time.monotonic()
-                    try:
-                        yield connection
-                        phases[phase] = time.monotonic() - phase_started
-                        phase = "提交"
-                        phase_started = time.monotonic()
-                        connection.execute("COMMIT")
-                    except BaseException:
-                        phases[phase] = time.monotonic() - phase_started
-                        phase = "回滚"
-                        phase_started = time.monotonic()
-                        connection.execute("ROLLBACK")
-                        raise
-                finally:
-                    phases[phase] = time.monotonic() - phase_started
-                    phase = "关闭连接"
-                    phase_started = time.monotonic()
-                    connection.close()
-            finally:
-                phases[phase] = time.monotonic() - phase_started
-                elapsed = time.monotonic() - started
-                if elapsed >= 1.0:
-                    logging.getLogger(__name__).warning(
-                        "状态库慢写入 %s 耗时 %.2fs（%s）",
-                        operation,
-                        elapsed,
-                        "，".join(f"{name} {duration:.2f}s" for name, duration in phases.items()),
-                    )
-
-    def ensure_state_database(self) -> dict[str, int]:
-        """把状态表拆到同目录的 ``state.duckdb``；只拷贝，不动行情库里的旧表。
-
-        整库先建在 ``.tmp`` 里、写完再原子改名：中途失败只会留下临时文件，下一次启动
-        照旧按「还没拆库」处理，读取方不会看到半份池。迁完写一条
-        ``state_database_ready`` 记号，之后只认它——删掉 state.duckdb 能退回单库
-        （退回时看到的是拆分前的旧数据，不是当前数据）。
-        """
-
-        if self.read_only or self.has_state_database():
-            return {}
-        if not self.database_path.exists():
-            # 全新安装：行情库还没建，没有东西可拷；等它建好后的下一次启动再拆。
-            return {}
-        target = self.state_database_path
-        temp = target.with_name(f"{target.name}.tmp")
-        copied: dict[str, int] = {}
-        self._remove_temp_files(temp)
-        try:
-            fresh = _DuckDbStoreBase(temp, read_only=False)
-            fresh._ensure_initialized()
-            with fresh.write_transaction() as connection:
-                connection.execute(
-                    f"ATTACH '{str(self.database_path).replace(chr(39), chr(39) * 2)}' "
-                    "AS market_db (READ_ONLY)"
-                )
-                existing_tables = {
-                    row[0]
-                    for row in connection.execute(
-                        "SELECT table_name FROM information_schema.tables "
-                        "WHERE table_catalog = 'market_db'"
-                    ).fetchall()
-                }
-                for table in STATE_TABLES:
-                    if (
-                        table in {"pool_simulation_signals", "pool_simulations"}
-                        and table not in existing_tables
-                    ):
-                        continue
-                    counted = connection.execute(
-                        f"SELECT COUNT(*) FROM market_db.{table}"
-                    ).fetchone()
-                    rows = int(counted[0]) if counted is not None else 0
-                    if rows:
-                        if table == "strategy_jobs":
-                            # 老行情库没有 has_result，按列名复制并根据原结果补齐。
-                            connection.execute(
-                                "INSERT INTO strategy_jobs BY NAME "
-                                "SELECT job_id, operation, request_json, state_json, result_json, "
-                                "status, cancel_requested, worker_id, created_at, heartbeat_at, "
-                                "updated_at, "
-                                "result_json IS NOT NULL AS has_result "
-                                "FROM market_db.strategy_jobs"
-                            )
-                        else:
-                            connection.execute(
-                                f"INSERT INTO {table} SELECT * FROM market_db.{table}"
-                            )
-                    copied[table] = rows
-                # 连接关掉时 DuckDB 会自己断开附加库；在事务里 DETACH 会报
-                # "outstanding work on it"，所以显式断开留到事务提交之后（连接关闭即可）。
-                connection.execute(
-                    "INSERT INTO data_meta (key, value, updated_at) VALUES (?, ?, ?)"
-                    " ON CONFLICT (key) DO UPDATE SET value = excluded.value,"
-                    " updated_at = excluded.updated_at",
-                    [STATE_READY_META_KEY, target.name, _now()],
-                )
-            with open_database(temp, read_only=False) as connection:
-                connection.execute("CHECKPOINT")
-            os.replace(temp, target)
-        except BaseException:
-            self._remove_temp_files(temp)
-            raise
-        return copied
-
-    @staticmethod
-    def _remove_temp_files(temp: Path) -> None:
-        for leftover in (temp, temp.with_name(f"{temp.name}.wal")):
-            leftover.unlink(missing_ok=True)
+        del operation
+        if self.read_only:
+            raise MarketDataStoreError("只读进程不能写入 PostgreSQL 状态库")
+        with self._postgres_state_session(write=True) as connection:
+            yield connection
 
     def _ensure_initialized(self) -> None:
-        if self._initialized:
-            return
-        if self.read_only:
-            if not self.database_path.exists():
-                raise FileNotFoundError(f"行情数据库不存在: {self.database_path}")
-            self._initialized = True
-            return
-        with _WRITE_LOCK:
-            if self._initialized:
-                return
-            self.database_path.parent.mkdir(parents=True, exist_ok=True)
-            self._initialize()
-            self._initialized = True
+        """触发一次只读会话，确保目标 schema 已完成初始化。"""
 
-    def _initialize(self) -> None:
-        existing_version = self._schema_version_on_disk()
-        if existing_version is not None and existing_version > SCHEMA_VERSION:
-            raise RuntimeError(f"行情数据库 schema 版本过高: {existing_version} > {SCHEMA_VERSION}")
-        if existing_version is not None and existing_version < SCHEMA_VERSION:
-            self._backup_file()
-        with self._open_session(read_only=False) as connection:
-            connection.execute(ARCHIVE_DDL)
-            connection.execute(SIMULATION_DDL)
-            connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS instruments (
-                    market VARCHAR NOT NULL,
-                    code VARCHAR NOT NULL,
-                    name VARCHAR,
-                    instrument_type VARCHAR NOT NULL,
-                    board VARCHAR NOT NULL DEFAULT 'main',
-                    source_path VARCHAR,
-                    first_date DATE,
-                    last_date DATE,
-                    bar_count BIGINT NOT NULL DEFAULT 0,
-                    source_state VARCHAR NOT NULL DEFAULT 'active',
-                    last_provider VARCHAR,
-                    updated_at TIMESTAMP NOT NULL,
-                    PRIMARY KEY (market, code)
-                )
-                """
-            )
-            connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS daily_bars (
-                    market VARCHAR NOT NULL,
-                    code VARCHAR NOT NULL,
-                    instrument_type VARCHAR NOT NULL,
-                    board VARCHAR NOT NULL DEFAULT 'main',
-                    trade_date DATE NOT NULL,
-                    open DOUBLE NOT NULL,
-                    high DOUBLE NOT NULL,
-                    low DOUBLE NOT NULL,
-                    close DOUBLE NOT NULL,
-                    volume DOUBLE NOT NULL,
-                    amount DOUBLE NOT NULL,
-                    source VARCHAR NOT NULL,
-                    provider VARCHAR NOT NULL DEFAULT 'tdx',
-                    price_basis VARCHAR NOT NULL,
-                    bar_status VARCHAR NOT NULL,
-                    imported_at TIMESTAMP NOT NULL,
-                    UNIQUE (market, code, trade_date, price_basis)
-                )
-                """
-            )
-            # 公共市场会话快照：由宽基指数的已完成日线生成，可重取，但需要跨重启
-            # 保留最近会话与同步核对点，避免休市日反复扫描全市场证券。
-            connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS market_trading_calendar (
-                    trade_date DATE PRIMARY KEY,
-                    source VARCHAR NOT NULL,
-                    fetched_at TIMESTAMP NOT NULL
-                )
-                """
-            )
-            connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS market_trading_calendar_coverage (
-                    source VARCHAR NOT NULL,
-                    coverage_start DATE NOT NULL,
-                    coverage_end DATE NOT NULL,
-                    fetched_at TIMESTAMP NOT NULL,
-                    PRIMARY KEY (source, coverage_start, coverage_end),
-                    CHECK (coverage_start <= coverage_end)
-                )
-                """
-            )
-            # 模拟盘对比用的基准（510300 前复权）：全量覆盖写入，和个股日线分表。
-            # ETF 价格 3 位小数，进个股表会污染按 0.01 系数解析的日线口径与选股范围。
-            connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS benchmark_daily (
-                    symbol VARCHAR NOT NULL,
-                    trade_date DATE NOT NULL,
-                    close DOUBLE NOT NULL,
-                    fetched_at TIMESTAMP NOT NULL,
-                    PRIMARY KEY (symbol, trade_date)
-                )
-                """
-            )
-            # 除权除息事件：复权因子的唯一来源。刻意不落盘任何复权后的价格 ——
-            # 价格一旦被写成"结果"就会随每次除权重算，历史不可复现。这里只存事件
-            # 与由事件算出的单次因子增量，因子按时间顺序累乘即可得到任意区间的
-            # 连续价格序列，且因子只依赖事件日之前发生的事件，历史值永不变。
-            #
-            # ``factor_ratio`` 是 NOT NULL：算不出这条事件的因子就不该写进来。
-            # 宁可缺一条事件（校验工具会报出来，表现为某个除权日仍有跳空），
-            # 也不能写一条错因子去静默污染全部历史指标。
-            connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS corporate_actions (
-                    market VARCHAR NOT NULL,
-                    code VARCHAR NOT NULL,
-                    ex_date DATE NOT NULL,
-                    share_ratio DOUBLE NOT NULL DEFAULT 0,
-                    cash_per_share DOUBLE NOT NULL DEFAULT 0,
-                    factor_ratio DOUBLE NOT NULL,
-                    prev_close DOUBLE,
-                    action_type VARCHAR NOT NULL,
-                    source VARCHAR NOT NULL,
-                    provider VARCHAR NOT NULL DEFAULT 'eastmoney',
-                    imported_at TIMESTAMP NOT NULL,
-                    PRIMARY KEY (market, code, ex_date)
-                )
-                """
-            )
-            self._migrate_schema(connection, existing_version or 0)
-            connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS data_meta (
-                    key VARCHAR PRIMARY KEY,
-                    value VARCHAR NOT NULL,
-                    updated_at TIMESTAMP NOT NULL
-                )
-                """
-            )
-            if (existing_version or 0) < 11:
-                connection.execute(
-                    """
-                    INSERT INTO data_meta (key, value, updated_at)
-                    SELECT 'last_online_provider', 'tdx', ?
-                    WHERE EXISTS (
-                        SELECT 1 FROM daily_bars WHERE source = 'online'
-                    )
-                    ON CONFLICT (key) DO NOTHING
-                    """,
-                    [_now()],
-                )
-            connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS indicator_cache (
-                    market VARCHAR NOT NULL,
-                    code VARCHAR NOT NULL,
-                    timeframe VARCHAR NOT NULL,
-                    price_basis VARCHAR NOT NULL,
-                    formula_id VARCHAR NOT NULL,
-                    formula_version VARCHAR NOT NULL,
-                    data_fingerprint VARCHAR NOT NULL,
-                    bar_offset BIGINT NOT NULL,
-                    data_start DATE,
-                    data_end DATE,
-                    data_length BIGINT NOT NULL,
-                    values_blob BLOB NOT NULL,
-                    signals_blob BLOB NOT NULL,
-                    computed_at TIMESTAMP NOT NULL,
-                    PRIMARY KEY (
-                        market, code, timeframe, price_basis, formula_id,
-                        formula_version, data_fingerprint, bar_offset
-                    )
-                )
-                """
-            )
-            # 缓存按自然年分块后主键多了 bar_offset。旧行没有这一列，且块边界与
-            # 新布局不兼容（旧的一行就是全历史），留着只会占空间——缓存是可重建
-            # 的派生数据，直接整表重建比逐行转换简单也安全。
-            cache_columns = {
-                str(row[0])
-                for row in connection.execute(
-                    "SELECT column_name FROM information_schema.columns "
-                    "WHERE table_schema = 'main' AND table_name = 'indicator_cache'"
-                ).fetchall()
-            }
-            if cache_columns and "bar_offset" not in cache_columns:
-                connection.execute("DROP TABLE indicator_cache")
-                connection.execute(
-                    """
-                    CREATE TABLE indicator_cache (
-                        market VARCHAR NOT NULL,
-                        code VARCHAR NOT NULL,
-                        timeframe VARCHAR NOT NULL,
-                        price_basis VARCHAR NOT NULL,
-                        formula_id VARCHAR NOT NULL,
-                        formula_version VARCHAR NOT NULL,
-                        data_fingerprint VARCHAR NOT NULL,
-                        bar_offset BIGINT NOT NULL,
-                        data_start DATE,
-                        data_end DATE,
-                        data_length BIGINT NOT NULL,
-                        values_blob BLOB NOT NULL,
-                        signals_blob BLOB NOT NULL,
-                        computed_at TIMESTAMP NOT NULL,
-                        PRIMARY KEY (
-                            market, code, timeframe, price_basis, formula_id,
-                            formula_version, data_fingerprint, bar_offset
-                        )
-                    )
-                    """
-                )
-            connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS custom_indicator_cache (
-                    market VARCHAR NOT NULL,
-                    code VARCHAR NOT NULL,
-                    timeframe VARCHAR NOT NULL,
-                    price_basis VARCHAR NOT NULL,
-                    formula_hash VARCHAR NOT NULL,
-                    parameter_hash VARCHAR NOT NULL,
-                    engine_version VARCHAR NOT NULL,
-                    parameter_json VARCHAR NOT NULL,
-                    value_names_json VARCHAR NOT NULL,
-                    signal_names_json VARCHAR NOT NULL,
-                    data_fingerprint VARCHAR NOT NULL,
-                    data_start DATE,
-                    data_end DATE,
-                    data_length BIGINT NOT NULL,
-                    minimum_bars BIGINT NOT NULL,
-                    recommended_bars BIGINT NOT NULL,
-                    values_blob BLOB NOT NULL,
-                    signals_blob BLOB NOT NULL,
-                    computed_at TIMESTAMP NOT NULL,
-                    PRIMARY KEY (
-                        market, code, timeframe, price_basis, formula_hash,
-                        parameter_hash, engine_version, data_fingerprint
-                    )
-                )
-                """
-            )
-            connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS screen_history (
-                    history_id VARCHAR PRIMARY KEY,
-                    created_at TIMESTAMP NOT NULL,
-                    total_candidates BIGINT NOT NULL,
-                    total_scanned BIGINT NOT NULL,
-                    total_signals BIGINT NOT NULL,
-                    errors BIGINT NOT NULL,
-                    skipped BIGINT NOT NULL,
-                    result_count BIGINT NOT NULL,
-                    meta_json VARCHAR NOT NULL,
-                    results_json VARCHAR NOT NULL
-                )
-                """
-            )
-            connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS strategy_discovery_history (
-                    history_id VARCHAR PRIMARY KEY,
-                    created_at TIMESTAMP NOT NULL,
-                    started_at TIMESTAMP NOT NULL,
-                    finished_at TIMESTAMP NOT NULL,
-                    request_json VARCHAR NOT NULL,
-                    search_metadata_json VARCHAR NOT NULL,
-                    validation_metadata_json VARCHAR NOT NULL,
-                    algorithm_metadata_json VARCHAR NOT NULL,
-                    data_fingerprint VARCHAR NOT NULL,
-                    results_by_sharpe_json VARCHAR NOT NULL,
-                    results_by_return_json VARCHAR NOT NULL,
-                    total_trials BIGINT NOT NULL,
-                    duration_seconds DOUBLE NOT NULL
-                )
-                """
-            )
-            connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS backtest_history (
-                    history_id VARCHAR PRIMARY KEY,
-                    backtest_type VARCHAR NOT NULL,
-                    created_at TIMESTAMP NOT NULL,
-                    started_at TIMESTAMP NOT NULL,
-                    finished_at TIMESTAMP NOT NULL,
-                    duration_seconds DOUBLE NOT NULL,
-                    request_json VARCHAR NOT NULL,
-                    result_json VARCHAR NOT NULL,
-                    summary_json VARCHAR NOT NULL
-                )
-                """
-            )
-            connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS condition_research_trials (
-                    history_id VARCHAR PRIMARY KEY,
-                    created_at TIMESTAMP NOT NULL,
-                    data_fingerprint VARCHAR NOT NULL,
-                    start_date VARCHAR NOT NULL,
-                    end_date VARCHAR NOT NULL,
-                    tested_conditions BIGINT NOT NULL
-                )
-                """
-            )
-            connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS strategy_discovery_replay_history (
-                    replay_id VARCHAR PRIMARY KEY,
-                    experiment_id VARCHAR NOT NULL,
-                    leaderboard VARCHAR NOT NULL,
-                    created_at TIMESTAMP NOT NULL,
-                    started_at TIMESTAMP NOT NULL,
-                    finished_at TIMESTAMP NOT NULL,
-                    data_start VARCHAR NOT NULL,
-                    data_end VARCHAR NOT NULL,
-                    data_fingerprint VARCHAR NOT NULL,
-                    duration_seconds DOUBLE NOT NULL,
-                    result_json VARCHAR NOT NULL,
-                    UNIQUE (experiment_id, leaderboard)
-                )
-                """
-            )
-            connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS strategy_jobs (
-                    job_id VARCHAR PRIMARY KEY,
-                    operation VARCHAR NOT NULL,
-                    request_json VARCHAR NOT NULL,
-                    state_json VARCHAR NOT NULL,
-                    result_json VARCHAR,
-                    has_result BOOLEAN DEFAULT FALSE,
-                    status VARCHAR NOT NULL,
-                    cancel_requested BOOLEAN NOT NULL DEFAULT FALSE,
-                    worker_id VARCHAR,
-                    created_at DOUBLE NOT NULL,
-                    heartbeat_at DOUBLE NOT NULL,
-                    updated_at DOUBLE NOT NULL
-                )
-                """
-            )
-            # 全市场策略池为每只证券保留两套目标候选和独立手工覆盖。候选在
-            # worker 中逐股完成后立即 upsert，任务取消或 worker 重启不会丢掉已完成标的。
-            connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS strategy_pool_entries (
-                    market VARCHAR NOT NULL,
-                    code VARCHAR NOT NULL,
-                    name VARCHAR NOT NULL DEFAULT '',
-                    annual_candidate_json VARCHAR,
-                    sharpe_candidate_json VARCHAR,
-                    manual_annual_json VARCHAR,
-                    manual_sharpe_json VARCHAR,
-                    status VARCHAR NOT NULL DEFAULT 'pending',
-                    last_error VARCHAR NOT NULL DEFAULT '',
-                    data_fingerprint VARCHAR NOT NULL DEFAULT '',
-                    market_fingerprint VARCHAR NOT NULL DEFAULT '',
-                    config_fingerprint VARCHAR NOT NULL DEFAULT '',
-                    source_job_id VARCHAR NOT NULL DEFAULT '',
-                    updated_at TIMESTAMP NOT NULL,
-                    benchmark_json VARCHAR,
-                    PRIMARY KEY (market, code)
-                )
-                """
-            )
-            # 全市场策略池的研究范围偏好（板块勾选 + 是否过滤 ST）。单行键值，
-            # 只是"下次提交任务时前端预填什么"的持久化，不参与任何回测口径——
-            # 所以它绝不能进入 config_fingerprint，否则改一次勾选就会让全部
-            # 已完成标的失效重跑。
-            connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS strategy_pool_research_settings (
-                    id INTEGER NOT NULL,
-                    boards_json VARCHAR NOT NULL,
-                    exclude_st BOOLEAN NOT NULL DEFAULT FALSE,
-                    updated_at TIMESTAMP NOT NULL,
-                    PRIMARY KEY (id)
-                )
-                """
-            )
-            # 特别关注：用户在策略池表里逐只勾出来的自选标的，一只一行。它和
-            # strategy_pool_entries 刻意分开——清空重建会 DELETE 全部 entries，
-            # 而关注是用户的选择而不是研究产物，重跑之后还得重新勾。
-            connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS strategy_pool_focus (
-                    market VARCHAR NOT NULL,
-                    code VARCHAR NOT NULL,
-                    name VARCHAR NOT NULL DEFAULT '',
-                    created_at TIMESTAMP NOT NULL,
-                    PRIMARY KEY (market, code)
-                )
-                """
-            )
-            connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS strategy_pool_focus_groups (
-                    group_id VARCHAR PRIMARY KEY, name VARCHAR NOT NULL UNIQUE,
-                    created_at TIMESTAMP NOT NULL
-                )
-                """
-            )
-            connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS strategy_pool_focus_members (
-                    group_id VARCHAR NOT NULL, market VARCHAR NOT NULL, code VARCHAR NOT NULL,
-                    name VARCHAR NOT NULL DEFAULT '', created_at TIMESTAMP NOT NULL,
-                    PRIMARY KEY (group_id, market, code)
-                )
-                """
-            )
-            # Additive pool tracking storage; no OHLC rewrite or full database backup.
-            from aquest.strategy_pool.tracking_store import DDL as pool_tracking_ddl
-
-            connection.execute(pool_tracking_ddl)
-            # 策略库：一套可重放的组合回测配置 + 保存时的绩效快照。它和
-            # backtest_history 的区别是——历史记录"跑过什么"（满了自动淘汰），
-            # 策略记录"还想再跑一遍"（只有用户显式删才消失）。request_json 里
-            # 的日期区间在保存时就固化成绝对日期，否则"近一年"这类相对模式
-            # 会让三个月后的追踪重算悄悄换样本。
-            connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS saved_strategies (
-                    strategy_id VARCHAR PRIMARY KEY,
-                    name VARCHAR NOT NULL,
-                    note VARCHAR NOT NULL DEFAULT '',
-                    source_history_id VARCHAR,
-                    created_at TIMESTAMP NOT NULL,
-                    updated_at TIMESTAMP NOT NULL,
-                    request_json VARCHAR NOT NULL,
-                    summary_json VARCHAR NOT NULL,
-                    tracking_status VARCHAR NOT NULL DEFAULT 'off',
-                    launched_at DATE,
-                    last_tracked_date INTEGER,
-                    last_error VARCHAR NOT NULL DEFAULT '',
-                    tracking_state_json VARCHAR,
-                    UNIQUE (name)
-                )
-                """
-            )
-            # 策略追踪：每个策略每个交易日一行净值。主键是 (策略, 日期)，写入用
-            # upsert —— 重跑同一段会覆盖而不是翻倍，所以重算天然幂等，机器关机
-            # 漏跑几天也能一次补齐。这里刻意不存交易明细（需要时从上线快照重算），
-            # 也不存 Checkpoint 全量（它会把研究段的整份 equity/trades/states
-            # 复制进来，每天重写会撑爆表）。
-            connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS strategy_tracking (
-                    strategy_id VARCHAR NOT NULL,
-                    trade_date INTEGER NOT NULL,
-                    equity DOUBLE NOT NULL,
-                    cash DOUBLE NOT NULL,
-                    positions_count INTEGER NOT NULL,
-                    benchmark_value DOUBLE,
-                    drawdown DOUBLE,
-                    PRIMARY KEY (strategy_id, trade_date)
-                )
-                """
-            )
-            # 追踪成交明细：上面那张表只留净值，成交记录原本根本不落库——于是
-            # 「上线之后到底做了哪些交易」这个问题只能重跑回测才答得上来，而
-            # 重跑一次要几十秒。每次重算全量覆盖（删除后重写），所以和净值一样
-            # 幂等。phase 在写入时按上线日判定并固化下来，读的时候就不用再拿
-            # launched_at 比一次。
-            connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS strategy_tracking_trades (
-                    strategy_id VARCHAR NOT NULL,
-                    seq INTEGER NOT NULL,
-                    trade_date INTEGER NOT NULL,
-                    phase VARCHAR NOT NULL,
-                    direction VARCHAR NOT NULL,
-                    market VARCHAR NOT NULL,
-                    code VARCHAR NOT NULL,
-                    name VARCHAR NOT NULL DEFAULT '',
-                    size DOUBLE NOT NULL,
-                    price DOUBLE NOT NULL,
-                    pnl DOUBLE NOT NULL DEFAULT 0,
-                    reason VARCHAR NOT NULL DEFAULT '',
-                    signal_date INTEGER,
-                    commission DOUBLE,
-                    stamp_tax DOUBLE,
-                    slippage DOUBLE,
-                    cost_basis DOUBLE,
-                    PRIMARY KEY (strategy_id, seq)
-                )
-                """
-            )
-            # 下一交易日计划：只留每个策略的最新一份，upsert 覆盖。它是"截至最近
-            # 一个交易日收盘的估算"，隔天就作废，没有保留历史版本的价值。
-            connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS strategy_tracking_plan (
-                    strategy_id VARCHAR PRIMARY KEY,
-                    as_of INTEGER NOT NULL,
-                    payload_json VARCHAR NOT NULL,
-                    updated_at TIMESTAMP NOT NULL
-                )
-                """
-            )
-            # 历史记"跑过什么"（满了自动淘汰），方案记"还想再跑一遍"（只有显式删
-            # 才消失）。payload_json 只存输入，绝不存扫描结果：结果依赖当时行情，
-            # 存下来下次加载的人会以为它还成立。
-            connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS screen_presets (
-                    preset_id VARCHAR PRIMARY KEY,
-                    name VARCHAR NOT NULL,
-                    note VARCHAR NOT NULL DEFAULT '',
-                    created_at TIMESTAMP NOT NULL,
-                    updated_at TIMESTAMP NOT NULL,
-                    payload_json VARCHAR NOT NULL,
-                    UNIQUE (name)
-                )
-                """
-            )
-            # 研究方案：买卖条件研究页整套可复现的输入。和 screen_presets 是同一件事
-            # 的两个页面，分开建表而不是加 kind 列——DuckDB 的 ALTER TABLE ADD COLUMN
-            # 不支持 NOT NULL/DEFAULT，加列要裸列 + UPDATE 回填，而两张表要迁移的
-            # 旧数据都是"空"，为此改一次老库不值得。
-            connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS research_presets (
-                    preset_id VARCHAR PRIMARY KEY,
-                    name VARCHAR NOT NULL,
-                    note VARCHAR NOT NULL DEFAULT '',
-                    created_at TIMESTAMP NOT NULL,
-                    updated_at TIMESTAMP NOT NULL,
-                    payload_json VARCHAR NOT NULL,
-                    UNIQUE (name)
-                )
-                """
-            )
-            # 候选库：条件研究挖出来的候选条件，带证据快照与采纳状态。和
-            # backtest_history 的区别是——历史记"跑过什么"（满了自动淘汰），候选记
-            # "我当时认不认可这条"（只有显式删才消失）。evidence_json 存的是入库
-            # 那一刻的证据快照，不回指历史记录：历史只留最近 20 条，候选不能跟着
-            # 一起消失。
-            connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS candidate_library (
-                    candidate_id VARCHAR PRIMARY KEY,
-                    source VARCHAR NOT NULL,
-                    source_history_id VARCHAR NOT NULL,
-                    source_candidate_id VARCHAR NOT NULL,
-                    side VARCHAR NOT NULL,
-                    label VARCHAR NOT NULL,
-                    condition_json VARCHAR NOT NULL,
-                    evidence_json VARCHAR NOT NULL,
-                    status VARCHAR NOT NULL DEFAULT 'pending',
-                    note VARCHAR NOT NULL DEFAULT '',
-                    published_strategy_id VARCHAR,
-                    created_at TIMESTAMP NOT NULL,
-                    updated_at TIMESTAMP NOT NULL,
-                    UNIQUE (source_history_id, source_candidate_id)
-                )
-                """
-            )
-            connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS stock_groups (
-                    group_id VARCHAR PRIMARY KEY,
-                    name VARCHAR NOT NULL,
-                    note VARCHAR NOT NULL DEFAULT '',
-                    source VARCHAR NOT NULL DEFAULT 'manual',
-                    source_history_id VARCHAR,
-                    created_at TIMESTAMP NOT NULL,
-                    updated_at TIMESTAMP NOT NULL,
-                    items_json VARCHAR NOT NULL
-                )
-                """
-            )
-            # 组的筛选条件快照。单独一张表而不是给 stock_groups 加列：加列要么 bump
-            # SCHEMA_VERSION（老库会先整库备份一遍 4.6GB），要么在迁移里补，而这张
-            # 表要迁移的旧数据是「空」——没有快照的组就是不显示这一栏。而且快照是
-            # 稀疏的（手建的组没有），独立表天然适合。
-            connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS stock_group_criteria (
-                    group_id VARCHAR PRIMARY KEY,
-                    criteria_json VARCHAR NOT NULL,
-                    created_at TIMESTAMP NOT NULL,
-                    updated_at TIMESTAMP NOT NULL
-                )
-                """
-            )
-            connection.execute(
-                """
-                INSERT INTO data_meta (key, value, updated_at)
-                VALUES ('schema_version', ?, ?)
-                ON CONFLICT (key) DO UPDATE SET
-                    value = excluded.value,
-                    updated_at = excluded.updated_at
-                """,
-                [str(SCHEMA_VERSION), _now()],
-            )
-        cleanup_database_backups(
-            self.database_path,
-            state_database_path=(
-                self.state_database_path if self.state_database_path.is_file() else None
-            ),
-        )
-
-    @staticmethod
-    def _migrate_schema(connection: duckdb.DuckDBPyConnection, version: int) -> None:
-        tables = {
-            str(row[0])
-            for row in connection.execute(
-                "SELECT table_name FROM information_schema.tables WHERE table_schema = 'main'"
-            ).fetchall()
-        }
-        if version < 2:
-            for table in ("instruments", "daily_bars"):
-                if table not in tables:
-                    continue
-                columns = {
-                    str(row[0])
-                    for row in connection.execute(
-                        "SELECT column_name FROM information_schema.columns "
-                        "WHERE table_schema = 'main' AND table_name = ?",
-                        [table],
-                    ).fetchall()
-                }
-                if "board" in columns:
-                    continue
-                connection.execute(f"ALTER TABLE {table} ADD COLUMN board VARCHAR DEFAULT 'main'")
-                # 只区分股票的板块。B 股/基金/债券/指数不再是合法板块值：这种老库
-                # 里如果还留着它们，用 scripts/prune_non_stock_data.py 清掉
-                # （脚本按 instrument_type + 板块白名单判定）。
-                connection.execute(
-                    f"UPDATE {table} SET board = CASE "
-                    "WHEN market = 'SH' AND substr(code, 1, 2) = '68' THEN 'star' "
-                    "WHEN market = 'SZ' AND substr(code, 1, 2) = '30' THEN 'chinext' "
-                    "ELSE 'main' END"
-                )
-        if version < 3 and "instruments" in tables:
-            columns = {
-                str(row[0])
-                for row in connection.execute(
-                    "SELECT column_name FROM information_schema.columns "
-                    "WHERE table_schema = 'main' AND table_name = 'instruments'"
-                ).fetchall()
-            }
-            if "name" not in columns:
-                connection.execute("ALTER TABLE instruments ADD COLUMN name VARCHAR")
-        if version < 8 and "strategy_discovery_history" in tables:
-            columns = {
-                str(row[0])
-                for row in connection.execute(
-                    "SELECT column_name FROM information_schema.columns "
-                    "WHERE table_schema = 'main' AND table_name = 'strategy_discovery_history'"
-                ).fetchall()
-            }
-            if "started_at" not in columns:
-                connection.execute(
-                    "ALTER TABLE strategy_discovery_history ADD COLUMN started_at TIMESTAMP"
-                )
-            if "finished_at" not in columns:
-                connection.execute(
-                    "ALTER TABLE strategy_discovery_history ADD COLUMN finished_at TIMESTAMP"
-                )
-            connection.execute(
-                "UPDATE strategy_discovery_history "
-                "SET started_at = created_at WHERE started_at IS NULL"
-            )
-            connection.execute(
-                "UPDATE strategy_discovery_history "
-                "SET finished_at = created_at + duration_seconds * INTERVAL '1 second' "
-                "WHERE finished_at IS NULL"
-            )
-        if version < 10:
-            if "instruments" in tables:
-                instrument_columns = {
-                    str(row[0])
-                    for row in connection.execute(
-                        "SELECT column_name FROM information_schema.columns "
-                        "WHERE table_schema = 'main' AND table_name = 'instruments'"
-                    ).fetchall()
-                }
-                if "last_provider" not in instrument_columns:
-                    connection.execute("ALTER TABLE instruments ADD COLUMN last_provider VARCHAR")
-            if "daily_bars" in tables:
-                bar_columns = {
-                    str(row[0])
-                    for row in connection.execute(
-                        "SELECT column_name FROM information_schema.columns "
-                        "WHERE table_schema = 'main' AND table_name = 'daily_bars'"
-                    ).fetchall()
-                }
-                if "provider" not in bar_columns:
-                    connection.execute(
-                        "ALTER TABLE daily_bars ADD COLUMN provider VARCHAR DEFAULT 'tdx'"
-                    )
-                connection.execute(
-                    "UPDATE daily_bars SET provider = CASE "
-                    "WHEN source = 'local' THEN 'local' ELSE 'tdx' END "
-                    "WHERE provider IS NULL OR provider = ''"
-                )
-        if version < 11 and "instruments" in tables and "daily_bars" in tables:
-            connection.execute(
-                """
-                UPDATE instruments AS instruments
-                SET last_provider = (
-                    SELECT bars.provider
-                    FROM daily_bars AS bars
-                    WHERE bars.market = instruments.market
-                      AND bars.code = instruments.code
-                    ORDER BY bars.trade_date DESC
-                    LIMIT 1
-                )
-                WHERE instruments.last_provider IS NULL
-                """
-            )
-        if version < 12 and "instruments" in tables and "daily_bars" in tables:
-            connection.execute(
-                "UPDATE daily_bars SET provider = 'local' "
-                "WHERE source = 'local' AND provider <> 'local'"
-            )
-            connection.execute(
-                """
-                UPDATE instruments AS instruments
-                SET last_provider = (
-                    SELECT bars.provider
-                    FROM daily_bars AS bars
-                    WHERE bars.market = instruments.market
-                      AND bars.code = instruments.code
-                    ORDER BY bars.trade_date DESC
-                    LIMIT 1
-                )
-                WHERE EXISTS (
-                    SELECT 1 FROM daily_bars AS bars
-                    WHERE bars.market = instruments.market
-                      AND bars.code = instruments.code
-                )
-                """
-            )
-
-        if version < 15 and "saved_strategies" in tables:
-            columns = {
-                str(row[0])
-                for row in connection.execute(
-                    "SELECT column_name FROM information_schema.columns "
-                    "WHERE table_schema = 'main' AND table_name = 'saved_strategies'"
-                ).fetchall()
-            }
-            # DuckDB 不支持 ADD COLUMN 带约束（NOT NULL / DEFAULT），
-            # 所以先加裸列，再用 UPDATE 把已有行回填成建表时的默认值。
-            for column, definition in (
-                ("tracking_status", "VARCHAR"),
-                ("launched_at", "DATE"),
-                ("last_tracked_date", "INTEGER"),
-                ("last_error", "VARCHAR"),
-            ):
-                if column not in columns:
-                    connection.execute(
-                        f"ALTER TABLE saved_strategies ADD COLUMN {column} {definition}"
-                    )
-            connection.execute(
-                "UPDATE saved_strategies SET tracking_status = 'off' WHERE tracking_status IS NULL"
-            )
-            connection.execute(
-                "UPDATE saved_strategies SET last_error = '' WHERE last_error IS NULL"
-            )
-        if version < 18:
-            if "saved_strategies" in tables:
-                columns = {
-                    str(row[0])
-                    for row in connection.execute(
-                        "SELECT column_name FROM information_schema.columns "
-                        "WHERE table_schema = 'main' AND table_name = 'saved_strategies'"
-                    ).fetchall()
-                }
-                if "tracking_state_json" not in columns:
-                    connection.execute(
-                        "ALTER TABLE saved_strategies ADD COLUMN tracking_state_json VARCHAR"
-                    )
-            if "strategy_tracking_trades" in tables:
-                columns = {
-                    str(row[0])
-                    for row in connection.execute(
-                        "SELECT column_name FROM information_schema.columns "
-                        "WHERE table_schema = 'main' AND table_name = 'strategy_tracking_trades'"
-                    ).fetchall()
-                }
-                for column in ("signal_date", "commission", "stamp_tax", "slippage", "cost_basis"):
-                    if column not in columns:
-                        sql_type = "INTEGER" if column == "signal_date" else "DOUBLE"
-                        connection.execute(
-                            f"ALTER TABLE strategy_tracking_trades ADD COLUMN {column} {sql_type}"
-                        )
-
-    def _schema_version_on_disk(self) -> int | None:
-        if not self.database_path.exists():
-            return None
-        try:
-            with open_database(self.database_path, read_only=True) as connection:
-                row = connection.execute(
-                    "SELECT value FROM data_meta WHERE key = 'schema_version'"
-                ).fetchone()
-        except duckdb.CatalogException:
-            return None
-        except duckdb.Error as exc:
-            raise MarketDataStoreError("行情数据库无法读取，请检查文件完整性") from exc
-        if row is None:
-            return None
-        try:
-            return int(str(row[0]))
-        except (TypeError, ValueError) as exc:
-            raise RuntimeError("行情数据库 schema 版本无效") from exc
-
-    def _backup_file(self) -> Path:
-        state_path = self.state_database_path if self.state_database_path.is_file() else None
-        return create_database_backup(self.database_path, state_database_path=state_path)
-
-    def backup_database(self) -> Path:
-        """Create a recoverable copy before an operator-managed migration."""
-
-        self._require_writer()
-        with _WRITE_LOCK:
-            self._ensure_initialized()
-            return self._backup_file()
+        with self._postgres_state_session(write=False):
+            pass
 
     def _require_writer(self) -> None:
         if self.read_only:
@@ -1664,7 +393,7 @@ class _DuckDbStoreBase:
 
     def _refresh_instrument(
         self,
-        connection: duckdb.DuckDBPyConnection,
+        connection: PostgresStateSession,
         market: str,
         code: str,
         instrument_type: InstrumentType,
@@ -1731,7 +460,7 @@ class _DuckDbStoreBase:
 
     def _refresh_instruments_batch(
         self,
-        connection: duckdb.DuckDBPyConnection,
+        connection: PostgresStateSession,
         entries: Sequence[
             tuple[
                 str,
@@ -1746,12 +475,7 @@ class _DuckDbStoreBase:
             ]
         ],
     ) -> None:
-        """一批标的的覆盖区间合成两条语句刷新（单只版本见 ``_refresh_instrument``）。
-
-        ON CONFLICT 里引用不到 INSERT 的源别名（DuckDB 只给了 ``excluded``），所以
-        「强制 bump 的 updated_at」拆成第二步：先按字段差异决定是否 bump，再把
-        ``force`` 的那批统一 bump 一次。两组合起来与逐只刷新的条件完全等价。
-        """
+        """一批标的的覆盖区间合成两条语句刷新（单只版本见 ``_refresh_instrument``）。"""
 
         if not entries:
             return
@@ -1850,24 +574,10 @@ class _DuckDbStoreBase:
 
     def _refresh_instrument_coverage(
         self,
-        connection: duckdb.DuckDBPyConnection,
+        connection: PostgresStateSession,
         refs: Sequence[tuple[str, str]],
     ) -> None:
-        """Realign ``instruments`` coverage for ``refs`` with the rows left in ``daily_bars``.
-
-        ``delete_bars`` 只动 ``daily_bars``，但同步靠 ``instruments.first_date /
-        last_date`` 判断"哪些区间已经有了"：留着旧区间，先删后下就只会补首尾两段，
-        中间那段再也回不来（在线行写不回被删掉的日期）。所以删除之后必须按剩余行
-        重算一次，删空的标的显式清零。
-
-        只重算这次真正删到过日线的标的。``updated_at`` 是 ``data_revisions()`` 的
-        版本号，全表改写会让几千只票的指标缓存一起失效——修 20 只票触发一次全市场
-        重算，代价和收益完全不成比例。
-
-        覆盖区间只统计 ``DEFAULT_PRICE_BASIS`` 行：其它口径的残留行不能让同步误以为
-        "数据还在"而跳过重下。两条 UPDATE 必须用同一个谓词——回填按 raw 聚合、清零
-        却看全部口径时，raw 删空而 hfq 残留的标的两条都不命中，旧区间原封不动留着。
-        """
+        """按剩余日线重算 ``instruments`` 的覆盖区间。"""
 
         normalized = list(
             dict.fromkeys(
@@ -1915,10 +625,6 @@ class _DuckDbStoreBase:
         )
 
     def status(self) -> DataStoreStatus:
-        # Every writer in this process holds the same lock for the complete
-        # DuckDB transaction.  Taking it before opening a read-only connection
-        # prevents the status poller from racing a writer and turning a normal
-        # progress update into a misleading "database cannot be opened" error.
         with self.locked_read_session() as connection:
             instrument_row = connection.execute("SELECT COUNT(*) FROM instruments").fetchone()
             # 只数 DEFAULT_PRICE_BASIS 的行：这个数既是 store 面板上的「行情根数」，也是
@@ -2006,7 +712,7 @@ class _DuckDbStoreBase:
             )
 
     def get_meta(self, key: str) -> str | None:
-        """Read one metadata value without exposing the DuckDB connection."""
+        """Read one metadata value without exposing the database connection."""
 
         with self.read_session() as connection:
             row = connection.execute(
@@ -2026,7 +732,9 @@ __all__ = [
     "MarketDataStoreError",
     "_BAR_COLUMNS",
     "_WRITE_LOCK",
-    "_DuckDbStoreBase",
+    "STATE_WRITE_LOCK",
+    "STATE_TABLES",
+    "_StoreBase",
     "_append_filter",
     "_clean_name",
     "_date_text",

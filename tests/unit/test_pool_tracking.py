@@ -4,8 +4,8 @@ from datetime import datetime, timezone
 import numpy as np
 import pandas as pd
 
-from aquest.market_data.store import DuckDbMarketDataStore
-from aquest.strategy_pool.store import DuckDbStrategyPoolStore
+from aquest.market_data.store import MarketDataStore
+from aquest.strategy_pool.store import StrategyPoolStore
 from aquest.strategy_pool.tracking import account_summary
 from aquest.strategy_pool.tracking_runner import _weak_trading_days
 from aquest.strategy_pool.tracking_store import (
@@ -36,7 +36,7 @@ def _bars(count: int, start: str = "2020-01-01") -> pd.DataFrame:
 
 
 def _store_with_bars(tmp_path):  # noqa: ANN001, ANN202
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", _bars(20), name="浦发银行")
     store.replace_local_bars("SZ", "000001", "stock", _bars(12, "2020-02-01"), name="平安银行")
     return store
@@ -61,8 +61,8 @@ def test_weak_trading_days_counts_equity_rows_since_first_weak_day() -> None:
 
 
 def test_versions_ignore_candidate_ids_metrics_and_dates_but_change_rules(tmp_path):
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
-    pool = DuckDbStrategyPoolStore(store)
+    store = MarketDataStore(tmp_path / "market-db")
+    pool = StrategyPoolStore(store)
     candidate = {
         "candidate_id": "a",
         "buy_rule": {"signals": ["technical.macd"]},
@@ -107,7 +107,7 @@ def test_automatic_summaries_ignore_manual_versions(tmp_path):
     """研究重研只看自动候选自己的回放；展示才用“手工优先”的生效版本。"""
 
     store = _store_with_bars(tmp_path)
-    pool = DuckDbStrategyPoolStore(store)
+    pool = StrategyPoolStore(store)
     automatic_candidate = {
         "candidate_id": "automatic-1",
         "buy_rule": {"signals": ["technical.macd"]},
@@ -163,8 +163,8 @@ def test_automatic_summaries_ignore_manual_versions(tmp_path):
 
 
 def test_buy_blockades_report_only_blocked_symbols_for_the_queried_objective(tmp_path):
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
-    pool = DuckDbStrategyPoolStore(store)
+    store = MarketDataStore(tmp_path / "market-db")
+    pool = StrategyPoolStore(store)
     pool.upsert_automatic(
         market="SH",
         code="600000",
@@ -302,8 +302,8 @@ def test_current_versions_can_skip_the_candidate_column(tmp_path):
     2026-10-19 实测一次刷新要解析 4439 份 candidate_json，而投影时整份丢弃。
     """
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
-    pool = DuckDbStrategyPoolStore(store)
+    store = MarketDataStore(tmp_path / "market-db")
+    pool = StrategyPoolStore(store)
     pool.upsert_automatic(
         market="SH",
         code="600000",
@@ -335,8 +335,8 @@ def test_current_versions_can_skip_the_candidate_column(tmp_path):
 def test_version_reads_a_single_row_by_version_id(tmp_path) -> None:
     """详情接口按版本号直接取一行；缺失版本返回 None，不靠整表遍历定位。"""
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
-    pool = DuckDbStrategyPoolStore(store)
+    store = MarketDataStore(tmp_path / "market-db")
+    pool = StrategyPoolStore(store)
     pool.upsert_automatic(
         market="SH",
         code="600000",
@@ -384,7 +384,7 @@ def test_bootstrap_stamps_every_version_with_its_own_launch_date(tmp_path) -> No
     """bootstrap 走批量查询：几千只标的各扫一遍日线的写法会把整库排他锁举到读者超时。"""
 
     store = _store_with_bars(tmp_path)
-    pool = DuckDbStrategyPoolStore(store)
+    pool = StrategyPoolStore(store)
     candidate = {
         "buy_rule": {"signals": ["technical.macd"]},
         "sell_rule": {"signals": ["technical.rsi14"]},
@@ -424,8 +424,8 @@ def test_bootstrap_only_rewrites_candidate_json_when_the_content_changed(tmp_pat
     内存字典。签名只看交易规则，指标变化不能新建版本，但要把候选内容回写到同一版本。
     """
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
-    pool = DuckDbStrategyPoolStore(store)
+    store = MarketDataStore(tmp_path / "market-db")
+    pool = StrategyPoolStore(store)
     candidate = {
         "buy_rule": {"signals": ["technical.macd"]},
         "sell_rule": {"signals": ["technical.rsi14"]},
@@ -465,8 +465,8 @@ def test_bootstrap_only_rewrites_candidate_json_when_the_content_changed(tmp_pat
 def test_bootstrap_replaces_a_changed_strategy_candidate(tmp_path):
     """交易规则变了就归档旧版本、建新版本；预加载路径不能只看候选内容是否相同。"""
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
-    pool = DuckDbStrategyPoolStore(store)
+    store = MarketDataStore(tmp_path / "market-db")
+    pool = StrategyPoolStore(store)
     candidate = {
         "buy_rule": {"signals": ["technical.macd"]},
         "sell_rule": {"signals": ["technical.rsi14"]},
@@ -509,8 +509,8 @@ def test_save_snapshots_batches_with_the_same_guards_as_single_writes(tmp_path):
     三件事：签名不符不写、日期不许倒退（同批内也按顺序判定）、有效条目真落库。
     """
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
-    pool = DuckDbStrategyPoolStore(store)
+    store = MarketDataStore(tmp_path / "market-db")
+    pool = StrategyPoolStore(store)
     for code in ("600000", "600001"):
         pool.upsert_automatic(
             market="SH",
@@ -609,7 +609,7 @@ def test_snapshot_reuse_requires_same_date_revision_and_engine() -> None:
 
 
 def test_versions_before_uses_old_strategy_when_replaced_at_cutoff(tmp_path):
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     cutoff = datetime(2026, 12, 11, 1, 15, tzinfo=timezone.utc)
     with store.state_write_transaction() as con:
         con.execute(

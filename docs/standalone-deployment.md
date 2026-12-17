@@ -67,15 +67,11 @@ docker volume inspect aquest_aquest-data
 
 ## 备份与恢复
 
-信号日期列表升级会在后端启动时为 `strategy_jobs` 添加并补齐结果存在标记，保留原有任务和结果。首次启动需要检查历史结果是否存在，旧库较大时可能延长启动。该迁移不自动生成整库备份，升级前可按下述流程备份状态库（未拆库时备份行情库）。
+行情和指标缓存可以从数据源重新同步/重算，**用户的研究成果不能**。所以应用自带备份只导出后者：
+回测历史、条件研究、策略发现、选股历史、策略池与模拟盘状态。
 
-特别关注升级采用新增表，原关注表直接作为默认分组，原有顺序和名单无需复制；自建分组与成员关系也包含在用户资产备份中。升级前建议按下述流程导出用户资产或备份行情库与状态库。导入时同名分组会合并，若合并后某组超过 100 只则拒绝导入，请先整理分组。
-
-行情和指标缓存可以从数据源重新同步/重算，**用户的研究成果不能**。所以备份只导出后者：
-回测历史、条件研究、策略发现、选股历史。
-
-一份完整安装里，这些资产大约 **13 MB**，而数据库本身约 **4 GB**——比例约 1:300。
-把两者放在同一个文件里、靠整库拷贝来保护资产，代价过高。
+一份完整安装里，这些资产只有几十 MB，而数据库本身可能上 GB——比例悬殊。
+完整数据库备份请使用下方 PostgreSQL 备份流程。
 
 ### 网页界面
 
@@ -114,46 +110,6 @@ docker compose exec -T postgres pg_dump -U aquest -d aquest -Fc > aquest.dump
 
 将备份恢复到独立实例后核对行情和业务表。应用数据卷和数据库凭据卷也应保留，以延续部署配置。
 
-## 0.3.0 旧库的磁盘维护
-
-以下压缩说明只适用于升级前的 DuckDB；PostgreSQL 默认部署不使用这些选项。
-
-数据库会随行情和缓存增长（全市场日线约 4 GB 量级）。默认配置**不保留整库备份**：
-`AQUEST_DB_BACKUP_RETENTION_DAYS=0` 表示压缩期间临时留一份用于回滚，成功后立即删除。
-
-要保留几天就设成天数，但注意**每份备份都和数据卷一样大**：
-
-```bash
-AQUEST_DB_BACKUP_RETENTION_DAYS=3 docker compose -f docker-compose.yml up -d
-```
-
-压缩用的是硬链接而不是整库拷贝，所以压缩期间的峰值是两份库大小而不是三份。
-
-### 启动时正在压缩，不是起不来
-
-全库压缩跑在**绑定端口之前**（交换数据文件必须在还没有读取者的时候做），所以这段时间里
-`/healthz` 只会拿到 502，`docker compose ps` 显示 `health: starting`，而 `docker compose up`
-可能在等待超时后报 `dependency backend failed to start`——**容器里的进程仍在正常干活，别
-`stop` 也别 `down`**。中途杀掉这一轮的写入全部作废（下次启动会清掉那份 `.compact` 临时文件并
-记一次 `recovered`），而碎片条件没变，回来还得照样重压一次。
-
-一次压缩要多久取决于卷的写入速度：本轮实测（4.69GB 压到 3.06GB）约 6 分钟，共享卷被宿主
-负载拖慢时可达几十分钟，所以健康检查的宽限期给了 60 分钟。判断它确实在干活而不是死等：
-
-```bash
-docker stats --no-stream --format '{{.Name}} {{.CPUPerc}} {{.MemUsage}}'   # CPU 打满、内存上涨
-docker exec aquest-backend-1 ls -l /data/market                            # 有 market.compact-*.duckdb
-docker logs --tail 20 aquest-backend-1                                     # 还停在 Waiting for application startup.
-```
-
-别用临时文件的大小估算进度：DuckDB 的写入先落在缓冲里，文件大小会长时间不动。
-
-等应用日志出现 `Uvicorn running on http://0.0.0.0:8123` 并且 `docker compose ps` 转为
-`(healthy)`，再执行一次 `docker compose up -d`，被 `depends_on: service_healthy` 挡住的
-worker 才会起来。触发条件：文件不小于 512MB 且空块比例达到 20%（首次压缩），或自上次压缩
-以来体积增长 50%。删掉大批行情再重下（行情页的「一键修复」「删除并重下全部历史」）最容易
-把空块比例顶过那条线。
-
 ## 换成自己管理的目录
 
 想让数据落在一个能直接看到、直接备份的宿主目录，叠加覆盖文件：
@@ -191,21 +147,19 @@ docker compose -f docker-compose.yml up -d
 | `AQUEST_IMAGE` | 必填 | 后端与 worker 的镜像标签 |
 | `WEB_PORT` | `5173` | 前端端口（绑定 127.0.0.1） |
 | `API_PORT` | `8123` | 后端端口（绑定 127.0.0.1） |
-| `AQUEST_DB_BACKUP_RETENTION_DAYS` | `0` | 整库备份保留天数，0 表示不保留 |
 | `AQUEST_AUTO_SYNC_ENABLED` | `1` | 启动后自动同步在线行情 |
 | `AQUEST_POOL_RESEARCH_ENABLED` | `1` | 跟随自动同步启动到期策略的自动增量研究；设 `0` 单独关闭，手动增量不受影响 |
 | `AQUEST_DISCOVERY_WORKERS` | `1` | 默认仅 1 个评估进程，降低 CPU 压力；设置 `auto` 可按可见 CPU 和内存分配 |
 | `AQUEST_STRATEGY_POOL_MAX_WORKERS` | `1` | 默认同时研究 1 只；设置正整数或 `auto` 可增加股票并发，评估进程仍受共享预算限制 |
-| `AQUEST_DUCKDB_THREADS` | `1` | DuckDB 查询线程数，仅注入策略 worker；研究查询都是单标的小查询，默认 1 把 CPU 让给股票并发，设 `0` 恢复 DuckDB 默认 |
 | `OPENBLAS_NUM_THREADS` 等 | `1` | BLAS/OpenMP 线程池上限（另有 `OMP_NUM_THREADS`/`MKL_NUM_THREADS`/`NUMEXPR_MAX_THREADS`）；worker 进程内已默认压到 1，个别负载想放开时显式覆盖 |
 | `AQUEST_DISCOVERY_MEMORY_BUDGET_MB` | `auto` | 内存预算 |
 | `STRATEGY_WORKER_MEMORY_LIMIT` | 无 | 容器内存上限，如 `6g` |
 | `DATA_DIR` | 无 | 仅在叠加绑定挂载覆盖文件时需要 |
 
-`AQUEST_DUCKDB_THREADS` 与 BLAS 四变量默认把策略 worker 的「隐形并行」（DuckDB
-查询线程与 BLAS 线程池）压到单线程：单个 worker 不再占满整机 CPU。想让全市场
-研究提速，应在此基础上调大 `AQUEST_STRATEGY_POOL_MAX_WORKERS` 与
-`AQUEST_DISCOVERY_WORKERS`——先压隐形并行、再放真实并发，顺序不能反。
+BLAS 四变量默认把策略 worker 的「隐形并行」（BLAS/OpenMP 线程池）压到单线程：
+单个 worker 不再占满整机 CPU。想让全市场研究提速，应在此基础上调大
+`AQUEST_STRATEGY_POOL_MAX_WORKERS` 与 `AQUEST_DISCOVERY_WORKERS`——先压隐形并行、
+再放真实并发，顺序不能反。
 
 
 ### 策略池详情与跟踪升级
@@ -256,7 +210,7 @@ docker compose build backend && docker compose \
 
 ## 清理历史库里的非股票数据
 
-代码层面已经不再接受 ETF/基金、指数、债券和 B 股，但**升级前同步进来的旧数据还留在库里**。用下面这个脚本清掉（默认只体检，不会改数据；必须先停 backend，DuckDB 是单写者）：
+代码层面已经不再接受 ETF/基金、指数、债券和 B 股，但**升级前同步进来的旧数据还留在库里**。用下面这个脚本清掉（默认只体检，不会改数据；建议先停 backend 避免并发写入）：
 
 ```bash
 docker compose stop backend
@@ -265,7 +219,7 @@ scripts/container_python.sh scripts/prune_non_stock_data.py --apply --yes
 docker compose start backend
 ```
 
-删除前会在库文件旁边写一份 `market.duckdb.prune-backup-<时间戳>`，确认无误后自己删掉备份即可（脚本不会自动清理）。指标缓存是可重建的派生数据，会连同被删标的的缓存行一起清掉。
+指标缓存是可重建的派生数据，会连同被删标的的缓存行一起清掉。删除前如需保留数据，请先按「PostgreSQL 备份」导出整库。
 
 ### 榜单模拟盘数据
 
@@ -278,49 +232,3 @@ docker compose start backend
 已完成日线的开盘价推进，不会自动开启原本关闭的策略池信号调度。缺失完整信号会等待补齐；
 历史信号补齐后按信号所属交易日推进，使用下一交易日开盘价模拟成交。交易使用现有费用与整手规则，缺少开盘报价
 时不会成交；和现有回测一样，不模拟盘口、涨跌停排队或成交量冲击。
-
-## PostgreSQL 迁移演练
-
-迁移演练使用独立的 Compose 项目和命名卷。数据库容器没有网络，演练命令通过
-`docker compose exec` 调用容器内的 `psql`。输入使用已离线备份的状态库副本。
-
-```bash
-docker compose -f scripts/postgres-rehearsal.compose.yml up -d --wait
-set -o pipefail
-.venv/bin/python scripts/export_postgres_tracking.py /path/to/offline/state.duckdb \
-  | docker compose -f scripts/postgres-rehearsal.compose.yml exec -T postgres \
-      psql -X -U postgres -d aquest_rehearsal
-```
-
-导入在单事务中创建完整的九张状态表，包括策略任务、策略池条目、自选分组、研究设置、跟踪版本、
-榜单信号和模拟盘。提交前校验各表的源与目标行数。请使用尚未创建这些表的演练库。
-建议为每次独立演练使用不同的 Compose 项目名，并对所有 Compose 命令指定相同的 `-p` 值。
-运行中的任务状态按源库原样导入，演练容器只用于数据对照。正式切换应先确认允许停止在途任务。
-
-### 默认部署和从 0.3.0 升级
-
-新安装选定应用镜像后运行 `docker compose up -d`，默认启动 PostgreSQL 19 并初始化数据库。
-数据库口令首次启动时生成，保存在独立的 Compose 命名卷。已使用 PostgreSQL 的部署会复用
-`.env.postgres` 中已有的连接配置。
-
-从 0.3.0 升级时，先拉取或构建新应用镜像。发布版把读取旧库的工具放在同版本的
-`aquest-migration` 镜像里，使用发布说明中的地址设置 `AQUEST_MIGRATION_IMAGE`。
-源码部署也可以留空，由脚本构建迁移镜像。确认允许停止在途任务后执行：
-
-```bash
-./scripts/switch_postgres.sh --full
-```
-
-脚本停写后备份旧库，并把任务、行情、历史和用户资产迁到 PostgreSQL。已经切换策略状态库的部署
-会备份现有 PostgreSQL 并保留其中最新状态。派生指标缓存会按需重建。导入成功后启动应用并检查
-就绪。后续升级或重启继续用 `docker compose up -d`。
-
-如需单独演练行情导入，可使用离线 `market.duckdb` 副本：
-
-```bash
-set -o pipefail
-.venv/bin/python scripts/export_postgres_market.py --include-history --include-runtime \
-  /path/to/offline/market.duckdb |
-  docker compose -f scripts/postgres-rehearsal.compose.yml exec -T postgres \
-    psql -X -U postgres -d aquest_rehearsal
-```

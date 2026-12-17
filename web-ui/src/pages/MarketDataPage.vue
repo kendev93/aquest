@@ -1166,13 +1166,13 @@ function instrumentLabel(type: LocalInstrument['instrument_type']): string {
 
     <main class="content-shell">
       <PageIntro
-        eyebrow="LOCAL MARKET DATA / DUCKDB"
+        eyebrow="LOCAL MARKET DATA / POSTGRESQL"
         title="本地行情"
-        copy="行情由本机 DuckDB 保存，可在本页面一键同步最新日线。"
+        copy="行情由本机 PostgreSQL 保存，可在本页面一键同步最新日线。"
         note-label="数据边界"
         guide-key="market-data"
       >
-        <strong>本地 DuckDB</strong>
+        <strong>本地 PostgreSQL</strong>
         <small>同步结果直接写入本机数据库，图表、筛选和回测读取同一份数据</small>
       </PageIntro>
 
@@ -1180,7 +1180,7 @@ function instrumentLabel(type: LocalInstrument['instrument_type']): string {
       <div v-if="syncNotice" class="notice" data-testid="market-sync-notice">{{ syncNotice }}</div>
 
       <section class="panel market-store-panel" data-testid="market-store-panel">
-        <div class="panel-heading"><div><span class="section-kicker">00 / DATA STORE</span><h2>行情数据仓库</h2></div><span class="required-hint">{{ syncLabel || 'DuckDB' }}</span></div>
+        <div class="panel-heading"><div><span class="section-kicker">00 / DATA STORE</span><h2>行情数据仓库</h2></div><span class="required-hint">{{ syncLabel || 'PostgreSQL' }}</span></div>
         <div class="store-status-grid" data-testid="market-store-status">
           <span>标的 {{ storeStatus?.instrument_count ?? 0 }}</span>
           <span>K线 {{ storeStatus?.bar_count ?? 0 }}</span>
@@ -1342,7 +1342,7 @@ function instrumentLabel(type: LocalInstrument['instrument_type']): string {
             <button class="secondary-button" data-testid="market-refresh" type="submit" :disabled="loading">{{ loading ? '读取中…' : '刷新本地列表' }}</button>
           </form>
 
-          <div v-if="!instruments.length" class="inline-empty" data-testid="market-instruments-empty">{{ loading ? '正在读取 DuckDB 行情…' : '数据库中暂无行情，请先在上方同步在线数据。' }}</div>
+          <div v-if="!instruments.length" class="inline-empty" data-testid="market-instruments-empty">{{ loading ? '正在读取本地行情…' : '数据库中暂无行情，请先在上方同步在线数据。' }}</div>
           <div v-else class="local-instrument-list">
             <button v-for="instrument in instruments" :key="`${instrument.market}-${instrument.code}`" class="local-instrument" :class="{ selected: selected?.market === instrument.market && selected?.code === instrument.code }" :data-testid="`instrument-${instrument.market}-${instrument.code}`" type="button" @click="selectInstrument(instrument)">
               <span class="instrument-topline"><span class="instrument-identity"><strong>{{ instrument.code }}</strong><span class="instrument-name">{{ instrument.name || '—' }}</span></span><span class="market-pill" :class="instrument.market.toLowerCase()">{{ instrument.market }}</span></span>

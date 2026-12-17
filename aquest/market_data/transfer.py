@@ -2,9 +2,9 @@
 
 The market database holds two very different kinds of data: bars and indicator
 caches, which can always be re-synced or recomputed, and the user's own research
-history, which cannot.  Both live in the same DuckDB file, so copying the file
-is a wasteful way to protect the second kind — measured on a full installation
-the assets are ~13 MB against a ~4 GB database.
+history, which cannot.  Both live in the same PostgreSQL database, so copying
+the whole database is a wasteful way to protect the second kind — measured on a
+full installation the assets are ~13 MB against a ~4 GB database.
 
 This module therefore exports only the asset tables, as one zip a user can keep
 anywhere, and can merge them back into another installation.

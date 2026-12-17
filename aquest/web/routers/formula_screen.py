@@ -11,7 +11,6 @@ from fastapi.responses import JSONResponse, Response
 from aquest.concurrency import HEAVY_RESEARCH_EXCLUSIVE_GROUP
 from aquest.formulas.custom import FormulaParseError, parse_formula
 from aquest.formulas.registry import FORMULA_REGISTRY
-from aquest.market_data.legacy_duckdb import duckdb
 from aquest.market_data.store import MarketDataStoreError
 from aquest.screening.export import report_to_csv, report_to_json
 from aquest.screening.jobs import (
@@ -177,7 +176,7 @@ def job_results(job_id: str, request: Request) -> dict[str, object]:
     meta = report.summary_dict()
     try:
         _store(request).save_screen_history(job_id, results=results, meta=meta)
-    except (OSError, ValueError, MarketDataStoreError, duckdb.Error):
+    except (OSError, ValueError, MarketDataStoreError):
         logger.exception("筛选历史保存失败: %s", job_id)
     return {"data": results, "meta": meta}
 
@@ -186,7 +185,7 @@ def job_results(job_id: str, request: Request) -> dict[str, object]:
 def screen_history(request: Request) -> dict[str, object]:
     try:
         return {"data": _store(request).list_screen_history()}
-    except (OSError, MarketDataStoreError, duckdb.Error) as exc:
+    except (OSError, MarketDataStoreError) as exc:
         raise HTTPException(status_code=503, detail="筛选历史暂时不可用") from exc
 
 
@@ -194,7 +193,7 @@ def screen_history(request: Request) -> dict[str, object]:
 def screen_history_detail(history_id: str, request: Request) -> dict[str, object]:
     try:
         record = _store(request).read_screen_history(history_id)
-    except (OSError, MarketDataStoreError, duckdb.Error) as exc:
+    except (OSError, MarketDataStoreError) as exc:
         raise HTTPException(status_code=503, detail="筛选历史暂时不可用") from exc
     if record is None:
         raise HTTPException(status_code=404, detail="筛选历史不存在或已过期")

@@ -130,7 +130,7 @@ class StrategyDiscoveryRequest(BaseModel):
         resolved_start = self.start_date or coerce_date(default_start)
         resolved_end = self.end_date or coerce_date(default_end)
         if resolved_start is None or resolved_end is None:
-            raise ValueError("本地 DuckDB 没有已完成日线，请先在“本地行情”页面导入日线数据")
+            raise ValueError("本地行情数据库没有已完成日线，请先在“本地行情”页面导入日线数据")
         if resolved_start > resolved_end:
             raise ValueError("策略实验开始日期不能晚于结束日期")
         if (resolved_end - resolved_start).days < 2:
@@ -213,7 +213,7 @@ class PortfolioRiskOptimizationRequest(PortfolioBacktestRequest):
         resolved_start = self.start_date or coerce_date(default_start)
         resolved_end = self.end_date or coerce_date(default_end)
         if resolved_start is None or resolved_end is None:
-            raise ValueError("本地 DuckDB 没有已完成日线，请先在“本地行情”页面导入日线数据")
+            raise ValueError("本地行情数据库没有已完成日线，请先在“本地行情”页面导入日线数据")
         if resolved_start > resolved_end:
             raise ValueError("风险寻优开始日期不能晚于结束日期")
         total_days = (resolved_end - resolved_start).days + 1

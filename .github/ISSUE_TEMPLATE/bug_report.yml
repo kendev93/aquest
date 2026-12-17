@@ -6,7 +6,7 @@ body:
     value: |
       感谢反馈。提交前请先搜一下是否已有同类问题。
 
-      **请勿在此粘贴密钥、token 或数据库文件。** 行情库（`market.duckdb`）含有你的本地数据，不要作为附件上传。
+      **请勿在此粘贴密钥、token 或数据库文件。** 本地 PostgreSQL 数据目录与导出的备份含有你的本地数据，不要作为附件上传。
   - type: dropdown
     id: mode
     attributes:

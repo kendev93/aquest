@@ -4,7 +4,7 @@
 
 本项目只使用内置在线客户端获取行情。本文件记录在线 HTTP 接口的核对结果、`.day` 文件格式约定，以及上游变化时需要重新验证的检查清单。
 
-在线客户端直接使用 East Money 证券列表接口获取代码/简称，使用 East Money K 线接口获取未复权日线；日线接口失败时切换到腾讯 JSONP 日线接口。业务层只接收项目自己的规范化 DataFrame，不直接暴露上游响应；provider、版本、列表指纹和同步错误会写入 DuckDB 元数据。
+在线客户端直接使用 East Money 证券列表接口获取代码/简称，使用 East Money K 线接口获取未复权日线；日线接口失败时切换到腾讯 JSONP 日线接口。业务层只接收项目自己的规范化 DataFrame，不直接暴露上游响应；provider、版本、列表指纹和同步错误会写入 PostgreSQL 元数据。
 
 ## 1. Provider 范围
 
@@ -48,7 +48,7 @@ B 股、指数和债券没有可用的在线日线来源，范围校验会在发
 | SZ | 基金/ETF | 15、16、17、18 | 0.001 | 0.01 |
 | SZ | 债券 | 10、11、12、13、14 | 0.001 | 1.0 |
 
-金额字段保持 `.day` 中的 float32 元值；价格不做复权。业务层使用统一的 `stock/fund/index/bond` 类型，并为非股票类型标记虚拟研究回测。修改系数、字段或 DuckDB schema 时，先补迁移/备份和回归测试。
+金额字段保持 `.day` 中的 float32 元值；价格不做复权。业务层使用统一的 `stock/fund/index/bond` 类型，并为非股票类型标记虚拟研究回测。修改系数、字段或 PostgreSQL schema 时，先补幂等初始化和回归测试。
 
 ## 5. 明确不移植的能力
 
@@ -58,4 +58,4 @@ B 股、指数和债券没有可用的在线日线来源，范围校验会在发
 - 上游的 `SignalScanner`、策略对象、回测引擎、组合引擎和绩效分析器；
 - 上游离线写回 `.day` 的 append/sync API。
 
-业务代码只接收项目自己的 `InstrumentRef`/`StockRef`、规范化 DataFrame、`MarketDataRepository` 和回测结果。行情 schema 由本项目自己拥有并维护；在线同步写入本机 DuckDB 的行情表，不涉及任何外部行情库。
+业务代码只接收项目自己的 `InstrumentRef`/`StockRef`、规范化 DataFrame、`MarketDataRepository` 和回测结果。行情 schema 由本项目自己拥有并维护；在线同步写入本机 PostgreSQL 的行情表，不涉及任何外部行情库。

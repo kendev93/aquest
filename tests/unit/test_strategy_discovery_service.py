@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 from aquest.screening.models import ScreenCondition
 from aquest.screening.rules import RuleGroup
 from aquest.strategy_discovery.candidates import build_random_candidate
@@ -187,7 +187,7 @@ def test_real_service_capabilities_use_the_configured_worker_count(
     monkeypatch.setenv("AQUEST_DISCOVERY_WORKERS", "2")
 
     capabilities = StrategyDiscoveryService(
-        store=DuckDbMarketDataStore(tmp_path / "market.duckdb")
+        store=MarketDataStore(tmp_path / "market-db")
     ).capabilities()
 
     assert capabilities["evaluation_workers"] == 2
@@ -260,12 +260,10 @@ def test_service_allows_refinement_when_parent_data_fingerprint_changed() -> Non
 
 def test_service_rejects_an_empty_market_store_before_search(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="请先同步行情"):
-        StrategyDiscoveryService(store=DuckDbMarketDataStore(tmp_path / "empty.duckdb")).run(
-            request()
-        )
+        StrategyDiscoveryService(store=MarketDataStore(tmp_path / "empty-db")).run(request())
 
 
-def test_real_duckdb_service_evaluates_candidates_in_configurable_process_pool(
+def test_real_postgres_service_evaluates_candidates_in_configurable_process_pool(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
@@ -284,7 +282,7 @@ def test_real_duckdb_service_evaluates_candidates_in_configurable_process_pool(
             "bar_status": "completed",
         }
     )
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", frame)
     experiment = DiscoveryRequest(
         base_config={

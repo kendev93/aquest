@@ -21,7 +21,7 @@ from datetime import date, datetime, time, timedelta
 from typing import Protocol
 from zoneinfo import ZoneInfo
 
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 
 logger = logging.getLogger(__name__)
 
@@ -109,7 +109,7 @@ def shanghai_now(now: datetime | None = None) -> datetime:
 
 
 def refresh_trading_calendar(
-    store: DuckDbMarketDataStore,
+    store: MarketDataStore,
     fetcher: CalendarFetcher,
     *,
     today: date,
@@ -171,7 +171,7 @@ def calendar_refresh_is_due(stored: str | None, current: datetime) -> bool:
 
 
 def refresh_calendar_when_stale(
-    store: DuckDbMarketDataStore,
+    store: MarketDataStore,
     fetcher: CalendarFetcher | None,
     *,
     now: datetime | None = None,
@@ -206,7 +206,7 @@ def refresh_calendar_when_stale(
 
 
 def latest_completed_session(
-    store: DuckDbMarketDataStore,
+    store: MarketDataStore,
     *,
     now: datetime | None = None,
 ) -> date | None:
@@ -239,7 +239,7 @@ def latest_completed_session(
 
 
 def range_display_bound(
-    store: DuckDbMarketDataStore,
+    store: MarketDataStore,
     *,
     now: datetime | None = None,
 ) -> date | None:
@@ -265,7 +265,7 @@ def range_display_bound(
     return last_session
 
 
-def session_fully_downloaded(store: DuckDbMarketDataStore, *, session: date) -> bool:
+def session_fully_downloaded(store: MarketDataStore, *, session: date) -> bool:
     """每只有已完成日线的标的都到了 ``session``：这一轮已经没有任何东西可下。
 
     不能只看 ``status().data_end``：它包含盘中临时行，15:00 手动同步之后当天就已经是
@@ -300,7 +300,7 @@ def sync_scope_fingerprint(
 
 
 def record_synced_session(
-    store: DuckDbMarketDataStore,
+    store: MarketDataStore,
     *,
     session: date,
     scope: str,
@@ -333,7 +333,7 @@ def record_synced_session(
     return stamp
 
 
-def read_synced_session(store: DuckDbMarketDataStore, scope: str) -> SyncedSession | None:
+def read_synced_session(store: MarketDataStore, scope: str) -> SyncedSession | None:
     """读回某个范围的记号；读不到或不认识都按「没有记号」处理，也就是照旧允许下载。"""
 
     entry = _read_entries(store).get(scope)
@@ -345,7 +345,7 @@ def read_synced_session(store: DuckDbMarketDataStore, scope: str) -> SyncedSessi
     return stamp
 
 
-def _read_entries(store: DuckDbMarketDataStore) -> dict[str, dict[str, object]]:
+def _read_entries(store: MarketDataStore) -> dict[str, dict[str, object]]:
     try:
         raw = store.get_meta(SYNCED_SESSION_META_KEY)
     except (AttributeError, OSError, RuntimeError, TypeError, ValueError):

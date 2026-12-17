@@ -10,7 +10,7 @@ import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 from aquest.web.app import create_app
 
 DAYS = 10
@@ -55,7 +55,7 @@ def _bars_from(start: date, closes: list[float]) -> pd.DataFrame:
     )
 
 
-def _seed(store: DuckDbMarketDataStore) -> None:
+def _seed(store: MarketDataStore) -> None:
     # A: 10 -> 20，+100%
     store.replace_local_bars("SH", "600001", "stock", _bars(list(np.linspace(10, 20, DAYS))))
     # B: 10 -> 5，-50%
@@ -68,8 +68,8 @@ def _seed(store: DuckDbMarketDataStore) -> None:
     store.replace_local_bars("SZ", "000002", "stock", _bars([10.0] * DAYS))
 
 
-def _store(tmp_path: Path) -> DuckDbMarketDataStore:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+def _store(tmp_path: Path) -> MarketDataStore:
+    store = MarketDataStore(tmp_path / "market-db")
     _seed(store)
     return store
 
@@ -194,7 +194,7 @@ def test_performance_names_members_that_stopped_having_prices(tmp_path: Path) ->
 
     days = 30
     start = TODAY - timedelta(days=days - 1)
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     # A 全程有价。
     store.replace_local_bars("SH", "600001", "stock", _bars_from(start, [10.0] * days))
     # B 只有前 5 天有价，之后 25 个交易日没有价 —— 摘牌的特征。
@@ -344,7 +344,7 @@ def test_summary_ends_at_the_last_bar_not_at_today(tmp_path: Path) -> None:
     但不够长"时才给，读不到时什么都不剩，现象是折叠行干脆不显示数字。
     """
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     stale_end = TODAY - timedelta(days=200)
     store.replace_local_bars(
         "SH", "600001", "stock", _bars_from(stale_end - timedelta(days=9), list(range(10, 20)))
@@ -385,7 +385,7 @@ def test_performance_of_a_missing_group_is_404(tmp_path: Path) -> None:
 
 
 def test_performance_without_market_data_says_so(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "empty.duckdb")
+    store = MarketDataStore(tmp_path / "empty-db")
     store.save_stock_group(
         "g1",
         name="空库组",
@@ -411,7 +411,7 @@ def test_a_group_saved_after_the_last_bar_is_not_blamed_on_its_members(tmp_path:
     撞上，而且提示指错了方向，会让人以为数据丢了。
     """
 
-    store = DuckDbMarketDataStore(tmp_path / "stale.duckdb")
+    store = MarketDataStore(tmp_path / "stale-db")
     latest = TODAY - timedelta(days=3)
     start = latest - timedelta(days=9)
     # 整段行情停在 3 天前，而不是像 _seed 那样铺到今天。

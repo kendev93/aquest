@@ -9,15 +9,15 @@ import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 
-from aquest.market_data.adapter import DuckDbMarketDataAdapter
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.adapter import StoreMarketDataAdapter
+from aquest.market_data.store import MarketDataStore
 from aquest.strategy_pool.service import (
     POOL_BOARDS,
     MarketStrategyPoolService,
     _boards_from_payload,
     _symbol_board,
 )
-from aquest.strategy_pool.store import DuckDbStrategyPoolStore
+from aquest.strategy_pool.store import StrategyPoolStore
 from aquest.web.app import create_app
 
 
@@ -48,11 +48,11 @@ SYMBOLS: tuple[tuple[str, str, str], ...] = (
 
 
 def _service(tmp_path) -> MarketStrategyPoolService:
-    store = DuckDbMarketDataStore(tmp_path / "universe.duckdb")
+    store = MarketDataStore(tmp_path / "universe-db")
     for market, code, name in SYMBOLS:
         store.replace_local_bars(market, code, "stock", _bars(), name=name)
-    adapter = DuckDbMarketDataAdapter(store)
-    pool_store = DuckDbStrategyPoolStore(store)
+    adapter = StoreMarketDataAdapter(store)
+    pool_store = StrategyPoolStore(store)
     pool_store.initialize()
     return MarketStrategyPoolService(
         store=store,
@@ -136,8 +136,8 @@ def test_list_refs_filters_boards_and_st(tmp_path) -> None:
 
 
 def test_research_settings_store_roundtrip(tmp_path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "settings.duckdb")
-    pool_store = DuckDbStrategyPoolStore(store)
+    store = MarketDataStore(tmp_path / "settings-db")
+    pool_store = StrategyPoolStore(store)
     pool_store.initialize()
 
     assert pool_store.read_research_settings() is None
@@ -158,7 +158,7 @@ def test_research_settings_store_roundtrip(tmp_path) -> None:
 
 def test_research_settings_api_defaults_save_and_validation(tmp_path) -> None:
     app = create_app(
-        market_data_store=DuckDbMarketDataStore(tmp_path / "api.duckdb"),
+        market_data_store=MarketDataStore(tmp_path / "api-db"),
         strategy_worker_token="token",
         auto_sync_enabled=False,
     )
@@ -200,7 +200,7 @@ def test_research_settings_api_defaults_save_and_validation(tmp_path) -> None:
 
 def test_pool_job_request_accepts_universe_fields(tmp_path) -> None:
     # full 模式提交前会校验本地存在已完成日线，先放一根。
-    store = DuckDbMarketDataStore(tmp_path / "payload.duckdb")
+    store = MarketDataStore(tmp_path / "payload-db")
     store.replace_local_bars("SH", "600000", "stock", _bars())
     app = create_app(
         market_data_store=store,

@@ -9,8 +9,8 @@ from datetime import date, datetime, timezone
 from typing import cast
 
 from aquest.coercion import as_finite_float as _finite_or_none
-from aquest.market_data.legacy_duckdb import duckdb
 
+from .postgres_state import PostgresStateSession
 from .store_base import (
     _BACKTEST_HISTORY_TYPES,
     MarketDataStoreError,
@@ -128,7 +128,7 @@ def _int_or_zero(value: object) -> int:
 
 
 def _normalize_timestamp(value: object | None, fallback: datetime) -> datetime:
-    """Normalize API or DuckDB timestamps to naive UTC datetimes."""
+    """Normalize API or database timestamps to naive UTC datetimes."""
 
     if value is None:
         timestamp = fallback
@@ -652,7 +652,7 @@ def _tracking_number(value: object, label: str) -> float:
 
 
 def _write_tracking_points(
-    connection: duckdb.DuckDBPyConnection,
+    connection: PostgresStateSession,
     strategy_id: str,
     points: Iterable[Mapping[str, object]],
 ) -> int:
@@ -694,7 +694,7 @@ def _write_tracking_points(
 
 
 def _write_tracking_trades(
-    connection: duckdb.DuckDBPyConnection,
+    connection: PostgresStateSession,
     strategy_id: str,
     rows: Sequence[Mapping[str, object]],
 ) -> int:
@@ -740,7 +740,7 @@ def _write_tracking_trades(
 
 
 def _write_tracking_plan(
-    connection: duckdb.DuckDBPyConnection,
+    connection: PostgresStateSession,
     strategy_id: str,
     payload: Mapping[str, object] | None,
 ) -> None:
@@ -773,7 +773,7 @@ def _write_tracking_plan(
     )
 
 
-def _instrument_name_map(connection: duckdb.DuckDBPyConnection) -> dict[tuple[str, str], str]:
+def _instrument_name_map(connection: PostgresStateSession) -> dict[tuple[str, str], str]:
     rows = connection.execute(
         "SELECT market, code, name FROM instruments WHERE name IS NOT NULL"
     ).fetchall()

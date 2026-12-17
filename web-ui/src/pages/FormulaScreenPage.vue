@@ -749,7 +749,7 @@ async function syncMarketData(): Promise<void> {
         : '行情同步完成。',
     )
   } catch (error) {
-    showMessage(apiMessage(error, '行情同步失败，请检查网络和 DuckDB 数据状态后重试'), true)
+    showMessage(apiMessage(error, '行情同步失败，请检查网络和 PostgreSQL 数据状态后重试'), true)
   } finally {
     syncLoading.value = false
   }
@@ -1006,7 +1006,7 @@ watch(() => form.formulaText, (value) => {
         note-label="扫描范围"
         guide-key="formula-screen"
       >
-        <strong>DuckDB 全量行情</strong>
+        <strong>本地全量行情</strong>
         <small>信号筛选和回测统一读取本地数据仓库</small>
       </PageIntro>
 
@@ -1243,7 +1243,7 @@ watch(() => form.formulaText, (value) => {
               <span v-if="syncLoading" class="spinner sync-spinner" aria-hidden="true"></span>
               {{ syncLoading ? '同步中…' : '同步最新行情' }}
             </button>
-            <p class="sync-helper">先在「本地行情」页面刷新证券列表并补充最新日线；沪深股票统一写入本地 DuckDB。</p>
+            <p class="sync-helper">先在「本地行情」页面刷新证券列表并补充最新日线；沪深股票统一写入本地 PostgreSQL 行情库。</p>
             <div v-if="syncLoading || syncJob" class="sync-progress" data-testid="sync-progress">
               <div class="sync-progress-heading"><span>{{ syncLoading ? '行情同步进度' : '最近一次同步' }}</span><strong>{{ syncProgressPercent }}%</strong></div>
               <div class="progress-track sync-progress-track"><span :style="{ width: `${syncProgressPercent}%` }"></span></div>

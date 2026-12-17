@@ -34,7 +34,7 @@ uvicorn aquest.web.app:app --reload --host 127.0.0.1 --port 8123
 
 ## 原生运行的数据与备份
 
-原生（非 Docker）运行时行情数据库默认落在用户数据目录 `~/.aquest/market.duckdb`，可以用 `AQUEST_DATA_DIR` 改到别处；数据库由后端自己从在线数据源同步，不需要外部行情软件的任何文件或目录。
+原生（非 Docker）运行时通过 `AQUEST_POSTGRES_STATE_DSN` 连接 PostgreSQL，`AQUEST_DATA_DIR` 只决定本地分片暂存目录（默认用户数据目录 `~/.aquest`）；数据库由后端自己从在线数据源同步，不需要外部行情软件的任何文件或目录。
 
 备份用户自己的研究成果用子命令：
 

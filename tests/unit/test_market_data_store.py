@@ -4,16 +4,14 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from threading import Event, Thread
 
-import duckdb
 import pandas as pd
 import pytest
 
 from aquest.market_data.models import InstrumentRef
-from aquest.market_data.store import DuckDbMarketDataStore, default_data_dir
+from aquest.market_data.store import MarketDataStore, default_data_dir
 from aquest.market_data.store_base import (
     _WRITE_LOCK,
     BACKTEST_HISTORY_LIMIT,
-    _duckdb_threads,
 )
 
 
@@ -54,7 +52,7 @@ def test_default_data_dir_uses_aquest_directory(
 
 
 def test_store_initializes_schema_and_reads_one_symbol(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", _bars(), price_basis="raw")
 
     frame = store.read_bars("SH", "600000", start_date=date(2024, 1, 1))
@@ -63,39 +61,8 @@ def test_store_initializes_schema_and_reads_one_symbol(tmp_path: Path) -> None:
     assert list(frame["close"]) == [10.0, 11.0]
 
 
-def test_duckdb_threads_config_caps_query_threads(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    monkeypatch.setenv("AQUEST_DUCKDB_THREADS", "2")
-    _duckdb_threads.cache_clear()
-    try:
-        store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
-        with store.read_session() as connection:
-            assert connection.execute("SELECT current_setting('threads')").fetchone() == (2,)
-    finally:
-        _duckdb_threads.cache_clear()
-
-
-def test_duckdb_threads_ignores_invalid_and_zero_values(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    reference = DuckDbMarketDataStore(tmp_path / "reference.duckdb")
-    with reference.read_session() as connection:
-        default = connection.execute("SELECT current_setting('threads')").fetchone()
-
-    for value in ("0", "-3", "abc"):
-        monkeypatch.setenv("AQUEST_DUCKDB_THREADS", value)
-        _duckdb_threads.cache_clear()
-        try:
-            store = DuckDbMarketDataStore(tmp_path / f"capped-{value}.duckdb")
-            with store.read_session() as connection:
-                assert connection.execute("SELECT current_setting('threads')").fetchone() == default
-        finally:
-            _duckdb_threads.cache_clear()
-
-
 def test_store_excludes_provisional_bars_by_default(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     frame = _bars()
     frame.loc[1, "bar_status"] = "provisional"
     store.replace_local_bars("SH", "600000", "stock", frame, price_basis="raw")
@@ -114,7 +81,7 @@ def test_latest_completed_closes_skips_provisional_and_other_bases(tmp_path: Pat
     行都不能顶掉它：前者还没有真正的收盘价，后者和表格其余部分不是同一个价。
     """
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", _bars(), price_basis="raw")
 
     intraday = _bars(
@@ -141,7 +108,7 @@ def test_latest_completed_closes_skips_provisional_and_other_bases(tmp_path: Pat
 def test_research_trading_dates_ignore_provisional_and_hfq_only_sessions(
     tmp_path: Path,
 ) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     raw = _bars()
     raw.loc[1, "bar_status"] = "provisional"
     store.replace_local_bars("SH", "600000", "stock", raw, price_basis="raw")
@@ -163,7 +130,7 @@ def test_research_trading_dates_ignore_provisional_and_hfq_only_sessions(
 
 
 def test_online_rows_fill_missing_dates_but_never_replace_local(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", _bars(), price_basis="raw")
     online = _bars(
         ("SH", "600000", "2024-01-03", 99.0, "online"),
@@ -184,7 +151,7 @@ def test_stale_hfq_rows_are_invisible_to_reads_and_coverage(tmp_path: Path) -> N
     误报"数据还在"——否则全量补齐会跳过这些标的，用户重下之后它们依然是空的。
     """
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", _bars(), price_basis="hfq")
 
     assert store.read_bars("SH", "600000").empty
@@ -223,7 +190,7 @@ def test_stale_hfq_rows_are_invisible_to_reads_and_coverage(tmp_path: Path) -> N
 
 
 def test_batch_query_returns_sorted_instrument_groups(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars(
         "SH",
         "600001",
@@ -245,14 +212,14 @@ def test_batch_query_returns_sorted_instrument_groups(tmp_path: Path) -> None:
 
 
 def test_batch_query_with_empty_selection_returns_empty_frame(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", _bars(), price_basis="raw")
 
     assert store.read_many_bars([]).empty
 
 
 def test_batch_query_can_include_bounded_warmup_bars_before_window(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     rows = _bars(
         ("SH", "600000", "2024-01-01", 10.0, "local"),
         ("SH", "600000", "2024-01-02", 11.0, "local"),
@@ -278,12 +245,12 @@ def test_batch_query_can_include_bounded_warmup_bars_before_window(tmp_path: Pat
 
 
 def test_store_status_reports_counts_and_range(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", _bars(), price_basis="raw")
 
     status = store.status()
 
-    assert status.database_path == str(tmp_path / "market.duckdb")
+    assert status.database_path == str(tmp_path / "market-db")
     assert status.instrument_count == 1
     assert status.bar_count == 2
     assert status.data_start == "2024-01-02"
@@ -298,7 +265,7 @@ def test_store_status_bar_count_ignores_other_price_bases(tmp_path: Path) -> Non
     按需计算，而 ``instruments.bar_count`` 早就是只按默认口径聚合的了。
     """
 
-    store = DuckDbMarketDataStore(tmp_path / "bases.duckdb")
+    store = MarketDataStore(tmp_path / "bases-db")
     store.replace_local_bars("SH", "600000", "stock", _bars(), price_basis="raw")
     store.replace_local_bars("SH", "600000", "stock", _bars(), price_basis="hfq")
 
@@ -319,7 +286,7 @@ def test_replace_local_bars_only_replaces_its_own_price_basis(tmp_path: Path) ->
     而 raw 才是默认读取、研究和指标缓存唯一认的口径。
     """
 
-    store = DuckDbMarketDataStore(tmp_path / "replace-basis.duckdb")
+    store = MarketDataStore(tmp_path / "replace-basis-db")
     store.replace_local_bars("SH", "600000", "stock", _bars(), price_basis="raw")
     store.replace_local_bars(
         "SH",
@@ -348,7 +315,7 @@ def test_replace_local_bars_only_replaces_its_own_price_basis(tmp_path: Path) ->
 
 
 def test_store_status_waits_for_an_in_process_writer(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", _bars(), price_basis="raw")
     writer_started = Event()
     release_writer = Event()
@@ -381,7 +348,7 @@ def test_store_status_waits_for_an_in_process_writer(tmp_path: Path) -> None:
 
 
 def test_store_persists_instrument_name_metadata(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", _bars(), price_basis="raw")
 
     assert store.update_instrument_names({("SH", "600000"): "浦发银行"}) == 1
@@ -391,10 +358,10 @@ def test_store_persists_instrument_name_metadata(tmp_path: Path) -> None:
 
 
 def test_read_only_store_can_query_but_cannot_write(tmp_path: Path) -> None:
-    database = tmp_path / "market.duckdb"
-    store = DuckDbMarketDataStore(database)
+    database = tmp_path / "market-db"
+    store = MarketDataStore(database)
     store.replace_local_bars("SH", "600000", "stock", _bars(), price_basis="raw")
-    read_only = DuckDbMarketDataStore(database, read_only=True)
+    read_only = MarketDataStore(database, read_only=True)
 
     assert len(read_only.read_bars("SH", "600000")) == 2
     with pytest.raises(RuntimeError, match="只读"):
@@ -403,172 +370,8 @@ def test_read_only_store_can_query_but_cannot_write(tmp_path: Path) -> None:
         read_only.upsert_online_bars_many([_bars(("SH", "600000", "2024-01-02", 10.0, "online"))])
 
 
-def test_store_retries_transient_duckdb_lock(tmp_path: Path, monkeypatch) -> None:
-    database = tmp_path / "market.duckdb"
-    store = DuckDbMarketDataStore(database)
-    store.replace_local_bars("SH", "600000", "stock", _bars(), price_basis="raw")
-    original_connect = duckdb.connect
-    attempts = 0
-
-    def flaky_connect(path, *, read_only=False, **kwargs):
-        nonlocal attempts
-        attempts += 1
-        if attempts <= 2:
-            raise duckdb.IOException("Could not set lock on file: transient lock")
-        return original_connect(path, read_only=read_only, **kwargs)
-
-    monkeypatch.setattr(duckdb, "connect", flaky_connect)
-
-    assert len(store.read_bars("SH", "600000")) == 2
-    assert attempts == 3
-
-
-def test_backup_database_creates_recoverable_copy(tmp_path: Path) -> None:
-    database = tmp_path / "market.duckdb"
-    store = DuckDbMarketDataStore(database)
-    store.replace_local_bars("SH", "600000", "stock", _bars(), price_basis="raw")
-
-    backup = store.backup_database()
-
-    assert backup.is_file()
-    assert backup.read_bytes() == database.read_bytes()
-
-
-def test_backup_database_retains_only_the_latest_copy(tmp_path: Path) -> None:
-    database = tmp_path / "market.duckdb"
-    store = DuckDbMarketDataStore(database)
-    store.replace_local_bars("SH", "600000", "stock", _bars(), price_basis="raw")
-
-    first = store.backup_database()
-    second = store.backup_database()
-
-    backups = list(tmp_path.glob("market.bak-*.duckdb"))
-    assert first != second
-    assert not first.exists()
-    assert backups == [second]
-    assert second.read_bytes() == database.read_bytes()
-
-
-def test_schema_upgrade_backups_existing_database_before_initialization(tmp_path: Path) -> None:
-    database = tmp_path / "market.duckdb"
-    with duckdb.connect(str(database)) as connection:
-        connection.execute(
-            "CREATE TABLE data_meta (key VARCHAR PRIMARY KEY, value VARCHAR, updated_at TIMESTAMP)"
-        )
-        connection.execute(
-            "INSERT INTO data_meta VALUES ('schema_version', '0', CURRENT_TIMESTAMP)"
-        )
-
-    DuckDbMarketDataStore(database).status()
-
-    backups = list(tmp_path.glob("market.bak-*.duckdb"))
-    assert len(backups) == 1
-
-
-def test_schema_upgrade_backfills_provider_for_legacy_online_rows(tmp_path: Path) -> None:
-    database = tmp_path / "market.duckdb"
-    with duckdb.connect(str(database)) as connection:
-        connection.execute(
-            """
-            CREATE TABLE data_meta (
-                key VARCHAR PRIMARY KEY,
-                value VARCHAR,
-                updated_at TIMESTAMP
-            )
-            """
-        )
-        connection.execute(
-            "INSERT INTO data_meta VALUES ('schema_version', '9', CURRENT_TIMESTAMP)"
-        )
-        connection.execute(
-            """
-            CREATE TABLE instruments (
-                market VARCHAR NOT NULL,
-                code VARCHAR NOT NULL,
-                name VARCHAR,
-                instrument_type VARCHAR NOT NULL,
-                board VARCHAR NOT NULL,
-                source_path VARCHAR,
-                first_date DATE,
-                last_date DATE,
-                bar_count BIGINT NOT NULL,
-                source_state VARCHAR NOT NULL,
-                updated_at TIMESTAMP NOT NULL,
-                PRIMARY KEY (market, code)
-            )
-            """
-        )
-        connection.execute(
-            """
-            CREATE TABLE daily_bars (
-                market VARCHAR NOT NULL,
-                code VARCHAR NOT NULL,
-                instrument_type VARCHAR NOT NULL,
-                board VARCHAR NOT NULL,
-                trade_date DATE NOT NULL,
-                open DOUBLE NOT NULL,
-                high DOUBLE NOT NULL,
-                low DOUBLE NOT NULL,
-                close DOUBLE NOT NULL,
-                volume DOUBLE NOT NULL,
-                amount DOUBLE NOT NULL,
-                source VARCHAR NOT NULL,
-                price_basis VARCHAR NOT NULL,
-                bar_status VARCHAR NOT NULL,
-                imported_at TIMESTAMP NOT NULL,
-                UNIQUE (market, code, trade_date, price_basis)
-            )
-            """
-        )
-        connection.execute(
-            "INSERT INTO instruments VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            [
-                "SH",
-                "600000",
-                "浦发银行",
-                "stock",
-                "main",
-                None,
-                "2024-01-02",
-                "2024-01-02",
-                1,
-                "active",
-                datetime.now(),
-            ],
-        )
-        connection.execute(
-            "INSERT INTO daily_bars VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            [
-                "SH",
-                "600000",
-                "stock",
-                "main",
-                "2024-01-02",
-                10.0,
-                11.0,
-                9.0,
-                10.5,
-                1000.0,
-                10000.0,
-                "online",
-                "raw",
-                "completed",
-                datetime.now(),
-            ],
-        )
-
-    store = DuckDbMarketDataStore(database)
-
-    ref = store.list_instruments()[0]
-    bar = store.read_bars("SH", "600000").iloc[0]
-
-    # 历史在线行由已移除的 TDX 通道写入，迁移仍按 tdx 标记保留原貌。
-    assert ref.provider == "tdx"
-    assert bar["provider"] == "tdx"
-
-
 def test_screen_history_keeps_only_the_latest_ten_results(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     result = {
         "market": "SH",
         "code": "600000",
@@ -609,59 +412,6 @@ def test_screen_history_keeps_only_the_latest_ten_results(tmp_path: Path) -> Non
     assert store.read_screen_history("job-0") is None
 
 
-def test_pooled_read_session_reuses_one_connection_per_thread(tmp_path: Path) -> None:
-    """回归：开启复用时同一线程必须复用同一条只读连接（每次建连约 9.5 ms）。"""
-
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
-    store.replace_local_bars("SH", "600000", "stock", _bars(), price_basis="raw")
-    pooled = DuckDbMarketDataStore(
-        tmp_path / "market.duckdb", read_only=True, pool_read_connections=True
-    )
-
-    with pooled.read_session() as first:
-        with pooled.read_session() as second:
-            assert first is second
-
-    assert list(pooled.read_bars("SH", "600000")["close"]) == [10.0, 11.0]
-
-
-def test_unpooled_read_session_opens_a_fresh_connection(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
-    store.replace_local_bars("SH", "600000", "stock", _bars(), price_basis="raw")
-    plain = DuckDbMarketDataStore(tmp_path / "market.duckdb", read_only=True)
-
-    with plain.read_session() as first:
-        with plain.read_session() as second:
-            assert first is not second
-
-    assert list(plain.read_bars("SH", "600000")["close"]) == [10.0, 11.0]
-
-
-def test_pooled_read_session_is_per_thread(tmp_path: Path) -> None:
-    """不同线程各自持有连接，避免跨线程共用 DuckDB 连接。"""
-
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
-    store.replace_local_bars("SH", "600000", "stock", _bars(), price_basis="raw")
-    pooled = DuckDbMarketDataStore(
-        tmp_path / "market.duckdb", read_only=True, pool_read_connections=True
-    )
-    # 持有对象引用，否则连接被回收后 id() 会被复用，断言会失真。
-    seen: list[object] = []
-
-    def collect() -> None:
-        with pooled.read_session() as connection:
-            seen.append(connection)
-
-    with pooled.read_session() as main_connection:
-        threads = [Thread(target=collect) for _ in range(2)]
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join()
-        assert all(connection is not main_connection for connection in seen)
-    assert seen[0] is not seen[1]
-
-
 def test_delete_bars_drops_only_the_requested_source(tmp_path: Path) -> None:
     """撤销一次本地导入：只删 local 行，在线同步写下的行必须留下。
 
@@ -669,7 +419,7 @@ def test_delete_bars_drops_only_the_requested_source(tmp_path: Path) -> None:
     这一段要重新在线同步补齐 —— 这是回退入口的语义，不是"恢复覆盖前的数据"。
     """
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.upsert_online_bars(
         _bars(
             ("SH", "600000", "2024-01-02", 10.0, "online"),
@@ -684,7 +434,7 @@ def test_delete_bars_drops_only_the_requested_source(tmp_path: Path) -> None:
 
 
 def test_delete_bars_honours_the_date_window(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.upsert_local_bars(
         _bars(
             ("SH", "600000", "2024-01-02", 10.0, "local"),
@@ -714,7 +464,7 @@ def test_delete_bars_realigns_instrument_coverage(tmp_path: Path) -> None:
     删掉 daily_bars 却留着旧区间，等于让重下跳过中间那一段，而那段已经删没了。
     """
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.upsert_online_bars(
         _bars(
             ("SH", "600000", "2024-01-02", 10.0, "online"),
@@ -742,7 +492,7 @@ def test_delete_bars_only_bumps_affected_instruments(tmp_path: Path) -> None:
     一起失效——修 20 只票触发一次全市场重算。
     """
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.upsert_online_bars(
         _bars(
             ("SH", "600000", "2024-01-02", 10.0, "online"),
@@ -769,7 +519,7 @@ def test_delete_bars_zeroes_coverage_when_other_price_basis_remains(tmp_path: Pa
     不动留着，full_history 据此只补首尾两段，中间那段再也回不来。
     """
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.upsert_online_bars(
         _bars(
             ("SH", "600000", "2024-01-02", 10.0, "online"),
@@ -797,7 +547,7 @@ def test_reimporting_identical_bars_keeps_indicator_revision(tmp_path: Path) -> 
     该标的全部分块重算一遍。在线写入侧早就按"真的改了才算改"处理了。
     """
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     frame = _bars(
         ("SH", "600000", "2024-01-02", 10.0, "local"),
         ("SH", "600000", "2024-01-03", 11.0, "local"),
@@ -830,7 +580,7 @@ def test_reset_instrument_coverage_zeroes_stale_metadata(tmp_path: Path) -> None
     首尾两段——而首尾两段对一只早已上市的票都是空的，等于什么都没下。
     """
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.upsert_online_bars(
         _bars(
             ("SH", "600000", "2024-01-02", 10.0, "online"),
@@ -850,7 +600,7 @@ def test_reset_instrument_coverage_zeroes_stale_metadata(tmp_path: Path) -> None
 
 
 def test_delete_bars_recomputes_coverage_from_remaining_rows(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.upsert_local_bars(
         _bars(
             ("SH", "600000", "2024-01-02", 10.0, "local"),
@@ -881,7 +631,7 @@ def test_delete_bars_recomputes_coverage_from_remaining_rows(tmp_path: Path) -> 
 
 
 def test_research_trial_ledger_round_trip(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
 
     assert store.list_research_trials() == []
 
@@ -912,7 +662,7 @@ def test_research_trial_ledger_is_not_capped_by_history_limit(tmp_path: Path) ->
     防的东西又放回去。
     """
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     for index in range(BACKTEST_HISTORY_LIMIT + 5):
         store.save_research_trial(
             f"trial-{index}",
@@ -928,7 +678,7 @@ def test_research_trial_ledger_is_not_capped_by_history_limit(tmp_path: Path) ->
 def test_research_trial_same_id_overwrites(tmp_path: Path) -> None:
     """同一条历史重跑只更新，不累加成两条——否则轮数会被自己抬高。"""
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     for count in (900, 1200):
         store.save_research_trial(
             "trial-1",
@@ -944,7 +694,7 @@ def test_research_trial_same_id_overwrites(tmp_path: Path) -> None:
 
 
 def test_research_trial_rejects_bad_input(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
 
     with pytest.raises(ValueError, match="研究历史 ID 不能为空"):
         store.save_research_trial(
@@ -973,7 +723,7 @@ def test_research_trial_rejects_bad_input(tmp_path: Path) -> None:
 
 
 def test_research_trial_reset_returns_removed_count(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     for index in range(3):
         store.save_research_trial(
             f"trial-{index}",
@@ -997,7 +747,7 @@ def test_latest_trade_date_reports_the_newest_completed_bar(tmp_path: Path) -> N
     错怪到标的上（说它们在起点没有收盘价）。
     """
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     # 空库要给 None，不能给今天——否则调用方会以为库里已经有数据了。
     assert store.latest_trade_date() is None
 
@@ -1018,7 +768,7 @@ def test_latest_trade_date_reports_the_newest_completed_bar(tmp_path: Path) -> N
 def test_market_trading_calendar_persists_sessions_and_exposes_sync_check_state(
     tmp_path: Path,
 ) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     sessions = [date(2026, 9, 29), date(2026, 9, 30), date(2026, 10, 9)]
 
     assert (
@@ -1050,7 +800,7 @@ def test_trading_calendar_can_be_rebuilt_from_bars(tmp_path: Path) -> None:
     空着 —— 只有真正去查那个方法时才会发现拿到的是空值。从行情反推是等价的修复。
     """
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.upsert_local_bars(
         _bars(
             ("SH", "600000", "2024-01-02", 10.0, "local"),
@@ -1077,7 +827,7 @@ def test_rebuild_keeps_provider_sessions_beyond_last_bar(tmp_path: Path) -> None
     收窄，日历就会回退一天，"今天是不是交易日"反而答错。
     """
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.upsert_local_bars(
         _bars(
             ("SH", "600000", "2024-01-02", 10.0, "local"),
@@ -1097,7 +847,7 @@ def test_rebuild_keeps_provider_sessions_beyond_last_bar(tmp_path: Path) -> None
 def test_provider_calendar_coverage_survives_rolling_refresh_and_derived_rebuild(
     tmp_path: Path,
 ) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "calendar-coverage.duckdb")
+    store = MarketDataStore(tmp_path / "calendar-coverage-db")
     store.save_market_trading_calendar(
         [date(2024, 1, 2), date(2024, 1, 3), date(2024, 1, 4)],
         source="eastmoney_sse_composite",
@@ -1138,7 +888,7 @@ def test_provider_calendar_coverage_survives_rolling_refresh_and_derived_rebuild
 def test_provider_calendar_endpoints_do_not_prove_full_interval_coverage(
     tmp_path: Path,
 ) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "calendar-coverage-gap.duckdb")
+    store = MarketDataStore(tmp_path / "calendar-coverage-gap-db")
     store.save_market_trading_calendar(
         [date(2024, 1, 2)],
         source="eastmoney_sse_composite",
@@ -1162,7 +912,7 @@ def test_provider_calendar_endpoints_do_not_prove_full_interval_coverage(
 
 
 def test_untrusted_calendar_sources_cannot_replace_authoritative_rows(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "calendar-source-priority.duckdb")
+    store = MarketDataStore(tmp_path / "calendar-source-priority-db")
     sessions = [date(2024, 1, 2), date(2024, 1, 3)]
     store.save_market_trading_calendar(
         sessions,
@@ -1182,22 +932,20 @@ def test_calendar_sessions_and_coverage_roll_back_together_on_write_failure(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "calendar-atomic.duckdb")
+    store = MarketDataStore(tmp_path / "calendar-atomic-db")
     original_connect = store._connect
 
     class FailingConnection:
-        def __init__(self, connection) -> None:
-            self._connection = connection
+        def __init__(self, context_manager) -> None:
+            self._context_manager = context_manager
+            self._connection = None
 
         def __enter__(self):
-            self._connection.__enter__()
+            self._connection = self._context_manager.__enter__()
             return self
 
         def __exit__(self, exc_type, exc_value, traceback):
-            return self._connection.__exit__(exc_type, exc_value, traceback)
-
-        def __getattr__(self, name):
-            return getattr(self._connection, name)
+            return self._context_manager.__exit__(exc_type, exc_value, traceback)
 
         def execute(self, query, parameters=None):
             if "INSERT INTO market_trading_calendar_coverage" in query:
@@ -1251,8 +999,8 @@ def _online_frame(market: str, code: str, day: str, close: float) -> pd.DataFram
 def test_online_batch_write_matches_per_row_writes_exactly(tmp_path: Path) -> None:
     """批量入口只合并事务：行情行与 instruments 元数据必须与逐只写逐位一致。"""
 
-    row_by_row = DuckDbMarketDataStore(tmp_path / "row.duckdb")
-    batched = DuckDbMarketDataStore(tmp_path / "batch.duckdb")
+    row_by_row = MarketDataStore(tmp_path / "row-db")
+    batched = MarketDataStore(tmp_path / "batch-db")
     frames = [_online_frame("SH", f"{600000 + i:06d}", "2026-10-19", 10.0 + i) for i in range(6)]
     empty = frames[0].iloc[0:0]
 
@@ -1263,7 +1011,7 @@ def test_online_batch_write_matches_per_row_writes_exactly(tmp_path: Path) -> No
     assert results[2] == (0, 0)  # 空帧按位置给 (0, 0)
     assert results[3:] == [(1, 0)] * 4
 
-    def snapshot(store: DuckDbMarketDataStore) -> tuple[list[tuple], list[tuple]]:
+    def snapshot(store: MarketDataStore) -> tuple[list[tuple], list[tuple]]:
         with store.read_session() as connection:
             bars = connection.execute(
                 "SELECT market, code, trade_date, open, high, low, close, volume, amount, "
@@ -1315,7 +1063,7 @@ def test_online_batch_matches_per_row_protection_and_counts(tmp_path: Path) -> N
             data["name"] = [name]
         return pd.DataFrame(data)
 
-    def seed(store: DuckDbMarketDataStore) -> None:
+    def seed(store: MarketDataStore) -> None:
         store.replace_local_bars(
             "SH",
             "600000",
@@ -1337,8 +1085,8 @@ def test_online_batch_matches_per_row_protection_and_counts(tmp_path: Path) -> N
         store.upsert_online_bars(frame("SH", "600000", "2026-10-18", 49.0))
         store.upsert_online_bars(frame("SH", "600001", "2026-10-18", 20.0))
 
-    row_by_row = DuckDbMarketDataStore(tmp_path / "row.duckdb")
-    batched = DuckDbMarketDataStore(tmp_path / "batch.duckdb")
+    row_by_row = MarketDataStore(tmp_path / "row-db")
+    batched = MarketDataStore(tmp_path / "batch-db")
     seed(row_by_row)
     seed(batched)
 
@@ -1349,7 +1097,7 @@ def test_online_batch_matches_per_row_protection_and_counts(tmp_path: Path) -> N
         frame("SH", "600002", "2026-10-19", 10.0, name="新股"),  # 全新标的
     ]
 
-    def updated_at(store: DuckDbMarketDataStore) -> dict[str, object]:
+    def updated_at(store: MarketDataStore) -> dict[str, object]:
         with store.read_session() as connection:
             return dict(connection.execute("SELECT code, updated_at FROM instruments").fetchall())
 
@@ -1360,7 +1108,7 @@ def test_online_batch_matches_per_row_protection_and_counts(tmp_path: Path) -> N
 
     assert row_results == batch_results
 
-    def bars(store: DuckDbMarketDataStore) -> list[tuple]:
+    def bars(store: MarketDataStore) -> list[tuple]:
         with store.read_session() as connection:
             return connection.execute(
                 "SELECT market, code, trade_date, open, high, low, close, volume, amount, "
@@ -1368,7 +1116,7 @@ def test_online_batch_matches_per_row_protection_and_counts(tmp_path: Path) -> N
                 "ORDER BY market, code, trade_date"
             ).fetchall()
 
-    def instruments(store: DuckDbMarketDataStore) -> list[tuple]:
+    def instruments(store: MarketDataStore) -> list[tuple]:
         with store.read_session() as connection:
             return connection.execute(
                 "SELECT market, code, name, first_date, last_date, bar_count, last_provider "

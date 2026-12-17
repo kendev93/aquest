@@ -1,19 +1,19 @@
 -- Queue transactions operate on one task row at a time.
-CREATE FUNCTION public.aquest_claim_strategy_job(
+CREATE OR REPLACE FUNCTION aquest_claim_strategy_job(
     owner_id text, allowed_operations text[], now_epoch double precision
 ) RETURNS text
 LANGUAGE sql
 AS $$
     WITH selected AS (
         SELECT job_id
-        FROM public.strategy_jobs
+        FROM strategy_jobs
         WHERE status = 'queued'
           AND (cardinality(allowed_operations) = 0 OR operation = ANY(allowed_operations))
         ORDER BY created_at, job_id
         LIMIT 1
         FOR UPDATE SKIP LOCKED
     )
-    UPDATE public.strategy_jobs AS job
+    UPDATE strategy_jobs AS job
     SET status = 'running',
         worker_id = owner_id,
         heartbeat_at = now_epoch,
@@ -32,7 +32,7 @@ AS $$
     RETURNING job.job_id;
 $$;
 
-CREATE FUNCTION public.aquest_update_strategy_progress(
+CREATE OR REPLACE FUNCTION aquest_update_strategy_progress(
     target_job_id text, owner_id text, changes jsonb, now_epoch double precision
 ) RETURNS TABLE (state_json text, cancel_requested boolean)
 LANGUAGE plpgsql
@@ -49,7 +49,7 @@ BEGIN
     END IF;
 
     RETURN QUERY
-    UPDATE public.strategy_jobs AS job
+    UPDATE strategy_jobs AS job
     SET state_json = (
         job.state_json::jsonb
         || (changes - 'metadata')

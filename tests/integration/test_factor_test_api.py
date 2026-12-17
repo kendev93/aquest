@@ -8,7 +8,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 from aquest.screening.models import ScanReport
 from aquest.web.app import create_app
 
@@ -110,7 +110,7 @@ def test_a_failed_job_result_is_a_conflict_not_a_server_error(tmp_path: Path) ->
         create_app(
             engine=EmptyEngine(),
             factor_test_service=FakeFactorTestService(raise_message="因子检验窗口不足 20 个交易日"),
-            market_data_store=DuckDbMarketDataStore(tmp_path / "market.duckdb"),
+            market_data_store=MarketDataStore(tmp_path / "market-db"),
         )
     ) as client:
         job_id = client.post("/api/v1/factor-test", json=_payload()).json()["data"]["job_id"]
@@ -131,7 +131,7 @@ def test_factor_test_job_can_be_created_and_results_are_available(tmp_path: Path
         create_app(
             engine=EmptyEngine(),
             factor_test_service=service,
-            market_data_store=DuckDbMarketDataStore(tmp_path / "market.duckdb"),
+            market_data_store=MarketDataStore(tmp_path / "market-db"),
         )
     ) as client:
         response = client.post("/api/v1/factor-test", json=_payload())
@@ -163,7 +163,7 @@ def test_unknown_job_is_not_found(tmp_path: Path) -> None:
         create_app(
             engine=EmptyEngine(),
             factor_test_service=FakeFactorTestService(),
-            market_data_store=DuckDbMarketDataStore(tmp_path / "market.duckdb"),
+            market_data_store=MarketDataStore(tmp_path / "market-db"),
         )
     ) as client:
         assert client.get("/api/v1/factor-test/nope").status_code == 404
@@ -175,7 +175,7 @@ def test_out_of_range_horizon_is_rejected(tmp_path: Path) -> None:
         create_app(
             engine=EmptyEngine(),
             factor_test_service=FakeFactorTestService(),
-            market_data_store=DuckDbMarketDataStore(tmp_path / "market.duckdb"),
+            market_data_store=MarketDataStore(tmp_path / "market-db"),
         )
     ) as client:
         payload = _payload()
@@ -198,7 +198,7 @@ def test_a_second_heavy_job_is_rejected_while_one_is_still_running(tmp_path: Pat
         create_app(
             engine=EmptyEngine(),
             factor_test_service=BlockingService(),
-            market_data_store=DuckDbMarketDataStore(tmp_path / "market.duckdb"),
+            market_data_store=MarketDataStore(tmp_path / "market-db"),
         )
     ) as client:
         first = client.post("/api/v1/factor-test", json=_payload())

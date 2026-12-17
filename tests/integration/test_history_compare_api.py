@@ -7,7 +7,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 from aquest.web.app import create_app
 
 
@@ -57,7 +57,7 @@ def _factor_result() -> dict[str, object]:
     }
 
 
-def _seed(store: DuckDbMarketDataStore) -> None:
+def _seed(store: MarketDataStore) -> None:
     base = datetime(2026, 1, 1, tzinfo=timezone.utc)
     records = [
         ("portfolio-a", "portfolio", _portfolio_result(0.1)),
@@ -77,7 +77,7 @@ def _seed(store: DuckDbMarketDataStore) -> None:
 
 
 def test_candidates_are_listed_across_types(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     _seed(store)
     with TestClient(create_app(market_data_store=store)) as client:
         response = client.get("/api/v1/history-compare/candidates")
@@ -92,7 +92,7 @@ def test_candidates_are_listed_across_types(tmp_path: Path) -> None:
 
 
 def test_compare_two_portfolios_plots_them(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     _seed(store)
     with TestClient(create_app(market_data_store=store)) as client:
         response = client.post(
@@ -111,7 +111,7 @@ def test_compare_two_portfolios_plots_them(tmp_path: Path) -> None:
 
 
 def test_compare_mixed_types_still_returns_but_refuses_to_plot(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     _seed(store)
     with TestClient(create_app(market_data_store=store)) as client:
         response = client.post(
@@ -126,7 +126,7 @@ def test_compare_mixed_types_still_returns_but_refuses_to_plot(tmp_path: Path) -
 
 
 def test_compare_rejects_bad_selections(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     _seed(store)
     with TestClient(create_app(market_data_store=store)) as client:
         assert (
@@ -150,7 +150,7 @@ def test_compare_rejects_bad_selections(tmp_path: Path) -> None:
 
 
 def test_compare_accepts_first_value_normalization_and_index_axis(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     _seed(store)
     with TestClient(create_app(market_data_store=store)) as client:
         response = client.post(

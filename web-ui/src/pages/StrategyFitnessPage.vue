@@ -314,7 +314,7 @@ function buildPayload(): StrategyFitnessPayload {
 }
 
 function apiMessage(error: unknown): string {
-  return describeError(error, { fallback: '策略适配性评估失败，请检查本地 DuckDB 数据和配置后重试。' })
+  return describeError(error, { fallback: '策略适配性评估失败，请检查本地 PostgreSQL 数据和配置后重试。' })
 }
 
 async function submit(): Promise<void> {
@@ -575,7 +575,7 @@ watch(() => form.formulaText, (value) => {
 
           <fieldset v-if="form.mode === 'custom'" class="form-section custom-formula-section"><legend>粘贴通达信公式</legend><textarea v-model="form.formulaText" data-testid="fitness-formula" rows="6" spellcheck="false" placeholder="例如：买入:CROSS(C,MA(C,20)); 卖出:CROSS(MA(C,20),C); 强度:C/MA(C,20);"></textarea><button class="secondary-button" data-testid="fitness-parse-formula" type="button" :disabled="customParseLoading" @click="parseCustomFormula">{{ customParseLoading ? '解析中…' : '解析公式' }}</button><p class="helper">命名输出可用于买入/卖出指标条件、指标比较和排序。</p><p v-if="customParseError" class="field-error">{{ customParseError }}</p><div v-if="customMetadata" class="custom-formula-meta"><span>{{ customMetadata.parameters.length }} 个参数</span><span>{{ customMetadata.signals.length }} 个买卖输出</span><span>{{ customMetadata.values?.length ?? 0 }} 个指标输出</span></div><div v-if="customMetadata?.parameters.length" class="parameter-grid"><div v-for="parameter in customMetadata.parameters" :key="parameter.name"><label :for="`fitness-param-${parameter.name}`">{{ parameter.name }}</label><input :id="`fitness-param-${parameter.name}`" v-model.number="form.formulaParameters[parameter.name]" :data-testid="`fitness-param-${parameter.name}`" type="number" :min="parameter.minimum" :max="parameter.maximum" :step="parameter.step"></div></div><p v-if="errors.formulaText" class="field-error">{{ errors.formulaText }}</p><p v-if="errors.formulaParameters" class="field-error">{{ errors.formulaParameters }}</p></fieldset>
 
-          <fieldset class="form-section"><legend>数据范围</legend><p class="helper">读取已经导入本地 DuckDB 的日线，不会上传行情文件。请先在“本地行情”页面导入数据。</p><div class="compact-fields fitness-fields-top"><div><label for="fitness-universe">品种范围</label><select id="fitness-universe" v-model="form.universe" data-testid="fitness-universe"><option value="all">沪深全部品种</option><option value="sh">仅上海</option><option value="sz">仅深圳</option><option value="custom">自定义列表</option></select></div><div v-if="form.universe === 'custom'"><label for="fitness-universe-file">列表文件</label><input id="fitness-universe-file" v-model="form.universeFile" data-testid="fitness-universe-file" type="text" placeholder="每行 SH 600000"></div></div><p v-if="errors.universeFile" class="field-error">{{ errors.universeFile }}</p></fieldset>
+          <fieldset class="form-section"><legend>数据范围</legend><p class="helper">读取已经导入本地 PostgreSQL 的日线，不会上传行情文件。请先在“本地行情”页面导入数据。</p><div class="compact-fields fitness-fields-top"><div><label for="fitness-universe">品种范围</label><select id="fitness-universe" v-model="form.universe" data-testid="fitness-universe"><option value="all">沪深全部品种</option><option value="sh">仅上海</option><option value="sz">仅深圳</option><option value="custom">自定义列表</option></select></div><div v-if="form.universe === 'custom'"><label for="fitness-universe-file">列表文件</label><input id="fitness-universe-file" v-model="form.universeFile" data-testid="fitness-universe-file" type="text" placeholder="每行 SH 600000"></div></div><p v-if="errors.universeFile" class="field-error">{{ errors.universeFile }}</p></fieldset>
 
           <p class="helper rule-editor-intro">适配性评估与组合回测使用同一套指标条件构建器，支持指标之间比较和指标与固定值比较。</p>
           <RuleGroupEditor

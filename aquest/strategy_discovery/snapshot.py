@@ -24,15 +24,15 @@ from aquest.formulas.types import FormulaResult
 from aquest.indicators.cache import IndicatorCache, frame_fingerprint
 from aquest.market_data.adapter import (
     BatchMarketDataAdapter,
-    DuckDbMarketDataAdapter,
     MarketDataAdapter,
+    StoreMarketDataAdapter,
     parse_universe_code,
 )
 from aquest.market_data.adjustment import mark_adjusted
 from aquest.market_data.dates import parse_iso_date
 from aquest.market_data.day_format import classify_board
 from aquest.market_data.models import InstrumentBoard, InstrumentType, MarketCode, StockRef
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 from aquest.portfolio_backtest.context import SortedDateIndex
 from aquest.portfolio_backtest.models import (
     SINGLE_SECURITY_RANKING_VALUE,
@@ -558,7 +558,7 @@ def _snapshot_atr_period(base: Mapping[str, object]) -> int:
 
 
 def _discovery_snapshot_cache_key(
-    store: DuckDbMarketDataStore,
+    store: MarketDataStore,
     request: DiscoveryRequest,
     adapter: BatchMarketDataAdapter,
 ) -> str:
@@ -636,7 +636,7 @@ def _discovery_snapshot_cache_key(
 
 @contextmanager
 def build_discovery_snapshot(
-    store: DuckDbMarketDataStore,
+    store: MarketDataStore,
     request: DiscoveryRequest,
     *,
     adapter: MarketDataAdapter | None = None,
@@ -649,8 +649,7 @@ def build_discovery_snapshot(
 
     selected_adapter = cast(
         BatchMarketDataAdapter,
-        adapter
-        or DuckDbMarketDataAdapter(DuckDbMarketDataStore(store.database_path, read_only=True)),
+        adapter or StoreMarketDataAdapter(MarketDataStore(store.database_path, read_only=True)),
     )
 
     def build(root: Path) -> None:
@@ -697,7 +696,7 @@ def build_discovery_snapshot(
 
 def _write_snapshot(
     root: Path,
-    store: DuckDbMarketDataStore,
+    store: MarketDataStore,
     request: DiscoveryRequest,
     *,
     adapter: MarketDataAdapter | None = None,
@@ -713,8 +712,7 @@ def _write_snapshot(
     boards = _string_tuple(base.get("boards"))
     selected_adapter = cast(
         BatchMarketDataAdapter,
-        adapter
-        or DuckDbMarketDataAdapter(DuckDbMarketDataStore(store.database_path, read_only=True)),
+        adapter or StoreMarketDataAdapter(MarketDataStore(store.database_path, read_only=True)),
     )
     refs = _request_refs(
         selected_adapter,
@@ -768,7 +766,7 @@ def _write_snapshot(
     required_sell_rule = _required_rule(request.required_sell_conditions)
     ref_by_key = {(ref.market, ref.code): ref for ref in refs}
     memory_cache = IndicatorCache(
-        store if persist_indicator_cache or store.indicator_cache_backend == "postgres" else None,
+        store,
         persist_writes=persist_indicator_cache,
         max_memory_entries=max(128, len(formula_ids) * 64),
     )

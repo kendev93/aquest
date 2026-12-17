@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 from aquest.history_compare import HistoryCompareService
 from aquest.history_compare.extract import extract_curve, extract_metrics
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 
 
 def _portfolio_result(
@@ -244,10 +244,8 @@ def test_fitness_medians_skip_missing_values() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _store_with(
-    tmp_path, records: list[tuple[str, str, dict[str, object]]]
-) -> DuckDbMarketDataStore:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+def _store_with(tmp_path, records: list[tuple[str, str, dict[str, object]]]) -> MarketDataStore:
+    store = MarketDataStore(tmp_path / "market-db")
     base = datetime(2026, 1, 1, tzinfo=timezone.utc)
     for index, (history_id, backtest_type, result) in enumerate(records):
         store.save_backtest_history(

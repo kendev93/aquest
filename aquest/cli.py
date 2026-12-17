@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, cast
 import uvicorn
 
 if TYPE_CHECKING:
-    from aquest.market_data.store import DuckDbMarketDataStore
+    from aquest.market_data.store import MarketDataStore
 
 _SERVE_COMMANDS = {"serve"}
 _BAOSTOCK_CHILD_MODULES = {
@@ -123,10 +123,10 @@ def _run_baostock_child(kind: str, day: str | None) -> None:
     exec(compile(script, f"<baostock-{kind}-child>", "exec"), {"__name__": "__main__"})
 
 
-def _open_store() -> DuckDbMarketDataStore:
-    from aquest.market_data.store import DuckDbMarketDataStore
+def _open_store() -> MarketDataStore:
+    from aquest.market_data.store import MarketDataStore
 
-    return DuckDbMarketDataStore()
+    return MarketDataStore()
 
 
 def _run_export(output: str) -> int:

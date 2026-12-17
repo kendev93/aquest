@@ -8,8 +8,8 @@ from threading import Barrier, Lock
 import pandas as pd
 import pytest
 
-from aquest.market_data.adapter import DuckDbMarketDataAdapter
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.adapter import StoreMarketDataAdapter
+from aquest.market_data.store import MarketDataStore
 
 
 def _frame(instrument_type: str = "stock") -> pd.DataFrame:
@@ -28,11 +28,11 @@ def _frame(instrument_type: str = "stock") -> pd.DataFrame:
     )
 
 
-def test_duckdb_adapter_lists_and_reads_instruments_without_vipdoc(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+def test_postgres_adapter_lists_and_reads_instruments_without_vipdoc(tmp_path: Path) -> None:
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", _frame())
     store.replace_local_bars("SH", "601398", "stock", _frame())
-    adapter = DuckDbMarketDataAdapter(store)
+    adapter = StoreMarketDataAdapter(store)
 
     refs = adapter.list_stock_refs("/unused", "all")
     ref = adapter.stock_ref("/unused", "SH", "601398")
@@ -49,7 +49,7 @@ def test_duckdb_adapter_lists_and_reads_instruments_without_vipdoc(tmp_path: Pat
 def test_worker_adapter_reuses_one_immutable_stock_snapshot_per_thread(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "cached-market.duckdb")
+    store = MarketDataStore(tmp_path / "cached-market-db")
     store.replace_local_bars("SH", "600000", "stock", _frame())
     original_read = store.read_bars
     original_many_read = store.read_many_bars
@@ -67,7 +67,7 @@ def test_worker_adapter_reuses_one_immutable_stock_snapshot_per_thread(
 
     monkeypatch.setattr(store, "read_bars", read_bars)
     monkeypatch.setattr(store, "read_many_bars", read_many_bars)
-    adapter = DuckDbMarketDataAdapter(store, cache_stock_reads=True)
+    adapter = StoreMarketDataAdapter(store, cache_stock_reads=True)
     ref = adapter.stock_ref("", "SH", "600000")
 
     first = adapter.read_stock(ref)
@@ -97,7 +97,7 @@ def test_worker_adapter_reuses_one_immutable_stock_snapshot_per_thread(
 def test_worker_stock_snapshots_are_thread_local_and_concurrent_reads_succeed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "thread-local-market.duckdb")
+    store = MarketDataStore(tmp_path / "thread-local-market-db")
     store.replace_local_bars("SH", "600000", "stock", _frame())
     original_read = store.read_bars
     read_count = 0
@@ -110,7 +110,7 @@ def test_worker_stock_snapshots_are_thread_local_and_concurrent_reads_succeed(
         return original_read(market, code)
 
     monkeypatch.setattr(store, "read_bars", read_bars)
-    adapter = DuckDbMarketDataAdapter(store, cache_stock_reads=True)
+    adapter = StoreMarketDataAdapter(store, cache_stock_reads=True)
     ref = adapter.stock_ref("", "SH", "600000")
     barrier = Barrier(2, timeout=3)
 
@@ -127,7 +127,7 @@ def test_worker_stock_snapshots_are_thread_local_and_concurrent_reads_succeed(
     assert all(first.equals(second) for first, second in frames)
 
 
-def _register_without_bars(store: DuckDbMarketDataStore, market: str, code: str) -> None:
+def _register_without_bars(store: MarketDataStore, market: str, code: str) -> None:
     """Insert an instrument row that has no ``daily_bars`` behind it.
 
     This is what a catalog-only import leaves behind: the directory was read, so
@@ -145,26 +145,26 @@ def _register_without_bars(store: DuckDbMarketDataStore, market: str, code: str)
         )
 
 
-def test_duckdb_adapter_skips_instruments_without_bars(tmp_path: Path) -> None:
+def test_postgres_adapter_skips_instruments_without_bars(tmp_path: Path) -> None:
     """A catalog-only row cannot be backtested, so it must not reach the pool."""
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", _frame())
     _register_without_bars(store, "SH", "510050")
-    adapter = DuckDbMarketDataAdapter(store)
+    adapter = StoreMarketDataAdapter(store)
 
     assert [(item.market, item.code) for item in adapter.list_stock_refs("/unused", "all")] == [
         ("SH", "600000")
     ]
 
 
-def test_duckdb_adapter_custom_universe_uses_codes_from_file(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+def test_postgres_adapter_custom_universe_uses_codes_from_file(tmp_path: Path) -> None:
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", _frame())
     store.replace_local_bars("SH", "601398", "stock", _frame())
     universe = tmp_path / "universe.txt"
     universe.write_text("SH 600000\nSH 601398\n", encoding="utf-8")
-    adapter = DuckDbMarketDataAdapter(store)
+    adapter = StoreMarketDataAdapter(store)
 
     refs = adapter.list_stock_refs("/unused", "custom", universe)
 

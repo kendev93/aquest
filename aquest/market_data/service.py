@@ -1,4 +1,4 @@
-"""Read, aggregate, and enrich DuckDB daily bars for chart views."""
+"""Read, aggregate, and enrich stored daily bars for chart views."""
 
 from __future__ import annotations
 
@@ -15,9 +15,9 @@ import pandas as pd
 from aquest.formulas.registry import FORMULA_REGISTRY, value_display_name
 from aquest.formulas.technical import calculate_technical_indicators
 
-from .adapter import DuckDbMarketDataAdapter
+from .adapter import StoreMarketDataAdapter
 from .models import InstrumentBoard, MarketCode, StockRef
-from .store import DuckDbMarketDataStore
+from .store import MarketDataStore
 
 ChartPeriod = Literal["daily", "monthly", "yearly"]
 MarketScope = Literal["all", "SH", "SZ"]
@@ -117,14 +117,14 @@ class LocalMarketChart:
 
 
 class LocalMarketDataService:
-    """Expose imported DuckDB instruments as summaries and chart-ready data."""
+    """Expose imported instruments as summaries and chart-ready data."""
 
     def __init__(
         self,
         adapter: LocalMarketDataAdapter | None = None,
-        store: DuckDbMarketDataStore | None = None,
+        store: MarketDataStore | None = None,
     ) -> None:
-        self._adapter = adapter or DuckDbMarketDataAdapter(store or DuckDbMarketDataStore())
+        self._adapter = adapter or StoreMarketDataAdapter(store or MarketDataStore())
 
     def list_instruments(
         self,

@@ -58,7 +58,7 @@
 
 ## 启动
 
-要求 Python 3.10–3.13、Node.js 22.22+。推荐创建虚拟环境：
+要求 Python 3.14、Node.js 22.22+。推荐创建虚拟环境，并准备一个可用的 PostgreSQL 实例（通过 `AQUEST_POSTGRES_STATE_DSN` 指定连接串）：
 
 ```bash
 python3 -m venv .venv
@@ -101,9 +101,6 @@ sh scripts/start.sh
 `AQUEST_IMAGE` 是本地构建的镜像名，起个自己认得的名字即可，不是去拉取别人的镜像；脚本默认带 `--build`，改完代码直接跑就会重建镜像。
 
 启动后在浏览器打开 <http://127.0.0.1:5173/aquest>。第一次使用，跟着 [docs/tutorial.md](docs/tutorial.md) 从同步行情走到第一个策略上线。
-
-旧版升级请在拉取新镜像后运行 `./scripts/switch_postgres.sh --full` 一次，
-具体见 [0.3.0 迁移说明](docs/standalone-deployment.md#默认部署和从-030-升级)。
 
 首次配置：`cp .env.example .env` 后按需修改（端口、并发数等都在里面）；部署细节、数据目录、备份恢复、行情数据源与通达信导入见 [docs/standalone-deployment.md](docs/standalone-deployment.md)。
 

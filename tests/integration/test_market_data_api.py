@@ -15,7 +15,7 @@ from aquest.market_data.service import (
     LocalInstrumentPage,
     LocalMarketChart,
 )
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 from aquest.web.app import create_app
 
 
@@ -139,7 +139,7 @@ def test_local_market_bars_rejects_invalid_code() -> None:
 
 
 def test_local_instrument_endpoint_searches_chinese_stock_names(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", _bars(40, base=10.0), name="浦发银行")
     app = create_app(market_data_store=store, auto_sync_enabled=False)
 
@@ -175,7 +175,7 @@ def test_bar_delete_drops_the_in_process_indicator_cache(tmp_path: Path) -> None
     条目，回测拿到上一版行情算出来的指标，且不报错。
     """
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", _bars())
     cache = IndicatorCache(store)
     cache.get_or_compute(store.read_bars("SH", "600000"), ("price",), market="SH", code="600000")
@@ -220,7 +220,7 @@ def _wait_for_market_job(client: TestClient, job_id: str) -> dict[str, object]:
 class FakeMarketSyncService:
     """记录修复时的同步调用，用来钉住「先删后下」这个顺序。"""
 
-    def __init__(self, store: DuckDbMarketDataStore) -> None:
+    def __init__(self, store: MarketDataStore) -> None:
         self._store = store
         self.configs: list[MarketSyncConfig] = []
         self.bars_when_called: list[int] = []
@@ -248,7 +248,7 @@ class FakeMarketSyncService:
 
 
 def test_health_check_job_returns_the_scan(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", _bars())
     frame = _bars()
     store.replace_local_bars("SZ", "000001", "stock", frame.drop(index=[10, 11, 12]))
@@ -281,7 +281,7 @@ def test_health_repair_requires_confirmation() -> None:
 def test_health_repair_deletes_before_redownloading(tmp_path: Path) -> None:
     """顺序不能反：不先删，在线行写不进本地行的位置，全量同步也覆盖不到中间那段。"""
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", _bars())
     store.replace_local_bars("SZ", "000001", "stock", _bars().drop(index=[10, 11, 12]))
     service = FakeMarketSyncService(store)
@@ -314,7 +314,7 @@ def test_health_repair_advances_by_offset_and_reports_the_tail(tmp_path: Path) -
     只会反复重修同一批最前面的标的，而后面的永远轮不上——用户看到的就是"点了没变化"。
     """
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", _bars().drop(index=[5]))
     store.replace_local_bars("SZ", "000001", "stock", _bars().drop(index=[10, 11, 12]))
     service = FakeMarketSyncService(store)
@@ -374,7 +374,7 @@ def test_health_repair_advances_by_offset_and_reports_the_tail(tmp_path: Path) -
 
 
 def test_health_repair_without_candidates_does_not_call_the_provider(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", _bars())
     service = FakeMarketSyncService(store)
     with TestClient(
@@ -421,7 +421,7 @@ def test_local_data_validation_keeps_422_with_the_business_message() -> None:
 def test_local_data_backend_failure_is_503_without_the_raw_exception() -> None:
     app = create_app(
         local_market_data_service=FailingLocalMarketDataService(
-            OSError("/private/secret/market.duckdb: IO Error")
+            OSError("/private/secret/market-db: IO Error")
         ),
         auto_sync_enabled=False,
     )

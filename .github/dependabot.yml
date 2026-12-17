@@ -46,7 +46,7 @@ updates:
           - "*"
     ignore:
       # 上限与本仓库声明的 requires-python（<3.15）一致：3.15 刚发布（2026-10），哈希锁里那些
-      # 编译包（numpy / pandas / scipy / numba / llvmlite / duckdb）还没有对应的轮子，先别让
+      # 编译包（numpy / pandas / scipy / numba / llvmlite）还没有对应的轮子，先别让
       # dependabot 把镜像顶上去。3.14 这一档已经放开：2026-10-19 在同一份 --require-hashes
       # 锁上实测 python:3.14-slim 装得起来（全是 cp314 轮子，pip check 与 import 都通过），
       # 所以挡的理由不再是「装不起来」，只是「还没在 3.14 上跑过测试」。

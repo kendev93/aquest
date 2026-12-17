@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 from aquest.screening.jobs import ScreenJobRunner
 from aquest.strategy_discovery.job_backend import (
     FileStrategyJobBackend,
@@ -69,7 +69,7 @@ def _request() -> DiscoveryRequest:
 
 
 def test_file_backend_submits_a_persistent_job_without_running_it(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     backend = FileStrategyJobBackend(
         store,
         StrategyJobStore(tmp_path / "jobs"),
@@ -92,7 +92,7 @@ def test_file_backend_submits_a_persistent_job_without_running_it(tmp_path: Path
 
 
 def test_file_backend_treats_invalid_job_ids_as_missing(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     backend = FileStrategyJobBackend(store, StrategyJobStore(tmp_path / "jobs"))
 
     assert backend.get("../escape") is None
@@ -101,7 +101,7 @@ def test_file_backend_treats_invalid_job_ids_as_missing(tmp_path: Path) -> None:
 
 
 def test_file_backend_preflight_counts_the_requested_date_window(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars(
         "SH",
         "600000",
@@ -133,7 +133,7 @@ def test_file_backend_preflight_counts_the_requested_date_window(tmp_path: Path)
 
 
 def test_file_backend_reconciles_completed_result_after_backend_restart(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     job_store = StrategyJobStore(tmp_path / "jobs")
     backend = FileStrategyJobBackend(store, job_store, worker_count=2)
     job_id = backend.submit(
@@ -167,7 +167,7 @@ def test_file_backend_reconciles_completed_result_after_backend_restart(tmp_path
 
 
 def test_file_backend_exposes_a_stale_worker_as_a_terminal_failure(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     job_store = StrategyJobStore(tmp_path / "jobs")
     backend = FileStrategyJobBackend(store, job_store, worker_count=2)
     job_id = backend.submit(
@@ -186,7 +186,7 @@ def test_file_backend_exposes_a_stale_worker_as_a_terminal_failure(tmp_path: Pat
 
 
 def test_file_backend_preflights_refinement_and_replay_operations(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars(
         "SH",
         "600000",
@@ -225,7 +225,7 @@ def test_file_backend_preflights_refinement_and_replay_operations(tmp_path: Path
 
 
 def test_in_process_backend_preserves_existing_fake_service_contract(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     runner = ScreenJobRunner(max_workers=1)
     backend = InProcessStrategyJobBackend(store, runner, FakeDiscoveryService())
     try:

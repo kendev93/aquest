@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from aquest.backtest.service import BacktestService
 from aquest.instrument_lab.service import InstrumentLabService
 from aquest.market_data.models import StockRef
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 from aquest.web.app import create_app
 
 _SAW = np.array([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 4.0, 3.0, 2.0, 1.0])
@@ -50,7 +50,7 @@ class FakeAdapter:
         return self.frame.copy(deep=True)
 
 
-def _client(store: DuckDbMarketDataStore | None = None) -> TestClient:
+def _client(store: MarketDataStore | None = None) -> TestClient:
     return TestClient(
         create_app(
             market_data_store=store,
@@ -62,7 +62,7 @@ def _client(store: DuckDbMarketDataStore | None = None) -> TestClient:
     )
 
 
-def _condition_history(store: DuckDbMarketDataStore) -> None:
+def _condition_history(store: MarketDataStore) -> None:
     base = datetime(2026, 1, 1, tzinfo=timezone.utc)
     result = {
         "candidates": [
@@ -143,7 +143,7 @@ def test_values_endpoint_rejects_unknown_indicator(tmp_path: Path) -> None:
 
 
 def test_condition_library_only_returns_significant_conditions(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     _condition_history(store)
     with _client(store) as client:
         response = client.get("/api/v1/instrument-lab/conditions/library")

@@ -7,7 +7,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 from aquest.screening.jobs import TaskUserError
 from aquest.screening.models import ScanReport
 from aquest.web.app import create_app
@@ -112,7 +112,7 @@ def _client(tmp_path: Path, service: FakeAttributionService) -> TestClient:
         create_app(
             engine=EmptyEngine(),
             factor_attribution_service=service,
-            market_data_store=DuckDbMarketDataStore(tmp_path / "market.duckdb"),
+            market_data_store=MarketDataStore(tmp_path / "market-db"),
         )
     )
 
@@ -183,7 +183,7 @@ def test_a_service_complaint_fails_the_job_with_its_message(tmp_path: Path) -> N
 def test_sources_offer_only_history_kinds_that_carry_trades(tmp_path: Path) -> None:
     """Attribution reads archived trades, so a trade-less kind is not a source."""
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     save_completed_backtest_history(
         store,
         history_id="portfolio-1",

@@ -17,7 +17,7 @@ MEMORY_HEADROOM_RATIO = 0.8
 DEFAULT_BARS_PER_STOCK = 1_250
 
 # 实测（独立进程，1,490 / 4,434 / 8,622 根 K 线）：worker 峰值稳定在 195-205 MB，
-# 主要来自解释器与 pandas/numpy/duckdb 底座，与 K 线数几乎无关；每根 K 线只增加
+# 主要来自解释器与 pandas/numpy 底座，与 K 线数几乎无关；每根 K 线只增加
 # 约 2 KB 的行情与指标数组。
 WORKER_BASE_BYTES = 224 * 1024**2
 WORKER_BYTES_PER_BAR = 2 * 1024
@@ -232,11 +232,11 @@ def _auto_worker_count() -> int:
     """Half the visible CPUs, capped by the shared worker limit.
 
     Measured on an 8-CPU host: four research workers finish the same batch in
-    3.2s, eight take 4.0s. DuckDB already runs multi-threaded inside each
+    3.2s, eight take 4.0s. PostgreSQL already runs multi-threaded inside each
     worker, so matching the CPU count oversubscribes the machine.
     """
 
-    # 一半可见 CPU：DuckDB 在每个 worker 内部已经多线程，按核数起 worker 会超卖。
+    # 一半可见 CPU：数据库在每个 worker 内部已经多线程，按核数起 worker 会超卖。
     # 可见 CPU 由 concurrency.visible_cpu_count 判定（亲和性 → cgroup 配额 → 核数），
     # 容器里 --cpuset-cpus 限制下不会按宿主核数起 worker。
     return max(1, min(MAX_WORKERS, visible_cpu_count() // 2))

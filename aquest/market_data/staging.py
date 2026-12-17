@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import csv
-import json
 import shutil
 import time
 from collections import Counter
@@ -16,10 +15,9 @@ from typing import Any, Literal
 import pandas as pd
 
 from aquest.errors import error_reason
-from aquest.market_data.legacy_duckdb import duckdb
 
 from .models import MarketDataProvider
-from .store_base import DEFAULT_PRICE_BASIS, drain_result
+from .store_base import DEFAULT_PRICE_BASIS
 
 STAGE_DIRECTORY_NAME = ".sync-staging"
 STAGE_WORKERS = 8
@@ -283,155 +281,6 @@ def is_throttling_error(error: BaseException) -> bool:
     )
 
 
-class StageWriter:
-    """Write one worker's normalized rows and target manifest to its own DB."""
-
-    def __init__(self, path: str | Path) -> None:
-        self.path = Path(path).expanduser().resolve()
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._connection = duckdb.connect(str(self.path), read_only=False)
-        self._initialize()
-
-    def _initialize(self) -> None:
-        self._connection.execute(
-            """
-            CREATE TABLE IF NOT EXISTS staged_bars (
-                market VARCHAR NOT NULL,
-                code VARCHAR NOT NULL,
-                instrument_type VARCHAR NOT NULL,
-                board VARCHAR NOT NULL,
-                trade_date DATE NOT NULL,
-                open DOUBLE NOT NULL,
-                high DOUBLE NOT NULL,
-                low DOUBLE NOT NULL,
-                close DOUBLE NOT NULL,
-                volume DOUBLE NOT NULL,
-                amount DOUBLE NOT NULL,
-                source VARCHAR NOT NULL,
-                provider VARCHAR NOT NULL,
-                price_basis VARCHAR NOT NULL,
-                bar_status VARCHAR NOT NULL,
-                imported_at TIMESTAMP NOT NULL,
-                name VARCHAR,
-                UNIQUE (market, code, trade_date, price_basis)
-            )
-            """
-        )
-        self._connection.execute(
-            """
-            CREATE TABLE IF NOT EXISTS stage_manifest (
-                market VARCHAR NOT NULL,
-                code VARCHAR NOT NULL,
-                status VARCHAR NOT NULL,
-                requested_ranges VARCHAR NOT NULL,
-                range_start DATE,
-                range_end DATE,
-                bar_count BIGINT NOT NULL,
-                staged_rows BIGINT NOT NULL,
-                retries BIGINT NOT NULL,
-                history_source VARCHAR NOT NULL,
-                error VARCHAR,
-                updated_at TIMESTAMP NOT NULL,
-                PRIMARY KEY (market, code)
-            )
-            """
-        )
-
-    def write_target(
-        self,
-        target: StageTarget,
-        frame: pd.DataFrame,
-        *,
-        status: StageStatus,
-        range_start: str | None,
-        range_end: str | None,
-        retries: int,
-        history_source: str,
-        error: str | None = None,
-    ) -> int:
-        incoming = _stage_frame(target, frame)
-        requested_ranges = json.dumps(
-            [[start.isoformat(), end.isoformat()] for start, end in target.requested_ranges],
-            ensure_ascii=False,
-        )
-        now = datetime.now(timezone.utc).replace(tzinfo=None)
-        self._connection.execute("BEGIN")
-        try:
-            self._connection.execute(
-                "DELETE FROM staged_bars WHERE market = ? AND code = ?",
-                [target.market, target.code],
-            )
-            if not incoming.empty:
-                drain_result(self._connection)
-                self._connection.register("_stage_incoming", incoming)
-                try:
-                    self._connection.execute(
-                        f"INSERT INTO staged_bars ({', '.join(_STAGE_COLUMNS)}) "
-                        f"SELECT {', '.join(_STAGE_COLUMNS)} FROM _stage_incoming"
-                    )
-                finally:
-                    drain_result(self._connection)
-                    self._connection.unregister("_stage_incoming")
-            self._connection.execute(
-                """
-                INSERT INTO stage_manifest (
-                    market, code, status, requested_ranges, range_start, range_end,
-                    bar_count, staged_rows, retries, history_source, error, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT (market, code) DO UPDATE SET
-                    status = excluded.status,
-                    requested_ranges = excluded.requested_ranges,
-                    range_start = excluded.range_start,
-                    range_end = excluded.range_end,
-                    bar_count = excluded.bar_count,
-                    staged_rows = excluded.staged_rows,
-                    retries = excluded.retries,
-                    history_source = excluded.history_source,
-                    error = excluded.error,
-                    updated_at = excluded.updated_at
-                """,
-                [
-                    target.market,
-                    target.code,
-                    status,
-                    requested_ranges,
-                    range_start,
-                    range_end,
-                    len(frame),
-                    len(incoming),
-                    retries,
-                    history_source,
-                    error,
-                    now,
-                ],
-            )
-            self._connection.execute("COMMIT")
-        except Exception:
-            self._connection.execute("ROLLBACK")
-            raise
-        return len(incoming)
-
-    def close(self) -> None:
-        self._connection.close()
-
-    def __enter__(self) -> StageWriter:
-        return self
-
-    def __exit__(self, *_args: object) -> None:
-        self.close()
-
-    @classmethod
-    def read_manifest(cls, path: str | Path) -> list[dict[str, object]]:
-        with duckdb.connect(str(Path(path).expanduser()), read_only=True) as connection:
-            result = connection.execute(
-                "SELECT market, code, status, requested_ranges, range_start, range_end, "
-                "bar_count, staged_rows, retries, history_source, error, updated_at "
-                "FROM stage_manifest ORDER BY market, code"
-            )
-            columns = [item[0] for item in result.description]
-            return [dict(zip(columns, row, strict=True)) for row in result.fetchall()]
-
-
 class CsvStageWriter:
     """Write downloaded bars to a flat file that PostgreSQL can stream through COPY."""
 
@@ -571,11 +420,7 @@ def run_stage_worker(request: StageWorkerRequest) -> StageWorkerResult:
     staged_rows = 0
     failures: Counter[str] = Counter()
     history_sources: Counter[str] = Counter()
-    stage = (
-        CsvStageWriter(request.stage_path)
-        if request.stage_path.endswith(".csv")
-        else StageWriter(request.stage_path)
-    )
+    stage = CsvStageWriter(request.stage_path)
     with stage as writer:
         provider = OnlineMarketSync(
             store=None,
@@ -722,7 +567,6 @@ __all__ = [
     "StageTargetResult",
     "StageWorkerRequest",
     "StageWorkerResult",
-    "StageWriter",
     "cleanup_staging_root",
     "cleanup_stale_staging",
     "create_rate_state",

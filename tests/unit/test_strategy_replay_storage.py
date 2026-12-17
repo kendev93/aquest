@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 
 
 def _experiment() -> dict[str, object]:
@@ -19,7 +19,7 @@ def _experiment() -> dict[str, object]:
 
 
 def test_strategy_replay_history_round_trips_and_is_removed_with_experiment(tmp_path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.save_strategy_discovery_history("experiment-1", _experiment())
     started = datetime(2026, 9, 11, 8, 30, tzinfo=timezone.utc)
     finished = started + timedelta(seconds=3)
@@ -49,7 +49,7 @@ def test_strategy_replay_history_round_trips_and_is_removed_with_experiment(tmp_
 
 
 def test_strategy_history_retention_removes_orphaned_replays(tmp_path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     base_time = datetime(2026, 1, 1, tzinfo=timezone.utc)
     for index in range(20):
         store.save_strategy_discovery_history(

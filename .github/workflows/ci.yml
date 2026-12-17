@@ -11,6 +11,22 @@ permissions:
 jobs:
   python:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:19.0-alpine
+        env:
+          POSTGRES_USER: aquest
+          POSTGRES_PASSWORD: aquest
+          POSTGRES_DB: aquest_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U aquest -d aquest_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 12
+    env:
+      AQUEST_TEST_POSTGRES_DSN: postgresql://aquest:aquest@127.0.0.1:5432/aquest_test
     steps:
       - uses: actions/checkout@v7
       # 和 Node 一样：镜像里的 Python 版本就是 CI 实际测的版本，不再各写一个数字。

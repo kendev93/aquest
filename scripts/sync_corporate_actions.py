@@ -30,7 +30,7 @@ from datetime import date
 import pandas as pd
 
 from aquest.adapters.online_market_sync import _default_module
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 from aquest.market_data.store_base import default_database_path
 
 DEFAULT_BATCH_SIZE = 200
@@ -66,7 +66,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--timeout", type=float, default=25.0)
     args = parser.parse_args(argv)
 
-    store = DuckDbMarketDataStore(args.database or default_database_path())
+    store = MarketDataStore(args.database or default_database_path())
     instruments = [item for item in store.list_instruments() if (item.bar_count or 0) > 0]
     total = len(instruments)
     if args.limit:

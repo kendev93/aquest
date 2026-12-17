@@ -16,7 +16,6 @@ from aquest.market_data.baostock_adjust import (
     fetch_adjust_factors,
 )
 from aquest.market_data.gap_backfill import backfill_inferred_actions
-from aquest.market_data.legacy_duckdb import duckdb
 from aquest.market_data.store import MarketDataStoreError
 
 from ...schemas import BarDeleteRequest
@@ -44,7 +43,7 @@ def delete_market_bars(
             start_date=payload.start_date,
             end_date=payload.end_date,
         )
-    except (MarketDataStoreError, duckdb.Error, OSError, RuntimeError) as exc:
+    except (MarketDataStoreError, OSError, RuntimeError) as exc:
         return JSONResponse(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             content={
@@ -96,7 +95,7 @@ def backfill_corporate_actions(
                 }
             },
         )
-    except (MarketDataStoreError, ValueError, duckdb.Error, OSError, RuntimeError) as exc:
+    except (MarketDataStoreError, ValueError, OSError, RuntimeError) as exc:
         return JSONResponse(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             content={
@@ -125,7 +124,7 @@ def rebuild_trading_calendar(
 
     try:
         written = _store(request).rebuild_trading_calendar_from_bars()
-    except (MarketDataStoreError, duckdb.Error, OSError, RuntimeError) as exc:
+    except (MarketDataStoreError, OSError, RuntimeError) as exc:
         return JSONResponse(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             content={

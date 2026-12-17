@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 import numpy as np
 import pandas as pd
 
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 from aquest.strategy_pool.signal_session import resolve_signal_session
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
@@ -37,8 +37,8 @@ def _store(
     bar_dates: list[date],
     sessions: tuple[date, ...] | None = WEEK,
     coverage_end: date = date(2026, 10, 24),
-) -> DuckDbMarketDataStore:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+) -> MarketDataStore:
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", _bars(bar_dates), name="浦发银行")
     if sessions is not None:
         store.save_market_trading_calendar(

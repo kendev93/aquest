@@ -7,7 +7,7 @@ from pathlib import Path
 import pandas as pd
 from fastapi.testclient import TestClient
 
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 from aquest.market_data.transfer import MANIFEST_NAME
 from aquest.web.app import create_app
 
@@ -27,8 +27,8 @@ def _bars() -> pd.DataFrame:
     )
 
 
-def _store_with_asset(tmp_path: Path, tag: str) -> DuckDbMarketDataStore:
-    store = DuckDbMarketDataStore(tmp_path / f"{tag}.duckdb")
+def _store_with_asset(tmp_path: Path, tag: str) -> MarketDataStore:
+    store = MarketDataStore(tmp_path / f"{tag}-db")
     store.replace_local_bars("SH", "600000", "stock", _bars())
     store.save_backtest_history(
         f"bt-{tag}",
@@ -77,7 +77,7 @@ def test_import_merges_an_uploaded_archive(tmp_path: Path) -> None:
     with TestClient(exporter) as client:
         archive = client.get("/api/v1/data-transfer/export").content
 
-    target = DuckDbMarketDataStore(tmp_path / "dst.duckdb")
+    target = MarketDataStore(tmp_path / "dst-db")
     importer = create_app(market_data_store=target, auto_sync_enabled=False)
     with TestClient(importer) as client:
         first = client.post(
@@ -100,7 +100,7 @@ def test_import_merges_an_uploaded_archive(tmp_path: Path) -> None:
 
 
 def test_import_rejects_a_file_that_is_not_a_backup(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "dst.duckdb")
+    store = MarketDataStore(tmp_path / "dst-db")
     app = create_app(market_data_store=store, auto_sync_enabled=False)
 
     with TestClient(app) as client:

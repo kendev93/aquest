@@ -6,10 +6,10 @@
 
 合成数据上得到的结论是反的（见 mining.py 里的说明），所以必须用真实数据。
 
-用法（需要一个行情库副本，**不要直接连生产库**）::
+用法（需要 PostgreSQL 测试库，**不要直接连生产库**）::
 
-    docker cp aquest-backend-1:/data/market/market.duckdb /tmp/snap.duckdb
-    .venv/bin/python scripts/perm_caliber_regression.py --database /tmp/snap.duckdb
+    AQUEST_POSTGRES_STATE_DSN=postgresql://... \
+        .venv/bin/python scripts/perm_caliber_regression.py
 
 全程只读，不写任何东西。
 """
@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import argparse
 
-import duckdb
 import numpy as np
 import pandas as pd
 
@@ -33,41 +32,45 @@ QUANTILE_COUNT = 19
 
 
 def load_panel(
-    database: str, count: int
+    database: str | None, count: int
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """主板抽样股票的收盘/最高/最低/成交量面板，列为股票、行为交易日。"""
 
-    con = duckdb.connect(database, read_only=True)
+    from aquest.market_data.store import MarketDataStore
+
+    store = MarketDataStore(database, read_only=True)
     try:
-        symbols = [
-            row[0]
-            for row in con.execute(
-                """
-                select market || '-' || code
+        with store.read_session() as con:
+            symbols = [
+                row[0]
+                for row in con.execute(
+                    """
+                    select market || '-' || code
+                    from daily_bars
+                    where board = 'main'
+                    group by 1
+                    having count(*) > 900
+                    order by 1
+                    """
+                ).fetchall()
+            ]
+            rng = np.random.default_rng(SEED)
+            picked = sorted(
+                str(item)
+                for item in rng.choice(symbols, size=min(count, len(symbols)), replace=False)
+            )
+            literal = ", ".join(f"'{item}'" for item in picked)
+            frame = con.execute(
+                f"""
+                select trade_date, market || '-' || code as symbol, high, low, close, volume
                 from daily_bars
-                where board = 'main'
-                group by 1
-                having count(*) > 900
-                order by 1
+                where market || '-' || code in ({literal})
+                  and trade_date between date '{START}' and date '{END}'
+                order by trade_date, symbol
                 """
-            ).fetchall()
-        ]
-        rng = np.random.default_rng(SEED)
-        picked = sorted(
-            str(item) for item in rng.choice(symbols, size=min(count, len(symbols)), replace=False)
-        )
-        literal = ", ".join(f"'{item}'" for item in picked)
-        frame = con.execute(
-            f"""
-            select trade_date, market || '-' || code as symbol, high, low, close, volume
-            from daily_bars
-            where market || '-' || code in ({literal})
-              and trade_date between date '{START}' and date '{END}'
-            order by trade_date, symbol
-            """
-        ).df()
+            ).df()
     finally:
-        con.close()
+        store.close_postgres_state()
     parts = {name: group.set_index("trade_date") for name, group in frame.groupby("symbol")}
     close = pd.DataFrame({name: part["close"] for name, part in parts.items()}).sort_index()
     columns = close.columns

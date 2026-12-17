@@ -24,7 +24,7 @@ from fastapi.testclient import TestClient
 
 from aquest.adapters.market_sync import MarketSyncConfig
 from aquest.market_data.benchmark import BENCHMARK_SYMBOL
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 from aquest.market_data.sync_session import (
     record_synced_session,
     shanghai_now,
@@ -119,7 +119,7 @@ def _gate_client(
     calendar_through: date | None = _TODAY,
     benchmark: bool = True,
     benchmark_error: RuntimeError | None = None,
-) -> Iterator[tuple[TestClient, DuckDbMarketDataStore, _FakeSyncService]]:
+) -> Iterator[tuple[TestClient, MarketDataStore, _FakeSyncService]]:
     """库里下到 ``stored_through``；日历说到 ``calendar_through`` 才是交易日。
 
     两者故意分开：``calendar_through=_TODAY`` 而 ``stored_through`` 更早，就是「日历说
@@ -127,7 +127,7 @@ def _gate_client(
     ``calendar_through``，所以传更早的日期等于让判据失效（判不出今天是不是交易日）。
     """
 
-    store = DuckDbMarketDataStore(tmp_path / "gate.duckdb")
+    store = MarketDataStore(tmp_path / "gate-db")
     days: list[date] = []
     cursor = _TODAY - timedelta(days=6)
     while cursor <= stored_through:
@@ -161,7 +161,7 @@ def _gate_client(
 
 
 def _stamp(
-    store: DuckDbMarketDataStore,
+    store: MarketDataStore,
     session: date,
     *,
     failed: int = 0,

@@ -15,17 +15,16 @@ from fastapi import APIRouter, HTTPException, Path, Query, Request, Response, st
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from aquest.backtest.trades import count_closed_trades
-from aquest.market_data.adapter import DuckDbMarketDataAdapter
-from aquest.market_data.legacy_duckdb import duckdb
-from aquest.market_data.store import DuckDbMarketDataStore, MarketDataStoreError
+from aquest.market_data.adapter import StoreMarketDataAdapter
+from aquest.market_data.store import MarketDataStore, MarketDataStoreError
 from aquest.market_data.store_base import _WRITE_LOCK
 from aquest.portfolio_backtest.benchmark import curve_return
-from aquest.strategy_discovery.duckdb_job_store import DuckDbStrategyJobStore
 from aquest.strategy_discovery.job_backend import StrategyJobBackend
+from aquest.strategy_discovery.postgres_job_store import PostgresStrategyJobStore
 from aquest.strategy_pool.research_scheduler import AUTO_RESEARCH_SETTING_KEY
 from aquest.strategy_pool.service import MarketStrategyPoolService
 from aquest.strategy_pool.signal_session import resolve_signal_session
-from aquest.strategy_pool.store import DuckDbStrategyPoolStore, Objective
+from aquest.strategy_pool.store import Objective, StrategyPoolStore
 from aquest.strategy_pool.tracking_scheduler import TRACKING_OPERATION
 from aquest.strategy_pool.tracking_store import PoolTrackingStore
 
@@ -113,16 +112,16 @@ class PoolCandidateRequest(BaseModel):
         return self
 
 
-def _pool_store(request: Request) -> DuckDbStrategyPoolStore:
-    return cast(DuckDbStrategyPoolStore, request.app.state.strategy_pool_store)
+def _pool_store(request: Request) -> StrategyPoolStore:
+    return cast(StrategyPoolStore, request.app.state.strategy_pool_store)
 
 
-def _market_store(request: Request) -> DuckDbMarketDataStore:
-    return cast(DuckDbMarketDataStore, request.app.state.market_data_store)
+def _market_store(request: Request) -> MarketDataStore:
+    return cast(MarketDataStore, request.app.state.market_data_store)
 
 
-def _job_store(request: Request) -> DuckDbStrategyJobStore:
-    return cast(DuckDbStrategyJobStore, request.app.state.strategy_job_store)
+def _job_store(request: Request) -> PostgresStrategyJobStore:
+    return cast(PostgresStrategyJobStore, request.app.state.strategy_job_store)
 
 
 def _job_backend(request: Request) -> StrategyJobBackend:
@@ -271,7 +270,7 @@ def _latest_closes(request: Request) -> dict[tuple[str, str], tuple[float, str]]
         return cached[1]
     try:
         closes = _market_store(request).latest_completed_closes()
-    except (MarketDataStoreError, duckdb.Error, OSError, RuntimeError):
+    except (MarketDataStoreError, OSError, RuntimeError):
         # 读不到行情时宁可继续用上一轮那份（日期跟着一起给，不会假装是今天的价），
         # 也没有缓存就让整列留白——不能拿别的标的的价或旧的判定日期凑数。
         return cached[1] if cached is not None else {}
@@ -462,7 +461,7 @@ def estimate_research_workload(payload: PoolJobRequest, request: Request) -> dic
     store = _market_store(request)
     service = MarketStrategyPoolService(
         store=store,
-        adapter=DuckDbMarketDataAdapter(store),
+        adapter=StoreMarketDataAdapter(store),
         pool_store=_pool_store(request),
     )
     try:

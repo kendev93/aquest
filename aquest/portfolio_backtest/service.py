@@ -15,9 +15,9 @@ from aquest.errors import error_reason
 from aquest.formulas.custom import ParsedFormula, parse_formula
 from aquest.formulas.registry import FORMULA_REGISTRY, FormulaRegistry
 from aquest.indicators.cache import IndicatorCache
-from aquest.market_data.adapter import DuckDbMarketDataAdapter
+from aquest.market_data.adapter import StoreMarketDataAdapter
 from aquest.market_data.models import StockRef
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 from aquest.screening.jobs import TaskCancelledError
 from aquest.strategy_fitness.rolling import RollingFitnessFilter, RollingFitnessHistory
 
@@ -49,7 +49,7 @@ class PortfolioBacktestService(
         registry: FormulaRegistry | None = None,
         indicator_cache: IndicatorCache | None = None,
     ) -> None:
-        self._adapter = adapter or DuckDbMarketDataAdapter(DuckDbMarketDataStore())
+        self._adapter = adapter or StoreMarketDataAdapter(MarketDataStore())
         self._registry = registry or FORMULA_REGISTRY
         self._indicator_cache = indicator_cache
         self._risk_ranked_context_source: Sequence[_StockSeries] | None = None

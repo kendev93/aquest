@@ -15,7 +15,7 @@ import numpy as np
 from aquest.formulas.registry import FORMULA_REGISTRY
 from aquest.market_data.adapter import BatchMarketDataAdapter
 from aquest.market_data.models import StockRef
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 from aquest.strategy_discovery.catalog import default_indicator_catalog
 from aquest.swing_research.scoring import block_permutations, effective_block_size
 from aquest.swing_research.values import custom_value_ids, display_name_for
@@ -51,7 +51,7 @@ TRADABLE_TYPES: tuple[str, ...] = ("portfolio", "condition_research", "single_st
 class FactorAttributionService:
     """Compare the winning and losing trades of one archived backtest."""
 
-    def __init__(self, adapter: BatchMarketDataAdapter, store: DuckDbMarketDataStore) -> None:
+    def __init__(self, adapter: BatchMarketDataAdapter, store: MarketDataStore) -> None:
         self._adapter = adapter
         self._store = store
 

@@ -17,7 +17,6 @@ from aquest.indicators.precompute import (
     PrecomputeCancelledError,
     should_defer_precompute,
 )
-from aquest.market_data.legacy_duckdb import duckdb
 from aquest.market_data.models import InstrumentBoard, InstrumentType
 from aquest.market_data.store import MarketDataStoreError
 from aquest.market_data.sync_call import supports_abort_check
@@ -109,7 +108,7 @@ def _with_indicator_precompute(
         return {**result, "indicator_precompute": precomputed.to_dict()}
     except PrecomputeCancelledError as exc:
         raise TaskCancelledError(str(exc)) from exc
-    except (OSError, ValueError, MarketDataStoreError, duckdb.Error):
+    except (OSError, ValueError, MarketDataStoreError):
         # Indicator materialization is derived data. A source-data import or
         # sync remains successful if warming the optional cache is unavailable.
         return {
@@ -193,7 +192,7 @@ def submit_precompute_job(
                 )
         except PrecomputeCancelledError as exc:
             raise TaskCancelledError(str(exc)) from exc
-        except (OSError, ValueError, MarketDataStoreError, duckdb.Error) as exc:
+        except (OSError, ValueError, MarketDataStoreError) as exc:
             raise TaskUserError(_storage_error_message(exc)) from exc
         return report.to_dict()
 

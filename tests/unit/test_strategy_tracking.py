@@ -18,7 +18,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 from aquest.portfolio_backtest import tracking as tracking_module
 from aquest.portfolio_backtest.auto_tracking import StrategyTrackingScheduler
 from aquest.portfolio_backtest.tracking import (
@@ -207,7 +207,7 @@ def _service(
     *,
     available_until: Any = "2026-03-02",
 ) -> StrategyTrackingService:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     latest_date = available_until if callable(available_until) else lambda: available_until
     return StrategyTrackingService(
         store=store,
@@ -216,7 +216,7 @@ def _service(
     )
 
 
-def _save(store: DuckDbMarketDataStore) -> None:
+def _save(store: MarketDataStore) -> None:
     store.save_strategy("strategy-1", name="上线策略", request=dict(_REQUEST), summary={})
 
 
@@ -245,7 +245,7 @@ def test_individual_strategy_tracking_replays_one_code_without_ranking(tmp_path:
         "start_date": "2026-02-02",
         "end_date": "2026-03-02",
     }
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.save_strategy("single-1", name="SH 600000 个股策略", request=request, summary={})
     runner = _FakeRunner(_report(tuple(100_000.0 + index * 1000 for index in range(10))))
     service = _service(tmp_path, runner)

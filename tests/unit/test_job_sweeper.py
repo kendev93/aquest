@@ -6,16 +6,16 @@ import time
 
 import pytest
 
-from aquest.market_data.store import DuckDbMarketDataStore
-from aquest.strategy_discovery.duckdb_job_store import DuckDbStrategyJobStore
+from aquest.market_data.store import MarketDataStore
 from aquest.strategy_discovery.job_sweeper import StaleJobSweeper
+from aquest.strategy_discovery.postgres_job_store import PostgresStrategyJobStore
 
 
-def _store(tmp_path) -> DuckDbStrategyJobStore:
-    return DuckDbStrategyJobStore(DuckDbMarketDataStore(tmp_path / "market.duckdb"))
+def _store(tmp_path) -> PostgresStrategyJobStore:
+    return PostgresStrategyJobStore(MarketDataStore(tmp_path / "market-db"))
 
 
-def _sweeper(jobs: DuckDbStrategyJobStore) -> StaleJobSweeper:
+def _sweeper(jobs: PostgresStrategyJobStore) -> StaleJobSweeper:
     return StaleJobSweeper(jobs, stale_after_seconds=10)
 
 

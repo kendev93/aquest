@@ -7,7 +7,7 @@ import pytest
 
 from aquest.market_data.day_format import classify_board
 from aquest.market_data.scope import InstrumentScope
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 
 
 @pytest.mark.parametrize(
@@ -52,7 +52,7 @@ def test_scope_can_select_stock_boards() -> None:
 
 
 def test_store_list_instruments_filters_by_type_and_board(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     frame = pd.DataFrame(
         {
             "date": pd.to_datetime(["2024-01-02"]),

@@ -43,14 +43,14 @@ from typing import Any, cast
 import pandas as pd
 
 from aquest.indicators.cache import IndicatorCache
-from aquest.market_data.adapter import DuckDbMarketDataAdapter
+from aquest.market_data.adapter import StoreMarketDataAdapter
 from aquest.market_data.adjustment import mark_adjusted
 from aquest.market_data.models import MarketCode
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 from aquest.portfolio_backtest.risk import _SYMBOL_RISK_FIELDS
 from aquest.portfolio_backtest.service import PortfolioBacktestService
 from aquest.strategy_pool.service import _active_candidate, _parse_rule, _pool_portfolio_config
-from aquest.strategy_pool.store import DuckDbStrategyPoolStore
+from aquest.strategy_pool.store import StrategyPoolStore
 from aquest.strategy_pool.tracking_store import PoolTrackingStore
 
 MIN_TRADES = 20
@@ -67,7 +67,7 @@ class Candidate:
     strategy: Mapping[str, object]
 
 
-def _summaries(store: DuckDbMarketDataStore) -> dict[tuple[str, str], dict[str, Any]]:
+def _summaries(store: MarketDataStore) -> dict[tuple[str, str], dict[str, Any]]:
     result: dict[tuple[str, str], dict[str, Any]] = {}
     for version in PoolTrackingStore(store).current_versions(with_candidate=False):
         if version.get("source") != "automatic":
@@ -102,9 +102,9 @@ def _strategy_from_candidate(candidate: Mapping[str, object]) -> dict[str, objec
     return strategy
 
 
-def _candidates(store: DuckDbMarketDataStore, *, objective: str, metric: str) -> list[Candidate]:
+def _candidates(store: MarketDataStore, *, objective: str, metric: str) -> list[Candidate]:
     summaries = _summaries(store)
-    pool = DuckDbStrategyPoolStore(store)
+    pool = StrategyPoolStore(store)
     found: list[Candidate] = []
     for entry in pool.list_entries():
         candidate = _active_candidate(entry, objective)
@@ -170,7 +170,7 @@ def _risk_control_usage(candidates: list[Candidate]) -> dict[str, int]:
 
 
 def _checkpoint(
-    adapter: DuckDbMarketDataAdapter, trades: list[Mapping[str, Any]]
+    adapter: StoreMarketDataAdapter, trades: list[Mapping[str, Any]]
 ) -> dict[str, Any]:
     """期初等权买入持有基准：与上一版脚本同口径，便于对照。"""
 
@@ -240,7 +240,7 @@ def _exit_breakdown(trades: tuple[Mapping[str, Any], ...]) -> dict[str, Any]:
 
 def simulate(
     *,
-    store: DuckDbMarketDataStore,
+    store: MarketDataStore,
     ranked: list[Candidate],
     objective: str,
     metric: str,
@@ -258,10 +258,9 @@ def simulate(
     # 与「从排名头部往下找第一个有信号的」等价。
     priorities = {item.symbol: float(len(universe) - index) for index, item in enumerate(universe)}
 
-    adapter = DuckDbMarketDataAdapter(store, cache_stock_reads=True)
-    cache_store = store if store.indicator_cache_backend == "sqlite" else None
+    adapter = StoreMarketDataAdapter(store, cache_stock_reads=True)
     service = PortfolioBacktestService(
-        adapter=adapter, indicator_cache=IndicatorCache(cache_store, max_memory_entries=64)
+        adapter=adapter, indicator_cache=IndicatorCache(store, max_memory_entries=64)
     )
     refs = [
         ref
@@ -355,10 +354,10 @@ def main() -> None:
     parser.add_argument("--start", default="2020-01-01")
     parser.add_argument("--min-trades", type=int, default=MIN_TRADES)
     parser.add_argument("--max-rank", type=int, default=0)
-    parser.add_argument("--database", default="/data/market/market.duckdb")
+    parser.add_argument("--database", default=None)
     args = parser.parse_args()
 
-    store = DuckDbMarketDataStore(args.database, read_only=True)
+    store = MarketDataStore(args.database, read_only=True)
     ranked = _candidates(store, objective=args.objective, metric=args.metric)
     eligible = [item for item in ranked if item.closed_trades >= args.min_trades]
     print(

@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from aquest.condition_research.resources import ResearchResourceEstimate
 from aquest.market_data.models import DataStoreStatus
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 from aquest.web.app import create_app
 
 
@@ -105,7 +105,7 @@ def wait_for_job(client: TestClient, job_id: str) -> dict[str, object]:
 
 
 def test_condition_research_job_returns_results_and_persists_history(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", bars())
     service = FakeConditionResearchService()
     app = create_app(
@@ -141,7 +141,7 @@ def test_condition_research_history_can_be_deleted_and_spares_other_types(
 ) -> None:
     """研究历史和回测共用一张表，删除必须先认类型。"""
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.save_backtest_history(
         "portfolio-1",
         backtest_type="portfolio",
@@ -232,7 +232,7 @@ def test_condition_research_api_rejects_both_rules_missing(tmp_path: Path) -> No
 def test_condition_research_api_rejects_a_run_over_the_memory_budget(tmp_path: Path) -> None:
     """预算不足时必须在创建任务前返回 422，并带上可执行的估算信息。"""
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", bars())
     app = create_app(
         market_data_store=store,
@@ -280,7 +280,7 @@ def test_recent5_window_follows_the_shared_source_not_the_local_store(tmp_path: 
     研究会静默跑在一个过期的窗口上。
     """
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", bars())
     service = FakeConditionResearchService()
     adapter = _SharedSourceAdapter(tmp_path, date(1990, 12, 19), date(2026, 9, 11))
@@ -318,7 +318,7 @@ def test_ranking_value_must_be_cross_stock_comparable(tmp_path: Path) -> None:
     request["ranking_value"] = "technical.rsi14"
     request["rank_order"] = "asc"
     request["ranking_top_n"] = 3
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", bars())
     service = FakeConditionResearchService()
     app = create_app(

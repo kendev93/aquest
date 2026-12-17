@@ -25,7 +25,7 @@ from .health import (
     HealthReport,
     build_check,
 )
-from .store_base import DEFAULT_PRICE_BASIS, _DuckDbStoreBase
+from .store_base import DEFAULT_PRICE_BASIS, _StoreBase
 
 #: 同一 (market, code, trade_date) 可能有多行（不同 price_basis、本地行压过在线行），
 #: 所有检查都只看最新的一行，否则同一天会被重复计数、前收盘价也会错位。
@@ -349,10 +349,10 @@ def _as_text(value: object) -> str | None:
     return text or None
 
 
-class DuckDbHealthStore:
+class HealthStore:
     """Read-only repository for the market-data health report."""
 
-    def __init__(self, store: _DuckDbStoreBase) -> None:
+    def __init__(self, store: _StoreBase) -> None:
         self._store = store
 
     def overview(self) -> dict[str, object]:
@@ -694,7 +694,7 @@ class DuckDbHealthStore:
 
 
 def build_report(
-    store: DuckDbHealthStore,
+    store: HealthStore,
     *,
     generated_at: str,
     duration_seconds: float,

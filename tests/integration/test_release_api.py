@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 from aquest.release_check import ReleaseChecker, ReleaseInfo
 from aquest.web.app import create_app
 
@@ -33,7 +33,7 @@ def _checker(*, calls: list[str], result: ReleaseInfo | None) -> ReleaseChecker:
 
 
 def _app(tmp_path: Path, checker: ReleaseChecker) -> TestClient:
-    store = DuckDbMarketDataStore(tmp_path / "release-api.duckdb")
+    store = MarketDataStore(tmp_path / "release-api-db")
     app = create_app(
         market_data_store=store,
         auto_sync_enabled=False,
@@ -103,7 +103,7 @@ def test_release_status_is_quiet_when_the_check_is_switched_off(
 
     monkeypatch.setattr("aquest.release_check.urlopen", refuse)
     monkeypatch.setenv("AQUEST_UPDATE_CHECK", "off")
-    store = DuckDbMarketDataStore(tmp_path / "release-off.duckdb")
+    store = MarketDataStore(tmp_path / "release-off-db")
     app = create_app(
         market_data_store=store,
         auto_sync_enabled=False,
@@ -122,7 +122,7 @@ def test_release_status_is_quiet_when_the_check_is_switched_off(
 def test_app_wiring_follows_the_switch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """装配期的默认值：不显式关掉就开着（真正的检查由后台任务做，不进测试）。"""
 
-    store = DuckDbMarketDataStore(tmp_path / "release-wiring.duckdb")
+    store = MarketDataStore(tmp_path / "release-wiring-db")
 
     monkeypatch.setenv("AQUEST_UPDATE_CHECK", "1")
     assert create_app(market_data_store=store).state.release_checker.enabled is True

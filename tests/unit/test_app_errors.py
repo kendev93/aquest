@@ -43,7 +43,7 @@ def test_message_hint_keeps_legacy_tasks_readable() -> None:
 def test_unknown_error_is_sanitized_and_carries_the_job_id() -> None:
     response = _response(
         TaskFailedError(
-            "/private/duckdb catalog SQL error: table missing",
+            "/private/postgres catalog SQL error: table missing",
             error_code="kernel_error",
             job_id="job-3",
         )

@@ -141,7 +141,7 @@ def test_worker_returns_none_when_no_job_is_queued(tmp_path) -> None:
 def test_worker_survives_a_transient_claim_failure(tmp_path) -> None:
     """A failed poll must not end the worker process.
 
-    The backend restarts holding the DuckDB write lock for a moment; claim
+    The backend restarts holding the PostgreSQL write lock for a moment; claim
     raises then. Letting that escape killed the worker, so every queued
     backtest sat unclaimed until Docker restarted the container.
     """
@@ -201,7 +201,7 @@ def test_worker_continues_when_a_transient_progress_update_fails(tmp_path) -> No
 
 def test_worker_throttles_bursty_progress_updates(tmp_path) -> None:
     """逐 trial 的进度回调必须被时间节流：单股重跑没有池协调器，不节流会退
-    化成每 trial 一次 HTTP + 后端 DuckDB 写，实测把寻优拖慢约 4 倍。"""
+    化成每 trial 一次 HTTP + 后端 PostgreSQL 写，实测把寻优拖慢约 4 倍。"""
 
     class BurstProgressService:
         def __init__(self, bursts: int) -> None:

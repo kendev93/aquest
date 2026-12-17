@@ -122,7 +122,7 @@ function buildPayload(): FactorAttributionPayload {
 }
 
 function apiMessage(error: unknown): string {
-  return describeError(error, { fallback: '因子归因失败，请检查本地 DuckDB 数据和配置后重试。' })
+  return describeError(error, { fallback: '因子归因失败，请检查本地 PostgreSQL 数据和配置后重试。' })
 }
 
 async function submit(): Promise<void> {

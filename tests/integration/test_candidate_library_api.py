@@ -1,7 +1,7 @@
 """候选库端点：入库 → 表态 → 显式发布（且发布后仍是离线的）。
 
 集成层只盯契约：状态码、以及「发布出来的策略没有上线」这条承诺在真实 HTTP +
-真实 duckdb 下依然成立。
+真实 postgres 下依然成立。
 """
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ from typing import Any
 from fastapi.testclient import TestClient
 
 from aquest.candidate_library.service import CandidateLibraryService
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 from aquest.web.app import create_app
 
 _CONDITION = {"left_value": "technical.bias20", "operator": "lte", "right_constant": -5.0}
@@ -65,8 +65,8 @@ _CANDIDATE: dict[str, Any] = {
 }
 
 
-def _store(tmp_path) -> DuckDbMarketDataStore:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+def _store(tmp_path) -> MarketDataStore:
+    store = MarketDataStore(tmp_path / "market-db")
     store.save_backtest_history(
         "study-1",
         backtest_type="condition_research",
@@ -78,7 +78,7 @@ def _store(tmp_path) -> DuckDbMarketDataStore:
     return store
 
 
-def _client(store: DuckDbMarketDataStore) -> TestClient:
+def _client(store: MarketDataStore) -> TestClient:
     return TestClient(
         create_app(
             market_data_store=store,

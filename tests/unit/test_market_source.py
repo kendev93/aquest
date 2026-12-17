@@ -7,7 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from aquest.market_data.models import DataStoreStatus
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 from aquest.web.market_source import resolve_market_status
 
 
@@ -37,7 +37,7 @@ def _request(store: object, adapter: object | None) -> SimpleNamespace:
 
 
 def test_resolve_market_status_prefers_the_adapter(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     adapter_status = _status(str(tmp_path / "adapter.db"), date(1990, 12, 19), date(2026, 9, 11))
 
     resolved = resolve_market_status(_request(store, _Adapter(adapter_status)))
@@ -46,16 +46,16 @@ def test_resolve_market_status_prefers_the_adapter(tmp_path: Path) -> None:
 
 
 def test_resolve_market_status_falls_back_to_the_local_store(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
 
     resolved = resolve_market_status(_request(store, None))
 
-    assert resolved.database_path == str(tmp_path / "market.duckdb")
+    assert resolved.database_path == str(tmp_path / "market-db")
 
 
 def test_resolve_market_status_ignores_adapters_without_status(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
 
     resolved = resolve_market_status(_request(store, SimpleNamespace()))
 
-    assert resolved.database_path == str(tmp_path / "market.duckdb")
+    assert resolved.database_path == str(tmp_path / "market-db")

@@ -71,7 +71,7 @@ describe('MarketDataPage', () => {
       mount_hint: '后端运行在容器里，需要先挂载。',
     })
     vi.mocked(marketApi.fetchStoreStatus).mockResolvedValue({
-      database_path: '/data/market/market.duckdb',
+      database_path: '/data/market/aquest-primary',
       schema_version: 1,
       instrument_count: 2,
       bar_count: 580,
@@ -139,7 +139,7 @@ describe('MarketDataPage', () => {
 
   it('shows the stored trading calendar and the latest automatic session check', async () => {
     vi.mocked(marketApi.fetchStoreStatus).mockResolvedValueOnce({
-      database_path: '/data/market/market.duckdb',
+      database_path: '/data/market/aquest-primary',
       schema_version: 18,
       instrument_count: 2,
       bar_count: 580,
@@ -165,7 +165,7 @@ describe('MarketDataPage', () => {
 
   it('shows the simulation benchmark coverage and the last sync outcome', async () => {
     vi.mocked(marketApi.fetchStoreStatus).mockResolvedValueOnce({
-      database_path: '/data/market/market.duckdb',
+      database_path: '/data/market/aquest-primary',
       schema_version: 18,
       instrument_count: 2,
       bar_count: 580,
@@ -202,7 +202,7 @@ describe('MarketDataPage', () => {
   it('marks a failed benchmark sync and a stale benchmark on the market page', async () => {
     // 上游断连时基准停在旧日期，失败提示必须常驻；只写任务结果的话下一次成功就看不见了。
     vi.mocked(marketApi.fetchStoreStatus).mockResolvedValueOnce({
-      database_path: '/data/market/market.duckdb',
+      database_path: '/data/market/aquest-primary',
       schema_version: 18,
       instrument_count: 2,
       bar_count: 580,
@@ -238,7 +238,7 @@ describe('MarketDataPage', () => {
 
   it('shows the persisted trading-calendar session used by automatic sync', async () => {
     vi.mocked(marketApi.fetchStoreStatus).mockResolvedValueOnce({
-      database_path: '/data/market/market.duckdb',
+      database_path: '/data/market/aquest-primary',
       schema_version: 1,
       instrument_count: 2,
       bar_count: 580,
@@ -269,7 +269,7 @@ describe('MarketDataPage', () => {
     // 日历表的时间列是 UTC-naive（容器时区 UTC），而日历只在自动同步收盘后被写。
     // 不格式化、不解释，看着就是"日期错了"。
     vi.mocked(marketApi.fetchStoreStatus).mockResolvedValueOnce({
-      database_path: '/data/market/market.duckdb',
+      database_path: '/data/market/aquest-primary',
       schema_version: 1,
       instrument_count: 2,
       bar_count: 580,
@@ -805,7 +805,7 @@ describe('MarketDataPage', () => {
     try {
       vi.mocked(marketApi.fetchStoreStatus)
         .mockResolvedValueOnce({
-          database_path: '/data/market/market.duckdb',
+          database_path: '/data/market/aquest-primary',
           schema_version: 5,
           instrument_count: 2,
           bar_count: 580,
@@ -817,7 +817,7 @@ describe('MarketDataPage', () => {
           auto_sync_interval_seconds: 900,
         })
         .mockResolvedValue({
-          database_path: '/data/market/market.duckdb',
+          database_path: '/data/market/aquest-primary',
           schema_version: 5,
           instrument_count: 2,
           bar_count: 580,
@@ -866,7 +866,7 @@ describe('MarketDataPage', () => {
     const wrapper = mountPage()
     await flushPromises()
     wrapper.unmount()
-    release({ database_path: '/data/market/market.duckdb', schema_version: 1, instrument_count: 0, bar_count: 0, data_start: null, data_end: null, last_online_sync_at: null })
+    release({ database_path: '/data/market/aquest-primary', schema_version: 1, instrument_count: 0, bar_count: 0, data_start: null, data_end: null, last_online_sync_at: null })
     await flushPromises()
     expect(marketApi.fetchLocalInstruments).not.toHaveBeenCalled()
   })

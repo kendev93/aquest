@@ -1,4 +1,4 @@
-"""Batch-import TongDaXin ``.day`` files into the local DuckDB store.
+"""Batch-import TongDaXin ``.day`` files into the local market store.
 
 The online sync path owns discovery and incremental updates; this module is the
 counterpart for a full local refresh: the user downloads the daily files from

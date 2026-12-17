@@ -5,13 +5,13 @@ from datetime import date, timedelta
 
 import pytest
 
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 from aquest.market_data.sync_session import shanghai_now
-from aquest.strategy_discovery.duckdb_job_store import (
-    MAX_CLAIM_REQUEUES,
-    DuckDbStrategyJobStore,
-)
 from aquest.strategy_discovery.job_store import StrategyJobStore
+from aquest.strategy_discovery.postgres_job_store import (
+    MAX_CLAIM_REQUEUES,
+    PostgresStrategyJobStore,
+)
 
 
 def _weekdays(start: date, count: int) -> list[str]:
@@ -24,11 +24,11 @@ def _weekdays(start: date, count: int) -> list[str]:
     return days
 
 
-def _store(tmp_path) -> DuckDbStrategyJobStore:
-    return DuckDbStrategyJobStore(DuckDbMarketDataStore(tmp_path / "market.duckdb"))
+def _store(tmp_path) -> PostgresStrategyJobStore:
+    return PostgresStrategyJobStore(MarketDataStore(tmp_path / "market-db"))
 
 
-def test_duckdb_job_store_persists_lifecycle_across_instances(tmp_path) -> None:
+def test_postgres_job_store_persists_lifecycle_across_instances(tmp_path) -> None:
     first = _store(tmp_path)
     first.create(
         "job-1",
@@ -66,7 +66,7 @@ def test_duckdb_job_store_persists_lifecycle_across_instances(tmp_path) -> None:
     assert restarted.read_result("job-1") == {"history_id": "job-1"}
 
 
-def test_duckdb_job_store_claim_is_exclusive_and_worker_owned(tmp_path) -> None:
+def test_postgres_job_store_claim_is_exclusive_and_worker_owned(tmp_path) -> None:
     first = _store(tmp_path)
     second = _store(tmp_path)
     first.create("job-1", operation="replay", payload={}, description="复核")
@@ -81,35 +81,7 @@ def test_duckdb_job_store_claim_is_exclusive_and_worker_owned(tmp_path) -> None:
     assert state["progress"] == 0.5
 
 
-def test_polling_job_metadata_uses_read_only_connections(tmp_path, monkeypatch) -> None:
-    """轮询任务的读必须走只读快路径：独占打开会与研究进程互相顶死。
-
-    只读打开被打回时会退回读写（见 `test_job_store_reads_survive_a_refused_read_only_open`），
-    所以这里盯的是 `_open` 的实参而不是 `_connect`：正常路径上一条读写连接都不该开。
-    """
-
-    market_store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
-    store = DuckDbStrategyJobStore(market_store)
-    store.create(
-        "job-read", operation="market_strategy_pool", payload={"mode": "full"}, description="策略池"
-    )
-    calls: list[bool] = []
-    open_connection = market_store._open
-
-    def track_open(*, read_only: bool):
-        calls.append(read_only)
-        return open_connection(read_only=read_only)
-
-    monkeypatch.setattr(market_store, "_open", track_open)
-
-    assert store.read_request("job-read") is not None
-    assert store.read_state("job-read") is not None
-    assert store.recover_stale_running(stale_after_seconds=120) == []
-
-    assert calls == [True, True, True]
-
-
-def test_duckdb_job_store_cancel_heartbeat_and_stale_recovery(tmp_path) -> None:
+def test_postgres_job_store_cancel_heartbeat_and_stale_recovery(tmp_path) -> None:
     store = _store(tmp_path)
     store.create("job-1", operation="discovery", payload={}, description="实验")
     assert store.claim_next("worker-a") == "job-1"
@@ -221,7 +193,7 @@ def test_cancel_requested_before_atomic_completion_wins_and_discards_result(tmp_
     assert store.read_result("job-final-race") is None
 
 
-def test_duckdb_job_store_imports_all_legacy_states_idempotently(tmp_path) -> None:
+def test_postgres_job_store_imports_all_legacy_states_idempotently(tmp_path) -> None:
     legacy = StrategyJobStore(tmp_path / "legacy-jobs")
     legacy.create("queued", operation="discovery", payload={"a": 1}, description="排队")
     legacy.create("running", operation="refinement", payload={"b": 2}, description="运行")
@@ -251,7 +223,7 @@ def test_duckdb_job_store_imports_all_legacy_states_idempotently(tmp_path) -> No
     assert target.read_state("cancelled")["cancel_requested"] is True
 
 
-def test_duckdb_job_store_rejects_invalid_job_ids_and_legacy_json(tmp_path) -> None:
+def test_postgres_job_store_rejects_invalid_job_ids_and_legacy_json(tmp_path) -> None:
     store = _store(tmp_path)
     with pytest.raises(ValueError, match="任务 ID"):
         store.create("../outside", operation="discovery", payload={}, description="实验")
@@ -303,7 +275,7 @@ def test_market_pool_history_keeps_running_research_above_tracking_noise(tmp_pat
 
 
 def _finish_pool_job(
-    store: DuckDbStrategyJobStore,
+    store: PostgresStrategyJobStore,
     job_id: str,
     *,
     mode: str,
@@ -672,8 +644,8 @@ def test_latest_full_research_payload_uses_the_last_successful_manual_full_job(t
 
 
 def test_signal_days_backfills_result_flag_for_existing_database(tmp_path) -> None:
-    market = DuckDbMarketDataStore(tmp_path / "market.duckdb")
-    jobs = DuckDbStrategyJobStore(market)
+    market = MarketDataStore(tmp_path / "market-db")
+    jobs = PostgresStrategyJobStore(market)
     payload = {"mode": "signals", "as_of_date": "2026-09-01"}
     for job_id in ("saved", "pruned"):
         jobs.create(
@@ -705,7 +677,7 @@ def test_worker_writes_are_rejected_when_owner_changed_after_the_read(
     with jobs._transaction() as connection:  # noqa: SLF001 - 模拟并发接管
         connection.execute("UPDATE strategy_jobs SET worker_id = 'worker-b' WHERE job_id = 'job-1'")
 
-    original_select = DuckDbStrategyJobStore._select_state
+    original_select = PostgresStrategyJobStore._select_state
 
     def stale_select(self, connection, job_id):
         row = original_select(self, connection, job_id)
@@ -713,7 +685,7 @@ def test_worker_writes_are_rejected_when_owner_changed_after_the_read(
             return None
         return (row[0], row[1], row[2], "worker-a", row[4])
 
-    monkeypatch.setattr(DuckDbStrategyJobStore, "_select_state", stale_select)
+    monkeypatch.setattr(PostgresStrategyJobStore, "_select_state", stale_select)
 
     with pytest.raises(ValueError, match="owner"):
         jobs.update_from_worker("job-1", "worker-a", phase="late")

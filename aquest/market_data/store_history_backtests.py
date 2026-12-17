@@ -7,13 +7,12 @@ import math
 from collections.abc import Iterable, Mapping
 from datetime import datetime
 
-from aquest.market_data.legacy_duckdb import duckdb
-
+from .postgres_state import PostgresStateSession
 from .store_base import (
     _BACKTEST_HISTORY_TYPES,
     BACKTEST_HISTORY_LIMIT,
-    _DuckDbStoreBase,
     _now,
+    _StoreBase,
 )
 from .store_history_common import (
     _BACKTEST_HISTORY_FULL_COLUMNS,
@@ -28,7 +27,7 @@ from .store_history_common import (
 
 
 class BacktestHistoryMixin:
-    _store: _DuckDbStoreBase
+    _store: _StoreBase
 
     def save_backtest_history(
         self,
@@ -291,7 +290,7 @@ class BacktestHistoryMixin:
         """Read several complete snapshots in one connection, in the given order.
 
         对比要一次性取 2~5 条完整结果（曲线只在 result_json 里），逐条开连接会
-        把 DuckDB 的连接开销乘以条目数，而它们本来就是同一次点击要用的数据。
+        把每次读会话的连接开销乘以条目数，而它们本来就是同一次点击要用的数据。
         """
 
         ids: list[str] = []
@@ -318,11 +317,8 @@ class BacktestHistoryMixin:
         return records
 
     def _history_instrument_names(
-        self, connection: duckdb.DuckDBPyConnection
+        self, connection: PostgresStateSession
     ) -> dict[tuple[str, str], str]:
-        if self._store.postgres_history_enabled:
-            with self._store.read_session() as market:
-                return _instrument_name_map(market)
         return _instrument_name_map(connection)
 
     def delete_backtest_history(self, history_id: str) -> bool:

@@ -12,7 +12,7 @@ from collections.abc import Sequence
 from datetime import date
 from typing import Protocol
 
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 
 #: 前复权含分红再投资，口径接近沪深300全收益，仍扣 ETF 管理费与跟踪误差。
 BENCHMARK_SYMBOL = "510300"
@@ -39,7 +39,7 @@ class BenchmarkSyncError(RuntimeError):
 
 
 def refresh_benchmark_bars(
-    store: DuckDbMarketDataStore,
+    store: MarketDataStore,
     fetcher: BenchmarkFetcher,
     *,
     today: date,

@@ -155,7 +155,7 @@ describe('StrategyPoolPage', () => {
     vi.mocked(api.fetchStrategyPoolEntries).mockResolvedValue([entry('600000', 0.24), entry('600001', 0.12)])
     vi.mocked(api.fetchStrategyPoolJobs).mockResolvedValue([{ job_id:'signal-1',mode:'signals',status:'completed',objective:'annual_return',dual_objectives:true,created_at:Date.now()/1000 }])
     vi.mocked(marketDataApi.fetchStoreStatus).mockResolvedValue({
-      database_path: 'market.duckdb',
+      database_path: 'aquest-primary',
       schema_version: 1,
       instrument_count: 2,
       bar_count: 300,
@@ -1541,7 +1541,7 @@ describe('StrategyPoolPage', () => {
   it('does not rescan on page entry when data and selected strategies match the saved signal scan', async () => {
     window.localStorage.setItem('aquest.strategy-pool.objective', 'annual_return')
     vi.mocked(marketDataApi.fetchStoreStatus).mockResolvedValueOnce({
-      database_path: 'market.duckdb',
+      database_path: 'aquest-primary',
       schema_version: 1,
       instrument_count: 2,
       bar_count: 300,
@@ -1659,7 +1659,7 @@ describe('StrategyPoolPage', () => {
   it('does not repeat the same-day scan when local market data changes', async () => {
     window.localStorage.setItem('aquest.strategy-pool.objective', 'annual_return')
     vi.mocked(marketDataApi.fetchStoreStatus).mockResolvedValueOnce({
-      database_path: 'market.duckdb',
+      database_path: 'aquest-primary',
       schema_version: 1,
       instrument_count: 2,
       bar_count: 301,
@@ -2171,7 +2171,7 @@ describe('StrategyPoolPage', () => {
     vi.useFakeTimers()
     vi.mocked(api.fetchStrategyPoolJobs).mockResolvedValue([])
     vi.mocked(api.getStrategyPoolJob)
-      .mockRejectedValueOnce(new ApiError('DuckDB 暂时被占用', 503))
+      .mockRejectedValueOnce(new ApiError('PostgreSQL 暂时被占用', 503))
       .mockResolvedValueOnce({
         job_id: 'signal-1',
         status: 'completed',

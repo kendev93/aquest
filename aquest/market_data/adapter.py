@@ -1,4 +1,4 @@
-"""DuckDB-backed adapter consumed by screening, charting, and backtesting."""
+"""Store-backed adapter consumed by screening, charting, and backtesting."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ import pandas as pd
 
 from .adjustment import CorporateAction
 from .models import InstrumentBoard, InstrumentType, MarketCode, StockRef
-from .store import DuckDbMarketDataStore
+from .store import MarketDataStore
 from .store_bars import corporate_actions_from_frame
 
 _CODE_PATTERN = re.compile(r"^\d{6}$")
@@ -91,10 +91,10 @@ class BatchMarketDataAdapter(MarketDataAdapter, Protocol):
     ) -> int: ...
 
 
-class DuckDbMarketDataAdapter:
+class StoreMarketDataAdapter:
     """Expose the repository shape expected by existing domain services."""
 
-    def __init__(self, store: DuckDbMarketDataStore, *, cache_stock_reads: bool = False) -> None:
+    def __init__(self, store: MarketDataStore, *, cache_stock_reads: bool = False) -> None:
         self._store = store
         self._cache_stock_reads = cache_stock_reads
         self._stock_read_cache = local()

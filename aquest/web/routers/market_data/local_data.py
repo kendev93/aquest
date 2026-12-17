@@ -13,7 +13,6 @@ from fastapi import APIRouter, Query, Request, status
 from fastapi import Path as PathParameter
 from fastapi.responses import JSONResponse
 
-from aquest.market_data.legacy_duckdb import duckdb
 from aquest.market_data.service import ChartPeriod
 from aquest.market_data.store import MarketDataStoreError
 
@@ -35,7 +34,7 @@ def _invalid_request(exc: ValueError) -> JSONResponse:
 
 
 def _unavailable(exc: BaseException) -> JSONResponse:
-    """IO / DuckDB 故障是服务端问题：记日志，但不要回显路径或 SQL。"""
+    """IO / 数据库故障是服务端问题：记日志，但不要回显路径或 SQL。"""
 
     logger.exception("读取本地行情失败", exc_info=exc)
     return JSONResponse(
@@ -62,7 +61,7 @@ def local_instruments(
         )
     except ValueError as exc:
         return _invalid_request(exc)
-    except (OSError, MarketDataStoreError, duckdb.Error) as exc:
+    except (OSError, MarketDataStoreError) as exc:
         return _unavailable(exc)
     payload = result.to_dict()
     return {
@@ -111,6 +110,6 @@ def local_market_bars(
             )
     except ValueError as exc:
         return _invalid_request(exc)
-    except (OSError, MarketDataStoreError, duckdb.Error) as exc:
+    except (OSError, MarketDataStoreError) as exc:
         return _unavailable(exc)
     return {"data": result.to_dict()}

@@ -158,7 +158,7 @@ function buildPayload(): FactorTestPayload {
 }
 
 function apiMessage(error: unknown): string {
-  return describeError(error, { fallback: '因子检验失败，请检查本地 DuckDB 数据和配置后重试。' })
+  return describeError(error, { fallback: '因子检验失败，请检查本地 PostgreSQL 数据和配置后重试。' })
 }
 
 async function submit(): Promise<void> {
@@ -439,7 +439,7 @@ onMounted(async () => {
                 <input id="factor-limit-stocks" v-model.number="form.limitStocks" data-testid="factor-limit-stocks" type="number" min="1" step="50" placeholder="留空=全部">
               </div>
             </div>
-            <DateRangeSelector v-model="dateRange" prefix="factor" testid="factor-date-range" helper="读取本地 DuckDB 已导入的日线。区间越长、股票越多、指标越多，面板越大——跑不动时先减指标数。" />
+            <DateRangeSelector v-model="dateRange" prefix="factor" testid="factor-date-range" helper="读取本地 PostgreSQL 已导入的日线。区间越长、股票越多、指标越多，面板越大——跑不动时先减指标数。" />
             <p v-if="errors.startDate" class="field-error">{{ errors.startDate }}</p>
             <p v-if="errors.endDate" class="field-error">{{ errors.endDate }}</p>
             <p v-if="errors.limitStocks" class="field-error">{{ errors.limitStocks }}</p>

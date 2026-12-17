@@ -114,7 +114,7 @@ describe('api client', () => {
 })
 
 describe('describeError', () => {
-  const fallback = '组合回测失败，请检查本地 DuckDB 数据和配置后重试。'
+  const fallback = '组合回测失败，请检查本地 PostgreSQL 数据和配置后重试。'
 
   it('passes backend messages through and hides local exception text by default', () => {
     expect(describeError(new ErrorClass('标的代码不能为空', 422), { fallback })).toBe('标的代码不能为空')

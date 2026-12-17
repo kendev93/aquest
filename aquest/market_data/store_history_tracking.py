@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Iterable, Mapping
 
-from .store_base import _DuckDbStoreBase, _now
+from .store_base import _now, _StoreBase
 from .store_history_common import (
     _STRATEGY_COLUMNS,
     SAVED_STRATEGY_TABLE,
@@ -25,7 +25,7 @@ from .store_history_strategies import StrategyHistoryMixin
 
 
 class StrategyTrackingHistoryMixin(StrategyHistoryMixin):
-    _store: _DuckDbStoreBase
+    _store: _StoreBase
 
     def start_strategy_tracking(
         self,

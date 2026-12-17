@@ -8,7 +8,7 @@
 
 Use Python 3.14 and Node 22.22+ (CI tests the Python version and the Node major pinned in `Dockerfile`, currently 3.14 and 26; `web-ui` engines enforces the floor). For local development, install dependencies with `python -m pip install -e ".[dev,catalog]"`. Docker and CI install the lock with `python -m pip install --require-hashes -r requirements.txt`. Maintain direct runtime constraints in `requirements.in` and regenerate the lock under Python 3.14 with pip-tools; the `requirements.txt` currently in tree was still compiled under 3.12 and installs unchanged on 3.14 (the image build resolved cp314 wheels), so regenerate it before leaning on 3.14-specific picks. Run the API with `uvicorn aquest.web.app:app --reload --host 127.0.0.1 --port 8123` (or `aquest --reload`). Start the UI with `cd web-ui && npm ci && npm run dev`.
 
-Use `sh scripts/verify_ci.sh python` for pytest with coverage, Ruff, and mypy; use `frontend` for Vitest, type checking, build, and Playwright E2E; use `docker` for Compose and image checks. `sh scripts/verify_ci.sh` runs the full CI set. These commands require dependencies to be installed first.
+Use `sh scripts/verify_ci.sh python` for pytest with coverage, Ruff, and mypy; use `frontend` for Vitest, type checking, build, and Playwright E2E; use `docker` for Compose and image checks. `sh scripts/verify_ci.sh` runs the full CI set. These commands require dependencies to be installed first. Backend tests require PostgreSQL: set `AQUEST_TEST_POSTGRES_DSN` to a disposable database (CI provides a `postgres` service); when `build/desktop/postgres` exists locally, the pytest fixture starts an embedded server automatically.
 
 Verification and committing are separate steps: a passing scope writes a stamp under `.git/aquest-verify/` keyed by the HEAD tree plus interpreter version, so `git push` re-runs the Python suite only when the content being pushed actually changed (retrying a failed push is instant). Use `AQUEST_VERIFY_FORCE=1 git push` to force a re-run; never disable the hooks with `--no-verify`.
 
@@ -22,4 +22,4 @@ Use short typed commit prefixes, for example `feat:`, `fix:`, `refactor:`, `test
 
 ## Configuration and Data Safety
 
-Use `.env.example` as the configuration reference. Never commit credentials, local DuckDB files, imported market data, caches, or generated build output. For schema changes, document migration and backup implications and add regression coverage.
+Use `.env.example` as the configuration reference. Never commit credentials, local database files, imported market data, caches, or generated build output. For schema changes, document migration and backup implications and add regression coverage.

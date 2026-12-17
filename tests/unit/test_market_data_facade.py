@@ -4,9 +4,9 @@ import aquest.market_data as market_data
 
 
 def test_package_facade_resolves_public_exports() -> None:
-    from aquest.market_data import DuckDbMarketDataStore, StockRef
+    from aquest.market_data import MarketDataStore, StockRef
 
-    assert DuckDbMarketDataStore.__module__ == "aquest.market_data.store"
+    assert MarketDataStore.__module__ == "aquest.market_data.store"
     assert StockRef.__module__ == "aquest.market_data.models"
 
 

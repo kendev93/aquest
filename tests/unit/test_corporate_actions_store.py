@@ -13,7 +13,7 @@ import pandas as pd
 import pytest
 
 from aquest.market_data.adjustment import CorporateAction, compute_factor_ratio
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 from aquest.market_data.store_bars import corporate_actions_from_frame
 
 
@@ -45,8 +45,8 @@ def action(
     )
 
 
-def store_at(tmp_path: Path) -> DuckDbMarketDataStore:
-    return DuckDbMarketDataStore(tmp_path / "market.duckdb")
+def store_at(tmp_path: Path) -> MarketDataStore:
+    return MarketDataStore(tmp_path / "market-db")
 
 
 def test_actions_round_trip_with_all_fields(tmp_path: Path) -> None:

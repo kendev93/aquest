@@ -13,8 +13,8 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from aquest.formulas.registry import FORMULA_REGISTRY
-from aquest.market_data.legacy_duckdb import duckdb
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.postgres_state import PostgresStateSession
+from aquest.market_data.store import MarketDataStore
 
 # Strategy signatures describe trading intent and remain stable across replay fixes. Snapshot
 # engines version the serialized simulation semantics independently so old checkpoints rebuild.
@@ -155,7 +155,7 @@ def launch_day() -> date:
     return datetime.now(timezone.utc).astimezone(ZoneInfo("Asia/Shanghai")).date()
 
 
-def launch_data_date(store: DuckDbMarketDataStore, market: str, code: str) -> str | None:
+def launch_data_date(store: MarketDataStore, market: str, code: str) -> str | None:
     """该标的上线窗口第一天的最后一根已完成日线。
 
     必须在写事务**之外**查：`daily_bars` 现在是 4.8 GB 的表，而这条 `MAX(trade_date)`
@@ -175,7 +175,7 @@ def launch_data_date(store: DuckDbMarketDataStore, market: str, code: str) -> st
 
 
 def launch_data_dates(
-    store: DuckDbMarketDataStore, symbols: Sequence[tuple[str, str]]
+    store: MarketDataStore, symbols: Sequence[tuple[str, str]]
 ) -> dict[tuple[str, str], str | None]:
     """批量版：一次分组查询算出很多只标的的上线首日，口径与逐只查询一致。"""
 
@@ -203,12 +203,12 @@ def launch_data_dates(
 
 
 class PoolTrackingStore:
-    def __init__(self, store: DuckDbMarketDataStore):
+    def __init__(self, store: MarketDataStore):
         self.store = store
 
     @staticmethod
     def _refresh_candidate_json(
-        connection: duckdb.DuckDBPyConnection,
+        connection: PostgresStateSession,
         version_id: str,
         candidate_json: str,
     ) -> None:
@@ -219,7 +219,7 @@ class PoolTrackingStore:
 
     @staticmethod
     def _sync_version(
-        connection: duckdb.DuckDBPyConnection,
+        connection: PostgresStateSession,
         known: MutableMapping[tuple[str, str, str, str], tuple[str, str, str]] | None,
         *,
         market: str,
@@ -300,7 +300,7 @@ class PoolTrackingStore:
 
     @staticmethod
     def sync_entry(
-        connection: duckdb.DuckDBPyConnection,
+        connection: PostgresStateSession,
         market: str,
         code: str,
         now: str | None = None,
@@ -413,7 +413,7 @@ class PoolTrackingStore:
                         )
 
     @staticmethod
-    def archive_all(connection: duckdb.DuckDBPyConnection) -> None:
+    def archive_all(connection: PostgresStateSession) -> None:
         connection.execute(
             "UPDATE pool_tracking_versions SET is_current=FALSE, stopped_at=? WHERE is_current",
             [datetime.now(timezone.utc).isoformat()],
@@ -473,7 +473,7 @@ class PoolTrackingStore:
                 + suffix,
                 args or [],
             )
-            columns = [item[0] for item in cursor.description]
+            columns = [item[0] for item in cursor.description or ()]
             rows = cursor.fetchall()
         result = []
         for row in rows:
@@ -662,7 +662,7 @@ class PoolTrackingStore:
         # 快照块在回放进程里已经压好；这里只做 base64 解码与摘要序列化（摘要只有 KB 级）。
         prepared = [(_decode_blob(blob), dumps(dict(summary))) for _, _, blob, summary in items]
         saved: list[bool] = []
-        row_lock = " ORDER BY version_id FOR UPDATE" if self.store.postgres_state_enabled else ""
+        row_lock = " ORDER BY version_id FOR UPDATE"
         with self.store.state_write_transaction(operation="批量跟踪快照") as connection:
             rows = connection.execute(
                 "SELECT version_id, signature, is_current, summary_json "

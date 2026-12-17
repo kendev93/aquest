@@ -9,9 +9,9 @@ import numpy as np
 import pandas as pd
 
 from aquest.individual_research.service import InsufficientResearchHistoryError
-from aquest.market_data.adapter import DuckDbMarketDataAdapter
+from aquest.market_data.adapter import StoreMarketDataAdapter
 from aquest.market_data.models import StockRef
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 from aquest.market_data.store_base import MarketDataStoreError
 from aquest.screening.rules import RuleGroup
 from aquest.strategy_pool import service as pool_service
@@ -22,7 +22,7 @@ from aquest.strategy_pool.service import (
     RESEARCH_WARMUP_BARS,
     MarketStrategyPoolService,
 )
-from aquest.strategy_pool.store import DuckDbStrategyPoolStore
+from aquest.strategy_pool.store import StrategyPoolStore
 
 
 class FakeIndividualResearchService:
@@ -123,11 +123,11 @@ def _bars(start: str, count: int) -> pd.DataFrame:
 def test_full_pool_research_splits_each_symbol_and_saves_each_symbol_incrementally(
     tmp_path,
 ) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", _bars("2020-01-01", 60))
     store.replace_local_bars("SZ", "000001", "stock", _bars("2020-01-11", 50))
-    adapter = DuckDbMarketDataAdapter(store)
-    pool_store = DuckDbStrategyPoolStore(store)
+    adapter = StoreMarketDataAdapter(store)
+    pool_store = StrategyPoolStore(store)
     pool_store.initialize()
     pool_store.set_manual_override(
         "SH",
@@ -250,11 +250,11 @@ def test_late_listed_entries_warm_up_from_their_own_bars_and_invalidate_old_wind
     不再给 2016 后上市的标的单独挂指纹后缀。
     """
 
-    store = DuckDbMarketDataStore(tmp_path / "warmup-window.duckdb")
+    store = MarketDataStore(tmp_path / "warmup-window-db")
     store.replace_local_bars("SH", "600000", "stock", _bars("2015-01-01", 40))
     store.replace_local_bars("SZ", "000001", "stock", _bars("2020-01-01", 40))
-    adapter = DuckDbMarketDataAdapter(store)
-    pool_store = DuckDbStrategyPoolStore(store)
+    adapter = StoreMarketDataAdapter(store)
+    pool_store = StrategyPoolStore(store)
     pool_store.initialize()
     individual = FakeIndividualResearchService()
     service = MarketStrategyPoolService(
@@ -302,10 +302,10 @@ def test_late_listed_entries_warm_up_from_their_own_bars_and_invalidate_old_wind
 def test_full_period_replay_uses_the_effective_warmup_start(tmp_path) -> None:
     """研究服务后移了起点后，池里的全区间回测不能又回到上市首日。"""
 
-    store = DuckDbMarketDataStore(tmp_path / "warmup-full-period.duckdb")
+    store = MarketDataStore(tmp_path / "warmup-full-period-db")
     store.replace_local_bars("SH", "600000", "stock", _bars("2020-01-01", 60))
-    adapter = DuckDbMarketDataAdapter(store)
-    pool_store = DuckDbStrategyPoolStore(store)
+    adapter = StoreMarketDataAdapter(store)
+    pool_store = StrategyPoolStore(store)
     pool_store.initialize()
 
     class WarmStartFake(FakeIndividualResearchService):
@@ -500,10 +500,10 @@ def test_full_research_prescan_keeps_recheck_due_ready_entry_in_queue(tmp_path) 
     就永远轮不到——这里端到端验证它会重新寻优，且进度总数把它计入队列。
     """
 
-    store = DuckDbMarketDataStore(tmp_path / "recheck-prescan.duckdb")
+    store = MarketDataStore(tmp_path / "recheck-prescan-db")
     store.replace_local_bars("SH", "600000", "stock", _bars("2020-01-01", 60))
-    adapter = DuckDbMarketDataAdapter(store)
-    pool_store = DuckDbStrategyPoolStore(store)
+    adapter = StoreMarketDataAdapter(store)
+    pool_store = StrategyPoolStore(store)
     pool_store.initialize()
     individual = FakeIndividualResearchService()
     service = MarketStrategyPoolService(
@@ -582,10 +582,10 @@ def test_weak_strategy_re_research_keeps_old_candidate_when_new_result_is_empty(
                 result["results_by_sharpe"] = []
             return result
 
-    store = DuckDbMarketDataStore(tmp_path / "recheck-keep.duckdb")
+    store = MarketDataStore(tmp_path / "recheck-keep-db")
     store.replace_local_bars("SH", "600000", "stock", _bars("2020-01-01", 60))
-    adapter = DuckDbMarketDataAdapter(store)
-    pool_store = DuckDbStrategyPoolStore(store)
+    adapter = StoreMarketDataAdapter(store)
+    pool_store = StrategyPoolStore(store)
     pool_store.initialize()
     individual = EmptyOnRecheckService()
     service = MarketStrategyPoolService(
@@ -970,14 +970,14 @@ def test_full_research_defers_insufficient_history_to_a_scheduled_date(tmp_path)
     进度条 100% 而「已完成」只有几十，用户以为任务没干活。
     """
 
-    store = DuckDbMarketDataStore(tmp_path / "insufficient-history.duckdb")
+    store = MarketDataStore(tmp_path / "insufficient-history-db")
     # 老标的：上市跨度已经够两年，研究却仍切不出三段 → 走 30 天节奏。
     bars = _bars("2015-01-01", 40)
     store.replace_local_bars("SH", "600000", "stock", bars)
     # 新标的：首根日线起不满两年（268 根预热 + 一年样本）→ 能算出确切的重算日子。
     store.replace_local_bars("SZ", "000001", "stock", _young_bars("2021-01-01", 60))
-    adapter = DuckDbMarketDataAdapter(store)
-    pool_store = DuckDbStrategyPoolStore(store)
+    adapter = StoreMarketDataAdapter(store)
+    pool_store = StrategyPoolStore(store)
     pool_store.initialize()
 
     class InsufficientIndividualResearchService:
@@ -1122,9 +1122,9 @@ def test_insufficient_deferral_dates_and_fallback_rhythm() -> None:
 
 
 def test_current_strategy_snapshot_includes_holds_beyond_five_portfolio_slots(tmp_path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "strategy-holdings.duckdb")
-    adapter = DuckDbMarketDataAdapter(store)
-    pool_store = DuckDbStrategyPoolStore(store)
+    store = MarketDataStore(tmp_path / "strategy-holdings-db")
+    adapter = StoreMarketDataAdapter(store)
+    pool_store = StrategyPoolStore(store)
     pool_store.initialize()
     refs = [
         StockRef(
@@ -1204,10 +1204,10 @@ def test_current_strategy_snapshot_includes_holds_beyond_five_portfolio_slots(tm
 def test_full_reselection_skips_fresh_no_strategy_and_reruns_stale_ones(
     tmp_path, monkeypatch
 ) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "no-strategy.duckdb")
+    store = MarketDataStore(tmp_path / "no-strategy-db")
     store.replace_local_bars("SH", "600000", "stock", _bars("2020-01-01", 60))
-    adapter = DuckDbMarketDataAdapter(store)
-    pool_store = DuckDbStrategyPoolStore(store)
+    adapter = StoreMarketDataAdapter(store)
+    pool_store = StrategyPoolStore(store)
     pool_store.initialize()
 
     class NoStrategyService:
@@ -1276,7 +1276,7 @@ def test_full_research_defers_symbols_listed_less_than_two_years(tmp_path) -> No
     （按首日 + 730 天排期），攒满两年后自动纳入，无需人工干预。
     """
 
-    store = DuckDbMarketDataStore(tmp_path / "young.duckdb")
+    store = MarketDataStore(tmp_path / "young-db")
     store.replace_local_bars("SH", "600000", "stock", _bars("2020-01-01", 60))
     # 新标的：60 根日线挤在最近两个月，首根到末根只有 59 天。
     young_start = (datetime.now().date() - timedelta(days=120)).isoformat()
@@ -1298,8 +1298,8 @@ def test_full_research_defers_symbols_listed_less_than_two_years(tmp_path) -> No
             }
         ),
     )
-    adapter = DuckDbMarketDataAdapter(store)
-    pool_store = DuckDbStrategyPoolStore(store)
+    adapter = StoreMarketDataAdapter(store)
+    pool_store = StrategyPoolStore(store)
     pool_store.initialize()
 
     class NoStrategyService:
@@ -1345,10 +1345,10 @@ def test_full_research_defers_symbols_listed_less_than_two_years(tmp_path) -> No
 def test_reselection_backfills_full_period_return_without_researching_cached_rules(
     tmp_path,
 ) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "return-backfill.duckdb")
+    store = MarketDataStore(tmp_path / "return-backfill-db")
     store.replace_local_bars("SH", "600000", "stock", _bars("2020-01-01", 60))
-    adapter = DuckDbMarketDataAdapter(store)
-    pool_store = DuckDbStrategyPoolStore(store)
+    adapter = StoreMarketDataAdapter(store)
+    pool_store = StrategyPoolStore(store)
     pool_store.initialize()
     individual = FakeIndividualResearchService()
     service = MarketStrategyPoolService(
@@ -1404,9 +1404,9 @@ def test_backfill_copies_full_period_metrics_to_a_shared_candidate(tmp_path) -> 
     就把它算作「待重算」，重跑多少次都清不掉（2026-10-28 实测 SH601515）。
     """
 
-    store = DuckDbMarketDataStore(tmp_path / "shared-candidate.duckdb")
+    store = MarketDataStore(tmp_path / "shared-candidate-db")
     store.replace_local_bars("SH", "600000", "stock", _bars("2020-01-01", 60))
-    pool_store = DuckDbStrategyPoolStore(store)
+    pool_store = StrategyPoolStore(store)
     pool_store.initialize()
 
     class FakeWithHoldingDays(FakeIndividualResearchService):
@@ -1417,7 +1417,7 @@ def test_backfill_copies_full_period_metrics_to_a_shared_candidate(tmp_path) -> 
     individual = FakeWithHoldingDays()
     service = MarketStrategyPoolService(
         store=store,
-        adapter=DuckDbMarketDataAdapter(store),
+        adapter=StoreMarketDataAdapter(store),
         individual_service=individual,
         pool_store=pool_store,
         portfolio_service=FakePortfolioBacktestService(),
@@ -1470,10 +1470,10 @@ def test_full_pool_research_runs_tickers_concurrently_when_memory_allows(
     tmp_path,
     monkeypatch,
 ) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "parallel.duckdb")
+    store = MarketDataStore(tmp_path / "parallel-db")
     store.replace_local_bars("SH", "600000", "stock", _bars("2020-01-01", 60))
     store.replace_local_bars("SZ", "000001", "stock", _bars("2020-01-11", 50))
-    adapter = DuckDbMarketDataAdapter(store)
+    adapter = StoreMarketDataAdapter(store)
     barrier = Barrier(2, timeout=5)
     monkeypatch.setattr("aquest.strategy_pool.service.POOL_RAMP_INTERVAL_SECONDS", 0.0)
 
@@ -1527,13 +1527,13 @@ def test_full_pool_research_runs_tickers_concurrently_when_memory_allows(
 
 
 def test_rebuild_discards_old_pool_and_researches_unchanged_symbols(tmp_path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", _bars("2020-01-01", 60))
-    pool = DuckDbStrategyPoolStore(store)
+    pool = StrategyPoolStore(store)
     individual = FakeIndividualResearchService()
     service = MarketStrategyPoolService(
         store=store,
-        adapter=DuckDbMarketDataAdapter(store),
+        adapter=StoreMarketDataAdapter(store),
         individual_service=individual,
         pool_store=pool,
     )
@@ -1564,13 +1564,13 @@ def test_cancelled_rebuild_does_not_clear_existing_strategies(tmp_path) -> None:
 
     from aquest.screening.jobs import TaskCancelledError
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", _bars("2020-01-01", 60))
-    pool = DuckDbStrategyPoolStore(store)
+    pool = StrategyPoolStore(store)
     pool.set_manual_override("SH", "600000", "annual_return", {"candidate_id": "old"})
     service = MarketStrategyPoolService(
         store=store,
-        adapter=DuckDbMarketDataAdapter(store),
+        adapter=StoreMarketDataAdapter(store),
         individual_service=FakeIndividualResearchService(),
         pool_store=pool,
     )
@@ -1598,10 +1598,10 @@ class _BusyMarketResearchService(FakeIndividualResearchService):
 
 
 def _busy_market_setup(tmp_path):  # noqa: ANN001, ANN202
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", _bars("2020-01-01", 60))
     store.replace_local_bars("SZ", "000001", "stock", _bars("2020-01-11", 50))
-    pool_store = DuckDbStrategyPoolStore(store)
+    pool_store = StrategyPoolStore(store)
     pool_store.initialize()
     return store, pool_store
 
@@ -1613,7 +1613,7 @@ def test_pool_research_retries_a_symbol_while_the_market_db_is_busy(tmp_path, mo
     individual = _BusyMarketResearchService(failures=2)
     service = MarketStrategyPoolService(
         store=store,
-        adapter=DuckDbMarketDataAdapter(store),
+        adapter=StoreMarketDataAdapter(store),
         individual_service=individual,
         pool_store=pool_store,
     )
@@ -1643,7 +1643,7 @@ def test_pool_research_reports_contention_after_exhausting_retries(tmp_path, mon
     individual = _BusyMarketResearchService(failures=99)
     service = MarketStrategyPoolService(
         store=store,
-        adapter=DuckDbMarketDataAdapter(store),
+        adapter=StoreMarketDataAdapter(store),
         individual_service=individual,
         pool_store=pool_store,
     )
@@ -1673,7 +1673,7 @@ def test_estimate_reports_exactly_what_the_next_run_will_do(tmp_path) -> None:
     store, pool_store = _busy_market_setup(tmp_path)
     service = MarketStrategyPoolService(
         store=store,
-        adapter=DuckDbMarketDataAdapter(store),
+        adapter=StoreMarketDataAdapter(store),
         individual_service=FakeIndividualResearchService(),
         pool_store=pool_store,
     )
@@ -1705,7 +1705,7 @@ def test_estimate_counts_every_symbol_when_rebuilding(tmp_path) -> None:
     store, pool_store = _busy_market_setup(tmp_path)
     service = MarketStrategyPoolService(
         store=store,
-        adapter=DuckDbMarketDataAdapter(store),
+        adapter=StoreMarketDataAdapter(store),
         individual_service=FakeIndividualResearchService(),
         pool_store=pool_store,
     )
@@ -1832,16 +1832,16 @@ def test_full_period_replay_failure_is_recorded_instead_of_silently_missing(tmp_
     class FailingReplay(FakeIndividualResearchService):
         def full_period_metrics(self, candidate, start_date, end_date):
             del candidate, start_date, end_date
-            raise RuntimeError("/private/duckdb catalog error")
+            raise RuntimeError("/private/postgres catalog error")
 
-    store = DuckDbMarketDataStore(tmp_path / "full-period-failure.duckdb")
+    store = MarketDataStore(tmp_path / "full-period-failure-db")
     store.replace_local_bars("SH", "600000", "stock", _bars("2020-01-01", 60))
-    pool_store = DuckDbStrategyPoolStore(store)
+    pool_store = StrategyPoolStore(store)
     pool_store.initialize()
     written: list[dict[str, object]] = []
     service = MarketStrategyPoolService(
         store=store,
-        adapter=DuckDbMarketDataAdapter(store),
+        adapter=StoreMarketDataAdapter(store),
         individual_service=FailingReplay(),
         pool_store=pool_store,
         portfolio_service=FakePortfolioBacktestService(),
@@ -1867,12 +1867,12 @@ def test_full_period_backfill_failure_writes_a_reason(tmp_path) -> None:
             del candidate, start_date, end_date
             raise RuntimeError("backfill boom")
 
-    store = DuckDbMarketDataStore(tmp_path / "full-period-backfill-failure.duckdb")
-    pool_store = DuckDbStrategyPoolStore(store)
+    store = MarketDataStore(tmp_path / "full-period-backfill-failure-db")
+    pool_store = StrategyPoolStore(store)
     pool_store.initialize()
     service = MarketStrategyPoolService(
         store=store,
-        adapter=DuckDbMarketDataAdapter(store),
+        adapter=StoreMarketDataAdapter(store),
         individual_service=FailingBackfill(),
         pool_store=pool_store,
         portfolio_service=FakePortfolioBacktestService(),
@@ -1917,13 +1917,13 @@ def test_incremental_run_reports_the_four_phase_timings(tmp_path) -> None:
             result["stage_durations_seconds"] = {"risk_search": 0.012, "total": 0.02}
             return result
 
-    store = DuckDbMarketDataStore(tmp_path / "phase-timings.duckdb")
+    store = MarketDataStore(tmp_path / "phase-timings-db")
     store.replace_local_bars("SH", "600000", "stock", _bars("2020-01-01", 60))
-    pool_store = DuckDbStrategyPoolStore(store)
+    pool_store = StrategyPoolStore(store)
     pool_store.initialize()
     service = MarketStrategyPoolService(
         store=store,
-        adapter=DuckDbMarketDataAdapter(store),
+        adapter=StoreMarketDataAdapter(store),
         individual_service=WithDurations(),
         pool_store=pool_store,
         portfolio_service=FakePortfolioBacktestService(),

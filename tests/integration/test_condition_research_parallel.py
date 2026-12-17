@@ -10,7 +10,7 @@ import pytest
 from aquest.condition_research.models import ConditionResearchConfig
 from aquest.condition_research.resources import ResearchResourceBudgetError
 from aquest.condition_research.service import ConditionResearchService
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 from aquest.screening.rules import RuleGroup
 
 _PATTERN = np.array([0, 1, 2, 3, 4, 3, 2, 1, 0, -1, -2, -1], dtype=float)
@@ -53,15 +53,15 @@ def _config() -> ConditionResearchConfig:
     )
 
 
-def _store(store_path: Path) -> DuckDbMarketDataStore:
-    return DuckDbMarketDataStore(store_path, read_only=True)
+def _store(store_path: Path) -> MarketDataStore:
+    return MarketDataStore(store_path, read_only=True)
 
 
 def test_parallel_workers_reproduce_in_process_results(tmp_path: Path) -> None:
     """回归：spawn 进程池产出的结果必须与进程内执行逐字段一致。"""
 
-    store_path = tmp_path / "market.duckdb"
-    writer = DuckDbMarketDataStore(store_path)
+    store_path = tmp_path / "market-db"
+    writer = MarketDataStore(store_path)
     writer.replace_local_bars(
         "SH", "600000", "stock", _bars("SH", "600000", 0.0), price_basis="raw"
     )
@@ -80,8 +80,8 @@ def test_parallel_workers_reproduce_in_process_results(tmp_path: Path) -> None:
 def test_parallel_workers_report_progress_for_every_stock(tmp_path: Path) -> None:
     """并行执行也必须走完三轮进度，总数与串行一致。"""
 
-    store_path = tmp_path / "market.duckdb"
-    writer = DuckDbMarketDataStore(store_path)
+    store_path = tmp_path / "market-db"
+    writer = MarketDataStore(store_path)
     writer.replace_local_bars(
         "SH", "600000", "stock", _bars("SH", "600000", 0.0), price_basis="raw"
     )
@@ -125,8 +125,8 @@ def test_unknown_adapter_stays_in_process(tmp_path: Path) -> None:
 def test_service_refuses_to_start_when_memory_budget_is_too_small(tmp_path: Path) -> None:
     """预算连单进程都放不下时，必须在跑任何股票之前就报错。"""
 
-    store_path = tmp_path / "market.duckdb"
-    writer = DuckDbMarketDataStore(store_path)
+    store_path = tmp_path / "market-db"
+    writer = MarketDataStore(store_path)
     writer.replace_local_bars(
         "SH", "600000", "stock", _bars("SH", "600000", 0.0), price_basis="raw"
     )

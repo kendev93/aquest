@@ -31,8 +31,8 @@ os.environ.setdefault("NUMEXPR_MAX_THREADS", "1")
 from aquest.backtest.service import BacktestService
 from aquest.indicators.cache import IndicatorCache
 from aquest.individual_research.service import IndividualStockResearchService
-from aquest.market_data.adapter import DuckDbMarketDataAdapter
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.adapter import StoreMarketDataAdapter
+from aquest.market_data.store import MarketDataStore
 from aquest.portfolio_backtest.service import PortfolioBacktestService
 from aquest.screening.jobs import TaskCancelledError
 from aquest.strategy_pool.resources import (
@@ -44,7 +44,7 @@ from aquest.strategy_pool.service import (
     PoolEntryWriter,
     PoolProgressCallback,
 )
-from aquest.strategy_pool.store import DuckDbStrategyPoolStore
+from aquest.strategy_pool.store import StrategyPoolStore
 from aquest.strategy_pool.tracking_runner import PoolTrackingRunner
 
 from .evaluation_budget import EvaluationWorkerBudget
@@ -350,7 +350,7 @@ class StrategyDiscoveryWorker:
 
         ``run_once`` only guards the job it is executing. A transient failure in
         ``recover_stale_running`` or ``claim_next`` escapes it - the backend
-        restarting while it still holds the DuckDB write lock is the usual one -
+        restarting while it still holds a database write transaction is the usual one -
         and used to take the whole worker down. Docker's restart policy brings
         the container back, but until it does nothing claims any job, and a
         portfolio backtest that is merely waiting reads to the user as
@@ -372,7 +372,7 @@ class StrategyDiscoveryWorker:
         """没有活可干时越等越长，领取到任务就立刻回到最快节拍。
 
         一次领取要做两把库连接（清理失联任务 + 认领），空闲时按 0.5 秒轮一次就是每秒 4
-        把：全市场页的读、策略 worker 的落库都跟它在同一个 DuckDB 文件上排队。退到 3 秒
+        把：全市场页的读、策略 worker 的落库都跟它在同一个数据库上排队。退到 3 秒
         封顶只让新任务的起跑晚几秒，却把常态锁压力削掉八成。
         """
 
@@ -409,7 +409,7 @@ class StrategyDiscoveryWorker:
         ) -> None:
             nonlocal last_progress_warning_at, last_progress_sent_at
             # 全市场任务的上报由池协调器按 1.5s 节流；单股重跑没有协调器，逐 trial
-            # 的回调会退化成每 trial 一次 HTTP + 后端 DuckDB 写（实测把寻优阶段拖慢
+            # 的回调会退化成每 trial 一次 HTTP + 后端数据库写（实测把寻优阶段拖慢
             # 约 4 倍）。这里按时间统一节流：终态由 run_once 的 completion 更新负责，
             # 不经过这里，租约续期另有 15s 的心跳线程兜底。
             now = time.monotonic()
@@ -746,8 +746,8 @@ def _error_code(exc: Exception) -> str:
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO)
-    store = DuckDbMarketDataStore(read_only=True)
-    market_adapter = DuckDbMarketDataAdapter(store, cache_stock_reads=True)
+    store = MarketDataStore(read_only=True)
+    market_adapter = StoreMarketDataAdapter(store, cache_stock_reads=True)
     stop_event = Event()
     # 桌面启动器通过 stdin 管道发送退出命令；管道关闭说明启动器已异常退出，
     # 同样把 stop_event 置位，避免 worker 变成孤儿进程继续轮询。
@@ -770,14 +770,7 @@ def main() -> None:
         with TemporaryDirectory(prefix="aquest-worker-snapshots-") as cache_root:
             snapshot_cache = DiscoverySnapshotCache(cache_root)
             # Keep market access read-only; only the cache receives a writable PostgreSQL store.
-            postgres_cache_store = (
-                DuckDbMarketDataStore(store.database_path)
-                if store.indicator_cache_backend == "postgres"
-                else None
-            )
-            cache_store = postgres_cache_store or (
-                store if store.indicator_cache_backend == "sqlite" else None
-            )
+            cache_store = MarketDataStore(store.database_path)
             pool_indicator_cache = IndicatorCache(cache_store, max_memory_entries=64)
             pool_backtest_service = BacktestService(
                 adapter=market_adapter,
@@ -838,7 +831,7 @@ def main() -> None:
                     adapter=market_adapter,
                     individual_service=pool_individual_service,
                     backtest_service=pool_backtest_service,
-                    pool_store=DuckDbStrategyPoolStore(store),
+                    pool_store=StrategyPoolStore(store),
                     portfolio_service=pool_portfolio_service,
                     individual_service_factory=pool_individual_service_factory,
                     evaluation_worker_budget=pool_evaluation_budget,
@@ -873,8 +866,7 @@ def main() -> None:
                     stop_event.set()
                     thread.join()
                     store.close_postgres_state()
-                    if postgres_cache_store is not None:
-                        postgres_cache_store.close_postgres_state()
+                    cache_store.close_postgres_state()
 
 
 if __name__ == "__main__":

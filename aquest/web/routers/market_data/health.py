@@ -28,7 +28,6 @@ from aquest.market_data.health import (
     DEFAULT_EXAMPLE_LIMIT,
     normalize_keys,
 )
-from aquest.market_data.legacy_duckdb import duckdb
 from aquest.market_data.store import MarketDataStoreError
 from aquest.market_data.sync_call import call_market_sync
 from aquest.screening.jobs import (
@@ -69,7 +68,7 @@ def create_health_check_job(request: Request) -> JSONResponse:
                 duration_seconds=0.0,
                 example_limit=DEFAULT_EXAMPLE_LIMIT,
             )
-        except (MarketDataStoreError, duckdb.Error, OSError, RuntimeError) as exc:
+        except (MarketDataStoreError, OSError, RuntimeError) as exc:
             raise TaskUserError(_storage_error_message(exc)) from exc
         report = replace(report, duration_seconds=perf_counter() - started)
         progress(1, 1)
@@ -112,7 +111,7 @@ def create_health_repair_job(
                 if explicit_codes
                 else store.health.codes_for(keys)
             )
-        except (MarketDataStoreError, duckdb.Error, OSError, RuntimeError) as exc:
+        except (MarketDataStoreError, OSError, RuntimeError) as exc:
             raise TaskUserError(_storage_error_message(exc)) from exc
         flagged_total = len(pairs)
         # 指定代码时没有"名单"可推进，offset 只对按检查项扫出来的名单有意义。越界不夹紧，
@@ -153,7 +152,7 @@ def create_health_repair_job(
         )
         try:
             deleted = store.delete_bars(codes=list(codes))
-        except (MarketDataStoreError, duckdb.Error, OSError, RuntimeError) as exc:
+        except (MarketDataStoreError, OSError, RuntimeError) as exc:
             raise TaskUserError(_storage_error_message(exc)) from exc
         # 删掉的行可能正躺在指标缓存里，版本号副本不清掉下一次查询还会命中它。
         _invalidate_indicator_cache(request)
@@ -185,7 +184,7 @@ def create_health_repair_job(
             raise TaskCancelledError(str(exc)) from exc
         except OnlineProviderError as exc:
             raise TaskUserError(str(exc)) from exc
-        except (MarketDataStoreError, duckdb.Error) as exc:
+        except MarketDataStoreError as exc:
             raise TaskUserError(_storage_error_message(exc)) from exc
         _invalidate_indicator_cache(request)
         empty = _empty_after_repair(codes)
@@ -206,7 +205,7 @@ def create_health_repair_job(
     def _empty_after_repair(codes: tuple[str, ...]) -> list[str]:
         try:
             return list(_store(request).health.codes_without_bars(codes))
-        except (MarketDataStoreError, duckdb.Error, OSError, RuntimeError):
+        except (MarketDataStoreError, OSError, RuntimeError):
             return []
 
     return _submit(

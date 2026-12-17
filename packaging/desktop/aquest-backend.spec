@@ -15,7 +15,7 @@ from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, co
 
 ROOT = Path(SPECPATH).resolve().parents[1]
 
-# 运行期强制走 PostgreSQL，不打包 DuckDB；SQL 文件被 Postgres 初始化逻辑按包路径读取。
+# 运行期使用 PostgreSQL；SQL 文件被初始化逻辑按包路径读取。
 datas = collect_data_files("aquest", includes=["**/*.sql"])
 binaries = []
 
@@ -28,9 +28,6 @@ for package in ("numba", "llvmlite", "lightgbm", "baostock"):
 
 hiddenimports = collect_submodules("aquest") + [
     "scripts.init_postgres_runtime",
-    "scripts.export_postgres_market",
-    "scripts.export_postgres_tracking",
-    "scripts.postgres_history_schema",
     "uvicorn.logging",
     "uvicorn.loops.auto",
     "uvicorn.protocols.http.auto",
@@ -49,7 +46,6 @@ analysis = Analysis(
     hiddenimports=hiddenimports,
     hookspath=[],
     excludes=[
-        "duckdb",
         "tkinter",
         "pytest",
         "coverage",

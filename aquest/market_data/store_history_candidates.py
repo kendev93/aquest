@@ -6,7 +6,7 @@ import json
 from collections.abc import Mapping
 from datetime import datetime
 
-from .store_base import MarketDataStoreError, _DuckDbStoreBase, _now
+from .store_base import MarketDataStoreError, _now, _StoreBase
 from .store_history_common import (
     _CANDIDATE_COLUMNS,
     _CANDIDATE_STATUSES,
@@ -30,7 +30,7 @@ class CandidatePublishConflict(MarketDataStoreError):
 
 
 class CandidateHistoryMixin:
-    _store: _DuckDbStoreBase
+    _store: _StoreBase
 
     def find_candidate_by_source(
         self,

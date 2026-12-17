@@ -6,10 +6,10 @@ from threading import Event
 import pandas as pd
 from fastapi.testclient import TestClient
 
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 from aquest.screening.jobs import ScreenJobRunner
 from aquest.strategy_discovery.job_backend import (
-    DuckDbStrategyJobBackend,
+    DatabaseStrategyJobBackend,
     FileStrategyJobBackend,
     InProcessStrategyJobBackend,
 )
@@ -101,8 +101,8 @@ def test_strategy_discovery_api_starts_reports_and_reads_history(tmp_path) -> No
         create_app(
             strategy_discovery_service=FakeDiscoveryService(),
             market_data_store=__import__(
-                "aquest.market_data.store", fromlist=["DuckDbMarketDataStore"]
-            ).DuckDbMarketDataStore(tmp_path / "market.duckdb"),
+                "aquest.market_data.store", fromlist=["MarketDataStore"]
+            ).MarketDataStore(tmp_path / "market-db"),
         )
     ) as client:
         capabilities = client.get("/api/v1/strategy-discovery/capabilities")
@@ -141,7 +141,7 @@ def test_portfolio_risk_optimization_uses_async_worker_and_fixed_three_way_split
     with TestClient(
         create_app(
             strategy_discovery_service=service,
-            market_data_store=DuckDbMarketDataStore(tmp_path / "market.duckdb"),
+            market_data_store=MarketDataStore(tmp_path / "market-db"),
         )
     ) as client:
         response = client.post(
@@ -185,16 +185,16 @@ def test_portfolio_risk_optimization_uses_async_worker_and_fixed_three_way_split
     assert request.splits["validation"]["end_date"] < request.splits["holdout"]["start_date"]
 
 
-def test_create_app_uses_duckdb_backend_for_production_service(tmp_path) -> None:
+def test_create_app_uses_postgres_backend_for_production_service(tmp_path) -> None:
     app = create_app(
-        market_data_store=DuckDbMarketDataStore(tmp_path / "market.duckdb"),
+        market_data_store=MarketDataStore(tmp_path / "market-db"),
         auto_sync_enabled=False,
     )
 
-    assert isinstance(app.state.strategy_job_backend, DuckDbStrategyJobBackend)
+    assert isinstance(app.state.strategy_job_backend, DatabaseStrategyJobBackend)
 
 
-def test_app_imports_legacy_job_files_into_duckdb_on_startup(tmp_path, monkeypatch) -> None:
+def test_app_imports_legacy_job_files_into_postgres_on_startup(tmp_path, monkeypatch) -> None:
     monkeypatch.delenv("AQUEST_DISCOVERY_JOB_DIR", raising=False)
     legacy = StrategyJobStore(tmp_path / ".strategy-jobs")
     legacy.create(
@@ -205,7 +205,7 @@ def test_app_imports_legacy_job_files_into_duckdb_on_startup(tmp_path, monkeypat
     )
     legacy.write_result("legacy-completed", {"history_id": "legacy-completed"})
     app = create_app(
-        market_data_store=DuckDbMarketDataStore(tmp_path / "market.duckdb"),
+        market_data_store=MarketDataStore(tmp_path / "market-db"),
         auto_sync_enabled=False,
     )
 
@@ -220,7 +220,7 @@ def test_app_imports_legacy_job_files_into_duckdb_on_startup(tmp_path, monkeypat
 
 
 def test_active_jobs_endpoint_reads_a_queued_strategy_job_from_shared_storage(tmp_path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     job_store = StrategyJobStore(tmp_path / "jobs")
     job_store.create(
         "discovery-active",
@@ -268,7 +268,7 @@ def test_active_jobs_endpoint_reads_a_queued_strategy_job_from_shared_storage(tm
 def test_create_app_keeps_in_process_backend_for_injected_fake_service(tmp_path) -> None:
     app = create_app(
         strategy_discovery_service=FakeDiscoveryService(),
-        market_data_store=DuckDbMarketDataStore(tmp_path / "market.duckdb"),
+        market_data_store=MarketDataStore(tmp_path / "market-db"),
         auto_sync_enabled=False,
     )
 
@@ -280,7 +280,7 @@ def test_strategy_discovery_rejects_over_budget_before_creating_a_job(
     monkeypatch,
 ) -> None:
     monkeypatch.setenv("AQUEST_DISCOVERY_MEMORY_BUDGET_MB", "1")
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars(
         "SH",
         "600000",
@@ -316,9 +316,9 @@ def test_strategy_discovery_rejects_over_budget_before_creating_a_job(
 
 
 def test_strategy_refinement_api_creates_independent_parent_linked_history(tmp_path) -> None:
-    from aquest.market_data.store import DuckDbMarketDataStore
+    from aquest.market_data.store import MarketDataStore
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.save_strategy_discovery_history(
         "parent-1",
         {
@@ -375,9 +375,9 @@ def test_strategy_refinement_api_creates_independent_parent_linked_history(tmp_p
 
 
 def test_strategy_replay_api_runs_persists_and_reads_the_selected_leaderboard(tmp_path) -> None:
-    from aquest.market_data.store import DuckDbMarketDataStore
+    from aquest.market_data.store import MarketDataStore
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.save_strategy_discovery_history(
         "experiment-1",
         {
@@ -428,9 +428,9 @@ def test_strategy_replay_api_runs_persists_and_reads_the_selected_leaderboard(tm
 
 
 def test_strategy_replay_api_rejects_unknown_leaderboard(tmp_path) -> None:
-    from aquest.market_data.store import DuckDbMarketDataStore
+    from aquest.market_data.store import MarketDataStore
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     with TestClient(create_app(market_data_store=store)) as client:
         response = client.post(
             "/api/v1/strategy-discovery/experiment-1/replays",
@@ -441,9 +441,9 @@ def test_strategy_replay_api_rejects_unknown_leaderboard(tmp_path) -> None:
 
 
 def test_strategy_discovery_api_defaults_to_the_recent_five_years(tmp_path) -> None:
-    store = __import__(
-        "aquest.market_data.store", fromlist=["DuckDbMarketDataStore"]
-    ).DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = __import__("aquest.market_data.store", fromlist=["MarketDataStore"]).MarketDataStore(
+        tmp_path / "market-db"
+    )
     dates = pd.date_range("2018-01-01", "2026-09-11", freq="D")
     close = [10.0] * len(dates)
     store.replace_local_bars(
@@ -492,9 +492,9 @@ def test_strategy_discovery_api_defaults_to_the_recent_five_years(tmp_path) -> N
 
 
 def test_strategy_discovery_api_allows_explicit_full_history_mode(tmp_path) -> None:
-    store = __import__(
-        "aquest.market_data.store", fromlist=["DuckDbMarketDataStore"]
-    ).DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = __import__("aquest.market_data.store", fromlist=["MarketDataStore"]).MarketDataStore(
+        tmp_path / "market-db"
+    )
     dates = pd.date_range("2018-01-01", "2026-09-11", freq="D")
     close = [10.0] * len(dates)
     store.replace_local_bars(
@@ -532,9 +532,9 @@ def test_strategy_discovery_api_allows_explicit_full_history_mode(tmp_path) -> N
 
 
 def test_strategy_discovery_api_reports_actionable_error_for_empty_store(tmp_path) -> None:
-    store = __import__(
-        "aquest.market_data.store", fromlist=["DuckDbMarketDataStore"]
-    ).DuckDbMarketDataStore(tmp_path / "empty.duckdb")
+    store = __import__("aquest.market_data.store", fromlist=["MarketDataStore"]).MarketDataStore(
+        tmp_path / "empty-db"
+    )
 
     with TestClient(
         create_app(
@@ -574,8 +574,8 @@ def test_strategy_discovery_api_can_cancel_a_running_job(tmp_path) -> None:
                 strategy_discovery_service=service,
                 market_data_store=__import__(
                     "aquest.market_data.store",
-                    fromlist=["DuckDbMarketDataStore"],
-                ).DuckDbMarketDataStore(tmp_path / "market.duckdb"),
+                    fromlist=["MarketDataStore"],
+                ).MarketDataStore(tmp_path / "market-db"),
             )
         ) as client:
             response = client.post(
@@ -607,7 +607,7 @@ def test_portfolio_risk_optimization_api_can_cancel_a_running_job(tmp_path) -> N
             create_app(
                 runner=runner,
                 strategy_discovery_service=service,
-                market_data_store=DuckDbMarketDataStore(tmp_path / "risk-market.duckdb"),
+                market_data_store=MarketDataStore(tmp_path / "risk-market-db"),
             )
         ) as client:
             response = client.post(
@@ -652,7 +652,7 @@ def test_portfolio_risk_optimization_api_can_cancel_a_running_job(tmp_path) -> N
 
 
 def test_strategy_discovery_rejects_short_validation_window_before_queuing(tmp_path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     close = [10.0] * 30
     store.replace_local_bars(
         "SH",

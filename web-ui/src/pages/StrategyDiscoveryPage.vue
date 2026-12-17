@@ -206,7 +206,7 @@ function refinementMaxTrials(): number {
 
 function apiMessage(error: unknown): string {
   return describeError(error, {
-    fallback: '策略实验失败，请检查本地 DuckDB 数据和配置后重试。',
+    fallback: '策略实验失败，请检查本地 PostgreSQL 数据和配置后重试。',
     localMessage: 'prefix',
     prefix: '策略实验失败',
   })
@@ -387,7 +387,7 @@ async function cancel(): Promise<void> {
 function replayApiMessage(error: unknown): string {
   if (error instanceof ApiError) return `策略复核失败：${error.message}`
   if (error instanceof Error && error.message) return `策略复核失败：${error.message}`
-  return '策略复核失败，请检查本地 DuckDB 数据和候选配置后重试。'
+  return '策略复核失败，请检查本地 PostgreSQL 数据和候选配置后重试。'
 }
 
 function replayProgressValue(state: StrategyReplayJobState | null): number {

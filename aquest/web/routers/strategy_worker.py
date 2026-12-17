@@ -12,11 +12,11 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from aquest.market_data.store import MarketDataStoreError
 from aquest.market_data.sync_session import shanghai_now
-from aquest.strategy_discovery.duckdb_job_store import DuckDbStrategyJobStore
 from aquest.strategy_discovery.job_store import DEFAULT_STALE_AFTER_SECONDS, JobOperation
+from aquest.strategy_discovery.postgres_job_store import PostgresStrategyJobStore
 from aquest.strategy_pool.service import _BENCHMARK_VERSION_LIKE
 from aquest.strategy_pool.signal_session import execution_cutoff, resolve_signal_session
-from aquest.strategy_pool.store import DuckDbStrategyPoolStore
+from aquest.strategy_pool.store import StrategyPoolStore
 from aquest.strategy_pool.tracking_scheduler import TRACKING_OPERATION
 from aquest.strategy_pool.tracking_store import PoolTrackingStore
 
@@ -122,12 +122,12 @@ def require_worker_token(request: Request) -> None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="未授权")
 
 
-def _store(request: Request) -> DuckDbStrategyJobStore:
-    return cast(DuckDbStrategyJobStore, request.app.state.strategy_job_store)
+def _store(request: Request) -> PostgresStrategyJobStore:
+    return cast(PostgresStrategyJobStore, request.app.state.strategy_job_store)
 
 
-def _pool_store(request: Request) -> DuckDbStrategyPoolStore:
-    return cast(DuckDbStrategyPoolStore, request.app.state.strategy_pool_store)
+def _pool_store(request: Request) -> StrategyPoolStore:
+    return cast(StrategyPoolStore, request.app.state.strategy_pool_store)
 
 
 def _conflict(exc: ValueError) -> HTTPException:

@@ -44,10 +44,6 @@ SOFTWARE.
 
 easy-tdx also documents inspiration/attribution for `pytdx` and `xmtdx`; their MIT notices remain applicable to the portions derived from those references. The corresponding upstream license and notice files should be consulted for complete attribution text.
 
-## DuckDB
-
-本项目使用 DuckDB Python 包作为嵌入式本地数据库。DuckDB 以 MIT License 发布；其完整许可证文本随安装包和官方仓库分发。本项目没有修改 DuckDB 源码。
-
 ## 在线行情接口
 
 本项目不依赖第三方财经数据客户端库。在线股票同步由项目自己的

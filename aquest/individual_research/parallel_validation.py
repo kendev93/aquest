@@ -10,9 +10,9 @@ from dataclasses import fields
 from typing import Any
 
 from aquest.indicators.cache import IndicatorCache
-from aquest.market_data.adapter import DuckDbMarketDataAdapter
+from aquest.market_data.adapter import StoreMarketDataAdapter
 from aquest.market_data.models import StockRef
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 from aquest.portfolio_backtest.models import PortfolioBacktestConfig
 from aquest.portfolio_backtest.service import PortfolioBacktestService
 from aquest.screening.jobs import TaskCancelledError
@@ -38,18 +38,14 @@ def config_payload(config: PortfolioBacktestConfig) -> dict[str, Any]:
 
 def _initialize_validation_worker(database_path: str) -> None:
     global _WORKER_PORTFOLIO
-    # 与寻优 worker 同理：**不**复用读连接。共享卷上 backend 要以独占方式打开
-    # market.duckdb 写池表，评估进程长期持有共享锁会把 backend 的读写顶死
-    # （锁语义见 docs/research-performance-log.md）。
-    store = DuckDbMarketDataStore(database_path, read_only=True)
-    adapter = DuckDbMarketDataAdapter(store, cache_stock_reads=True)
-    cache_store = store if store.indicator_cache_backend in {"sqlite", "postgres"} else None
+    store = MarketDataStore(database_path, read_only=True)
+    adapter = StoreMarketDataAdapter(store, cache_stock_reads=True)
     _WORKER_PORTFOLIO = PortfolioBacktestService(
         adapter=adapter,
         indicator_cache=IndicatorCache(
-            cache_store,
+            store,
             max_memory_entries=64,
-            persist_writes=store.indicator_cache_backend != "postgres",
+            persist_writes=False,
         ),
     )
 

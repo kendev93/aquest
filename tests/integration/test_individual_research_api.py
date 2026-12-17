@@ -14,8 +14,8 @@ from fastapi.testclient import TestClient
 from aquest.backtest.service import BacktestService
 from aquest.individual_research.models import IndividualResearchConfig
 from aquest.individual_research.service import IndividualStockResearchService
-from aquest.market_data.adapter import DuckDbMarketDataAdapter
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.adapter import StoreMarketDataAdapter
+from aquest.market_data.store import MarketDataStore
 from aquest.portfolio_backtest.service import PortfolioBacktestService
 from aquest.screening.jobs import TaskCancelledError
 from aquest.web.app import create_app
@@ -88,7 +88,7 @@ def _wait_for_job(client: TestClient, job_id: str) -> dict[str, object]:
 
 
 def test_individual_research_job_persists_history_and_resolves_dates(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", _bars())
     service = FakeIndividualResearchService()
     app = create_app(
@@ -117,7 +117,7 @@ def test_individual_research_job_persists_history_and_resolves_dates(tmp_path: P
 
 
 def test_full_history_range_uses_the_selected_stocks_own_bar_dates(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     selected_bars = _bars()
     store.replace_local_bars("SH", "600000", "stock", selected_bars)
     other_bars = _bars()
@@ -146,7 +146,7 @@ def test_full_history_range_uses_the_selected_stocks_own_bar_dates(tmp_path: Pat
 
 
 def test_individual_research_job_can_be_cancelled(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", _bars())
     service = FakeIndividualResearchService(cancel=True)
     app = create_app(
@@ -168,7 +168,7 @@ def test_individual_research_job_can_be_cancelled(tmp_path: Path) -> None:
 
 
 def test_single_security_backtest_runs_without_ranking_output(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", _bars())
     request = PortfolioBacktestRequest.model_validate(
         {
@@ -202,7 +202,7 @@ def test_single_security_backtest_runs_without_ranking_output(tmp_path: Path) ->
         }
     )
 
-    report = PortfolioBacktestService(adapter=DuckDbMarketDataAdapter(store)).run(
+    report = PortfolioBacktestService(adapter=StoreMarketDataAdapter(store)).run(
         request.to_config()
     )
     payload = report.to_dict()
@@ -266,7 +266,7 @@ class FakeExitOptimizer:
 
 
 def test_single_stock_job_runs_all_stages_and_saves_three_split_candidates(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     dates = pd.bdate_range("2020-01-01", periods=1000)
     index = np.arange(len(dates))
     close = 20.0 + np.sin(index * 2 * np.pi / 45.0) * 2.0 + index * 0.002
@@ -283,7 +283,7 @@ def test_single_stock_job_runs_all_stages_and_saves_three_split_candidates(tmp_p
         }
     )
     store.replace_local_bars("SH", "600000", "stock", frame)
-    adapter = DuckDbMarketDataAdapter(store)
+    adapter = StoreMarketDataAdapter(store)
     exit_optimizer = FakeExitOptimizer()
     service = IndividualStockResearchService(
         adapter=adapter,

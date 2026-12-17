@@ -9,7 +9,7 @@ from aquest.market_data.benchmark import (
     BenchmarkSyncError,
     refresh_benchmark_bars,
 )
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 
 
 def _fetcher(rows: list[tuple[date, float]]):
@@ -21,7 +21,7 @@ def _fetcher(rows: list[tuple[date, float]]):
 
 
 def test_refresh_replaces_full_series_and_filters_invalid_rows(tmp_path):
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     first = [(date(2015, 1, 5), 3.1), (date(2015, 1, 6), 3.2), (date(2015, 1, 7), 3.3)]
     assert refresh_benchmark_bars(store, _fetcher(first), today=date(2026, 11, 27)) == 3
     assert store.read_benchmark_bars(BENCHMARK_SYMBOL) == first
@@ -43,6 +43,6 @@ def test_refresh_replaces_full_series_and_filters_invalid_rows(tmp_path):
 
 
 def test_refresh_rejects_empty_series(tmp_path):
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     with pytest.raises(BenchmarkSyncError):
         refresh_benchmark_bars(store, _fetcher([]), today=date(2026, 11, 27))

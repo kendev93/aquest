@@ -1,20 +1,19 @@
 from __future__ import annotations
 
-import duckdb
 import pytest
 
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 from aquest.strategy_pool.store import (
     FOCUS_LIMIT,
     FOCUS_NAME_MAX_LENGTH,
-    DuckDbStrategyPoolStore,
+    StrategyPoolStore,
 )
 from aquest.strategy_pool.tracking_store import ENGINE_VERSION, PoolTrackingStore, signature
 
 
 def test_automatic_refresh_preserves_objective_specific_manual_overrides(tmp_path) -> None:
-    market_store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
-    pool = DuckDbStrategyPoolStore(market_store)
+    market_store = MarketDataStore(tmp_path / "market-db")
+    pool = StrategyPoolStore(market_store)
     pool.initialize()
     pool.upsert_automatic(
         market="SH",
@@ -58,8 +57,8 @@ def test_automatic_refresh_preserves_objective_specific_manual_overrides(tmp_pat
 
 
 def test_benchmark_update_preserves_candidates_and_manual_overrides(tmp_path) -> None:
-    market_store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
-    pool = DuckDbStrategyPoolStore(market_store)
+    market_store = MarketDataStore(tmp_path / "market-db")
+    pool = StrategyPoolStore(market_store)
     pool.initialize()
     pool.upsert_automatic(
         market="SH",
@@ -91,8 +90,8 @@ def test_benchmark_update_preserves_candidates_and_manual_overrides(tmp_path) ->
 
 
 def test_initialize_adds_benchmark_column_to_an_existing_pool_table(tmp_path) -> None:
-    market_store = DuckDbMarketDataStore(tmp_path / "legacy.duckdb")
-    pool = DuckDbStrategyPoolStore(market_store)
+    market_store = MarketDataStore(tmp_path / "legacy-db")
+    pool = StrategyPoolStore(market_store)
     pool.initialize()
     with market_store._connect() as connection:
         connection.execute("ALTER TABLE strategy_pool_entries DROP COLUMN benchmark_json")
@@ -101,14 +100,18 @@ def test_initialize_adds_benchmark_column_to_an_existing_pool_table(tmp_path) ->
 
     with market_store._connect() as connection:
         columns = {
-            row[0] for row in connection.execute("DESCRIBE strategy_pool_entries").fetchall()
+            row[0]
+            for row in connection.execute(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_name = 'strategy_pool_entries'"
+            ).fetchall()
         }
     assert "benchmark_json" in columns
 
 
 def test_pool_store_marks_no_strategy_without_erasing_existing_manual_choice(tmp_path) -> None:
-    market_store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
-    pool = DuckDbStrategyPoolStore(market_store)
+    market_store = MarketDataStore(tmp_path / "market-db")
+    pool = StrategyPoolStore(market_store)
     pool.initialize()
     pool.upsert_automatic(
         market="SZ",
@@ -134,8 +137,8 @@ def test_pool_store_marks_no_strategy_without_erasing_existing_manual_choice(tmp
 def test_insufficient_history_clears_stale_automatic_candidates_and_keeps_fingerprints(
     tmp_path,
 ) -> None:
-    market_store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
-    pool = DuckDbStrategyPoolStore(market_store)
+    market_store = MarketDataStore(tmp_path / "market-db")
+    pool = StrategyPoolStore(market_store)
     pool.initialize()
     pool.upsert_automatic(
         market="SH",
@@ -175,8 +178,8 @@ def test_insufficient_history_clears_stale_automatic_candidates_and_keeps_finger
 
 
 def test_failure_under_new_config_invalidates_stale_automatic_candidates(tmp_path) -> None:
-    market_store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
-    pool = DuckDbStrategyPoolStore(market_store)
+    market_store = MarketDataStore(tmp_path / "market-db")
+    pool = StrategyPoolStore(market_store)
     pool.initialize()
     pool.upsert_automatic(
         market="SZ",
@@ -225,8 +228,8 @@ def test_pool_signature_includes_max_hold_days_but_preserves_unlimited_hash() ->
 
 
 def test_legacy_max_hold_signature_upgrades_in_place_and_changed_limit_reversions(tmp_path) -> None:
-    market_store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
-    pool = DuckDbStrategyPoolStore(market_store)
+    market_store = MarketDataStore(tmp_path / "market-db")
+    pool = StrategyPoolStore(market_store)
     pool.initialize()
     hold_5 = {
         "candidate_id": "max-hold",
@@ -341,7 +344,7 @@ def test_legacy_max_hold_signature_upgrades_in_place_and_changed_limit_reversion
 
 
 def test_focus_round_trip_is_idempotent_per_symbol(tmp_path) -> None:
-    pool = DuckDbStrategyPoolStore(DuckDbMarketDataStore(tmp_path / "market.duckdb"))
+    pool = StrategyPoolStore(MarketDataStore(tmp_path / "market-db"))
     pool.initialize()
 
     assert pool.read_focus() == []
@@ -365,7 +368,7 @@ def test_focus_round_trip_is_idempotent_per_symbol(tmp_path) -> None:
 
 
 def test_focus_groups_keep_memberships_independent(tmp_path) -> None:
-    pool = DuckDbStrategyPoolStore(DuckDbMarketDataStore(tmp_path / "market.duckdb"))
+    pool = StrategyPoolStore(MarketDataStore(tmp_path / "market-db"))
     pool.initialize()
     pool.add_focus("SH", "600000", "浦发银行")
     group = pool.create_focus_group("银行")
@@ -382,7 +385,7 @@ def test_focus_groups_keep_memberships_independent(tmp_path) -> None:
 
 
 def test_focus_group_validation_and_atomic_limit(tmp_path) -> None:
-    pool = DuckDbStrategyPoolStore(DuckDbMarketDataStore(tmp_path / "market.duckdb"))
+    pool = StrategyPoolStore(MarketDataStore(tmp_path / "market-db"))
     pool.initialize()
     group_id = str(pool.create_focus_group("银行")["id"])
     with pytest.raises(ValueError, match="名称"):
@@ -401,7 +404,7 @@ def test_focus_group_validation_and_atomic_limit(tmp_path) -> None:
 
 
 def test_focus_validates_symbol_and_truncates_name(tmp_path) -> None:
-    pool = DuckDbStrategyPoolStore(DuckDbMarketDataStore(tmp_path / "market.duckdb"))
+    pool = StrategyPoolStore(MarketDataStore(tmp_path / "market-db"))
     pool.initialize()
 
     with pytest.raises(ValueError):
@@ -414,7 +417,7 @@ def test_focus_validates_symbol_and_truncates_name(tmp_path) -> None:
 
 
 def test_focus_limit_rejects_the_next_symbol(tmp_path) -> None:
-    pool = DuckDbStrategyPoolStore(DuckDbMarketDataStore(tmp_path / "market.duckdb"))
+    pool = StrategyPoolStore(MarketDataStore(tmp_path / "market-db"))
     pool.initialize()
     for index in range(FOCUS_LIMIT):
         pool.add_focus("SH", f"{index:06d}")
@@ -429,7 +432,7 @@ def test_focus_limit_rejects_the_next_symbol(tmp_path) -> None:
 def test_focus_survives_full_pool_reset(tmp_path) -> None:
     """清空重建会删空 entries；关注是用户的选择，不能跟着一起丢。"""
 
-    pool = DuckDbStrategyPoolStore(DuckDbMarketDataStore(tmp_path / "market.duckdb"))
+    pool = StrategyPoolStore(MarketDataStore(tmp_path / "market-db"))
     pool.initialize()
     pool.upsert_automatic(
         market="SH",
@@ -447,87 +450,3 @@ def test_focus_survives_full_pool_reset(tmp_path) -> None:
 
     assert pool.list_entries() == []
     assert pool.read_focus() == [{"market": "SH", "code": "600000", "name": "浦发银行"}]
-
-
-def test_pool_page_reads_prefer_the_read_only_fast_path(tmp_path, monkeypatch) -> None:
-    """研究进行中页面还得能读：读优先走只读打开，成功就不该再去要独占连接。
-
-    DuckDB 的读写打开是独占的：研究进程只要持有一条连接，后端的读写打开就会失败并
-    重试约 3.8 秒（_CONNECT_RETRY_DELAYS）。UI 每秒轮询好几个池接口，这些等待会占满
-    请求线程池，整站跟着超时——页面看起来就是「卡在某个阶段不动」。
-    """
-
-    opened: list[bool] = []
-    connected: list[bool] = []
-    original_open = DuckDbMarketDataStore._open
-    original_connect = DuckDbMarketDataStore._connect
-
-    def spy_open(self, *, read_only):  # noqa: ANN001
-        opened.append(bool(read_only))
-        return original_open(self, read_only=read_only)
-
-    def spy_connect(self, *, read_only=None):  # noqa: ANN001
-        resolved = self.read_only if read_only is None else read_only
-        connected.append(bool(resolved))
-        return original_connect(self, read_only=read_only)
-
-    monkeypatch.setattr(DuckDbMarketDataStore, "_open", spy_open)
-    monkeypatch.setattr(DuckDbMarketDataStore, "_connect", spy_connect)
-    market_store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
-    pool = DuckDbStrategyPoolStore(market_store)
-    pool.initialize()
-    opened.clear()
-    connected.clear()
-
-    assert pool.list_entries() == []
-    assert pool.read_focus() == []
-    assert pool.read_research_settings() is None
-    assert pool.get("SH", "600000") is None
-    assert opened and set(opened) == {True}
-    assert connected == []
-
-    pool.upsert_automatic(
-        market="SH",
-        code="600000",
-        name="浦发银行",
-        annual_candidate={"candidate_id": "auto-a"},
-        sharpe_candidate={"candidate_id": "auto-s"},
-        data_fingerprint="bars-1",
-        config_fingerprint="config-1",
-        source_job_id="job-1",
-    )
-    assert connected[0] is False
-
-
-def test_pool_reads_fall_back_when_read_only_open_conflicts(tmp_path, monkeypatch) -> None:
-    """同进程已有写连接时只读打开会被自己拒绝（DuckDB 报 PID 0）：立刻退回读写路径。
-
-    研究 worker 就是同一个进程里既读又写这张表，只读打开在那里必然冲突；不退回
-    去就等于把整条全市场任务拖死——2026-10-16 上线只读快路径后 4 分钟整条任务
-    失败就是这么来的。退回时不额外等待，页面侧本来也用不到这条分支。
-    """
-
-    market_store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
-    pool = DuckDbStrategyPoolStore(market_store)
-    pool.initialize()
-    pool.upsert_automatic(
-        market="SH",
-        code="600000",
-        name="浦发银行",
-        annual_candidate={"candidate_id": "auto-a"},
-        sharpe_candidate={"candidate_id": "auto-s"},
-        data_fingerprint="bars-1",
-        config_fingerprint="config-1",
-        source_job_id="job-1",
-    )
-    original_open = DuckDbMarketDataStore._open
-
-    def refuse_read_only(self, *, read_only):  # noqa: ANN001
-        if read_only:
-            raise duckdb.Error("Could not set lock: Conflicting lock is held in PID 0")
-        return original_open(self, read_only=read_only)
-
-    monkeypatch.setattr(DuckDbMarketDataStore, "_open", refuse_read_only)
-
-    assert [row["code"] for row in pool.list_entries()] == ["600000"]
-    assert pool.read_focus() == []

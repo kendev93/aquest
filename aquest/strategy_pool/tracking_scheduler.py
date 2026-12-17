@@ -9,8 +9,8 @@ from datetime import datetime
 from typing import Any, Literal, cast
 
 from aquest.market_data.auto_sync import ACTIVE_DATA_JOB_DESCRIPTIONS
-from aquest.market_data.store import DuckDbMarketDataStore
-from aquest.strategy_discovery.duckdb_job_store import DuckDbStrategyJobStore
+from aquest.market_data.store import MarketDataStore
+from aquest.strategy_discovery.postgres_job_store import PostgresStrategyJobStore
 from aquest.strategy_pool.signal_session import resolve_signal_session
 from aquest.strategy_pool.tracking_store import PoolTrackingStore
 
@@ -26,7 +26,7 @@ AUTO_TRACKING_MIN_INTERVAL_SECONDS = 30 * 60
 class PoolTrackingScheduler:
     def __init__(
         self,
-        store: DuckDbMarketDataStore,
+        store: MarketDataStore,
         backend: Any,
         runner: Any,
         *,
@@ -35,7 +35,7 @@ class PoolTrackingScheduler:
         self.store, self.backend, self.runner = store, backend, runner
         self.min_interval_seconds = min_interval_seconds
         self.tracks = PoolTrackingStore(store)
-        self.jobs = DuckDbStrategyJobStore(store)
+        self.jobs = PostgresStrategyJobStore(store)
 
     def submit_if_due(self) -> str | None:
         from aquest.market_data.store_base import _WRITE_LOCK

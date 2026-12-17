@@ -34,7 +34,7 @@ def test_waiting_for_evaluation_capacity_is_cancellable() -> None:
 def test_discovery_executor_uses_shared_lease_and_restores_requested_workers(
     tmp_path, monkeypatch
 ) -> None:
-    from aquest.market_data.store import DuckDbMarketDataStore
+    from aquest.market_data.store import MarketDataStore
     from aquest.strategy_discovery.service import StrategyDiscoveryService
 
     created = []
@@ -48,7 +48,7 @@ def test_discovery_executor_uses_shared_lease_and_restores_requested_workers(
 
     monkeypatch.setattr("aquest.strategy_discovery.service.ProcessPoolExecutor", FakeExecutor)
     budget = EvaluationWorkerBudget(4)
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     first = StrategyDiscoveryService(
         store=store, evaluation_workers=8, evaluation_worker_budget=budget
     )
@@ -67,7 +67,7 @@ def test_discovery_executor_uses_shared_lease_and_restores_requested_workers(
 def test_executor_start_failure_does_not_leak_shared_process_capacity(
     tmp_path, monkeypatch
 ) -> None:
-    from aquest.market_data.store import DuckDbMarketDataStore
+    from aquest.market_data.store import MarketDataStore
     from aquest.strategy_discovery.service import StrategyDiscoveryService
 
     def fail(**kwargs):
@@ -76,7 +76,7 @@ def test_executor_start_failure_does_not_leak_shared_process_capacity(
     monkeypatch.setattr("aquest.strategy_discovery.service.ProcessPoolExecutor", fail)
     budget = EvaluationWorkerBudget(2)
     service = StrategyDiscoveryService(
-        store=DuckDbMarketDataStore(tmp_path / "market.duckdb"),
+        store=MarketDataStore(tmp_path / "market-db"),
         evaluation_workers=8,
         evaluation_worker_budget=budget,
     )

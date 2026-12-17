@@ -137,7 +137,7 @@ class ActionAdapter:
 
 
 class _SimService(PortfolioBacktestService):
-    """绕过 DuckDB 默认适配器的测试服务。"""
+    """绕过 PostgreSQL 默认适配器的测试服务。"""
 
     def __init__(self, actions: dict[str, tuple[CorporateAction, ...]] | None = None) -> None:
         self._adapter = ActionAdapter(actions)

@@ -2,14 +2,13 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-import duckdb
 import pandas as pd
 
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 
 
 def test_backtest_history_round_trip_keeps_timestamps_and_payloads(tmp_path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     started = datetime(2026, 9, 11, 8, 30, tzinfo=timezone.utc)
     finished = started + timedelta(seconds=2.5)
 
@@ -51,7 +50,7 @@ def test_backtest_history_round_trip_keeps_timestamps_and_payloads(tmp_path) -> 
 
 
 def test_backtest_history_retains_latest_twenty_per_type(tmp_path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     base = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
     for index in range(22):
@@ -75,7 +74,7 @@ def test_backtest_history_retains_latest_twenty_per_type(tmp_path) -> None:
 
 
 def test_backtest_history_summarizes_names_from_multi_instrument_results(tmp_path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     timestamp = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
     store.save_backtest_history(
@@ -102,7 +101,7 @@ def test_backtest_history_summarizes_names_from_multi_instrument_results(tmp_pat
 
 
 def test_backtest_history_enriches_older_records_from_instrument_names(tmp_path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars(
         "SH",
         "600000",
@@ -148,49 +147,7 @@ def test_backtest_history_enriches_older_records_from_instrument_names(tmp_path)
     assert detail["result"]["trades"][0]["name"] == "浦发银行"
 
 
-def test_strategy_discovery_history_upgrade_backfills_missing_timestamps(tmp_path) -> None:
-    database = tmp_path / "market.duckdb"
-    with duckdb.connect(str(database)) as connection:
-        connection.execute(
-            "CREATE TABLE data_meta (key VARCHAR PRIMARY KEY, value VARCHAR, updated_at TIMESTAMP)"
-        )
-        connection.execute(
-            "INSERT INTO data_meta VALUES ('schema_version', '7', CURRENT_TIMESTAMP)"
-        )
-        connection.execute(
-            """
-            CREATE TABLE strategy_discovery_history (
-                history_id VARCHAR PRIMARY KEY,
-                created_at TIMESTAMP NOT NULL,
-                request_json VARCHAR NOT NULL,
-                search_metadata_json VARCHAR NOT NULL,
-                validation_metadata_json VARCHAR NOT NULL,
-                algorithm_metadata_json VARCHAR NOT NULL,
-                data_fingerprint VARCHAR NOT NULL,
-                results_by_sharpe_json VARCHAR NOT NULL,
-                results_by_return_json VARCHAR NOT NULL,
-                total_trials BIGINT NOT NULL,
-                duration_seconds DOUBLE NOT NULL
-            )
-            """
-        )
-        connection.execute(
-            """
-            INSERT INTO strategy_discovery_history VALUES
-            ('old-run', TIMESTAMP '2026-01-01 08:00:00', '{}', '{"evaluated_trials": 1}',
-             '{}', '{}', '', '[]', '[]', 1, 12.5)
-            """
-        )
-
-    store = DuckDbMarketDataStore(database)
-    detail = store.read_strategy_discovery_history("old-run")
-
-    assert detail is not None
-    assert str(detail["started_at"]).startswith("2026-01-01 08:00:00")
-    assert str(detail["finished_at"]).startswith("2026-01-01 08:00:12")
-
-
-def _saved(store: DuckDbMarketDataStore, history_id: str, backtest_type: str, result) -> dict:
+def _saved(store: MarketDataStore, history_id: str, backtest_type: str, result) -> dict:
     started = datetime(2026, 9, 19, 8, 0, tzinfo=timezone.utc)
     store.save_backtest_history(
         history_id,
@@ -208,7 +165,7 @@ def test_condition_research_summary_prefers_the_strongest_qualified_candidate(
 ) -> None:
     """列表要拿合格候选当门面：提升再高，没过约束也只是噪声。"""
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     summary = _saved(
         store,
         "cond-1",
@@ -267,7 +224,7 @@ def test_condition_research_summary_prefers_the_strongest_qualified_candidate(
 def test_swing_research_summary_reports_parameters_and_the_strongest_indicator(
     tmp_path,
 ) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     summary = _saved(
         store,
         "swing-1",
@@ -323,7 +280,7 @@ def test_swing_research_summary_reports_parameters_and_the_strongest_indicator(
 def test_plain_backtest_summary_is_untouched_by_research_fields(tmp_path) -> None:
     """摘要扩展是按类型分派的，回测历史不该多出一堆研究字段。"""
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     summary = _saved(
         store,
         "portfolio-1",
@@ -344,7 +301,7 @@ def test_plain_backtest_summary_is_untouched_by_research_fields(tmp_path) -> Non
 def test_cross_type_history_keeps_a_quota_for_every_type(tmp_path) -> None:
     """热门类型不该把冷门类型挤出对比列表。"""
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     base = datetime(2026, 1, 1, tzinfo=timezone.utc)
     for index in range(25):
         started = base + timedelta(minutes=index)
@@ -378,7 +335,7 @@ def test_cross_type_history_keeps_a_quota_for_every_type(tmp_path) -> None:
 
 
 def test_read_backtest_histories_keeps_request_order_and_skips_missing(tmp_path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     timestamp = datetime(2026, 1, 1, tzinfo=timezone.utc)
     for history_id in ("a", "b"):
         store.save_backtest_history(

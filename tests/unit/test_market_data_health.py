@@ -17,7 +17,7 @@ from aquest.adapters.market_sync import MarketSyncConfig
 from aquest.adapters.online_market_sync import _restrict_to_codes, _TargetSelection
 from aquest.market_data.adjustment import CorporateAction
 from aquest.market_data.health import CHECK_KEYS, normalize_keys
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 
 DAYS = 60
 START = "2024-01-01"
@@ -48,18 +48,18 @@ def bars(drop: set[str] | None = None, *, length: int = DAYS) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def report(store: DuckDbMarketDataStore):
+def report(store: MarketDataStore):
     return store.health_report(generated_at="2024-03-01T00:00:00", duration_seconds=0.0)
 
 
-def check_by_key(store: DuckDbMarketDataStore) -> dict[str, object]:
+def check_by_key(store: MarketDataStore) -> dict[str, object]:
     return {item.key: item for item in report(store).checks}
 
 
 def test_clean_store_reports_everything_ok(tmp_path: Path) -> None:
     """三只票、同样的日期、没有异常 → 七项检查必须全部 ok。"""
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     for market, code in (("SH", "600000"), ("SZ", "000001"), ("SZ", "300750")):
         store.replace_local_bars(market, code, "stock", bars(), name=code)
 
@@ -76,7 +76,7 @@ def test_clean_store_reports_everything_ok(tmp_path: Path) -> None:
 
 
 def test_missing_days_are_reported_as_gap(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", bars(), name="基准")
     store.replace_local_bars(
         "SZ",
@@ -101,7 +101,7 @@ def test_occurrence_counts_are_not_capped_by_the_example_limit(tmp_path: Path) -
     重下数据，少报的恰恰是最该修的那一批。
     """
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     # 25 只票，各缺一个不同的交易日；其余票当天仍有 bar，所以那天仍是交易日。
     for offset in range(25):
         code = f"{600000 + offset}"
@@ -119,7 +119,7 @@ def test_occurrence_counts_are_not_capped_by_the_example_limit(tmp_path: Path) -
 def test_long_missing_run_is_flagged_separately(tmp_path: Path) -> None:
     """连续缺 8 天：既算缺口，也要单独标成「连续缺失段」（可能是长期停牌）。"""
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", bars(), name="基准")
     store.replace_local_bars(
         "SZ",
@@ -136,7 +136,7 @@ def test_long_missing_run_is_flagged_separately(tmp_path: Path) -> None:
 
 
 def test_bad_ohlc_and_price_jump_are_reported(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", bars(), name="基准")
     frame = bars()
     frame.loc[frame.index[20], "high"] = 1.0
@@ -150,7 +150,7 @@ def test_bad_ohlc_and_price_jump_are_reported(tmp_path: Path) -> None:
 
 
 def test_zero_volume_and_stale_are_warned(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", bars(), name="基准")
     frame = bars()
     frame.loc[frame.index[22], "volume"] = 0.0
@@ -183,7 +183,7 @@ def crashed(frame: pd.DataFrame, index: int, *, ratio: float = 0.5) -> pd.DataFr
 def test_missing_action_reports_unexplained_limit_down(tmp_path: Path) -> None:
     """跌到跌停板以下却查不到事件 → 必须被点名，且**不可**一键重下修复。"""
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", bars(), name="基准")
     store.replace_local_bars("SH", "600666", "stock", crashed(bars(), 20), name="疑似漏记")
 
@@ -207,7 +207,7 @@ def test_recorded_corporate_action_is_not_reported(tmp_path: Path) -> None:
     这一项会长期挂在几百条上，跟永远红灯没区别 —— 而永久红灯等于没人看。
     """
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", bars(), name="基准")
     # 跳变必须砸在**最后一根** bar 上：单日暴跌之后必然跟着一根回到基准的
     # 补偿性大涨，那也是无事件解释的超限跳变、也会被抓 —— 到时候这里就是
@@ -250,7 +250,7 @@ def test_price_jump_thresholds_follow_board_limits(tmp_path: Path) -> None:
     11%）—— 真实库上 49,324 条误报里 46,594 条来自后者。
     """
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", bars(), name="基准")
     # 同样砸在最后一根 bar：跳变日之后的补偿回落本身也是超限跳变，会多出
     # 一条把「affected == 1」的断言打穿。
@@ -271,7 +271,7 @@ def test_price_jump_thresholds_follow_board_limits(tmp_path: Path) -> None:
 def test_missing_action_examples_are_newest_first(tmp_path: Path) -> None:
     """示例按日期倒序：历史候选是常态，要第一时间看见的是**新冒出来的那条**。"""
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", bars(), name="基准")
     frame = bars()
     crashed(frame, 10)
@@ -290,7 +290,7 @@ def test_missing_action_examples_are_newest_first(tmp_path: Path) -> None:
 def test_codes_for_collects_every_flagged_instrument(tmp_path: Path) -> None:
     """修复名单不能只取示例里的那几条——示例只有 20 条，会静默漏掉大部分。"""
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", bars(), name="基准")
     for offset in range(3):
         code = f"00000{offset + 1}"
@@ -310,7 +310,7 @@ def test_codes_for_collects_every_flagged_instrument(tmp_path: Path) -> None:
 def test_codes_without_bars_after_a_failed_redownload(tmp_path: Path) -> None:
     """先删后下的风险出口：删了没补回来的标的必须被点名。"""
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", bars(), name="基准")
     store.replace_local_bars("SZ", "000001", "stock", bars(), name="会被删掉")
 
@@ -337,7 +337,7 @@ def test_other_price_basis_does_not_create_a_price_jump(tmp_path: Path) -> None:
     研究侧根本看不到它——体检的结论是修复（删掉重下）的输入，误报会删掉好数据。
     """
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     flat = bars()
     for column in ("open", "high", "low", "close"):
         flat[column] = 10.0
@@ -358,7 +358,7 @@ def test_other_price_basis_does_not_create_a_price_jump(tmp_path: Path) -> None:
 def test_codes_without_bars_ignores_other_price_basis(tmp_path: Path) -> None:
     """只剩其它口径的残留行，等于研究视图里没有行情，必须继续报成「没有数据」。"""
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", bars(), name="原始价")
     store.upsert_online_bars(_with_key(bars(), "SZ", "000001"))
     store.upsert_local_bars(_with_key(bars(), "SZ", "000001"), price_basis="hfq")
@@ -370,7 +370,7 @@ def test_codes_without_bars_ignores_other_price_basis(tmp_path: Path) -> None:
 
 
 def test_report_carries_overview_counts(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", bars(), name="基准")
 
     data = report(store).to_dict()

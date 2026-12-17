@@ -12,7 +12,7 @@ from fastapi import APIRouter, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse
 
 from aquest.backtest.performance import PerformanceAnalyzer
-from aquest.market_data.store import DuckDbMarketDataStore, MarketDataStoreError
+from aquest.market_data.store import MarketDataStore, MarketDataStoreError
 from aquest.strategy_discovery.job_backend import StrategyJobBackend
 from aquest.strategy_discovery.job_store import JobOperation
 from aquest.strategy_discovery.models import DiscoveryRequest
@@ -51,9 +51,7 @@ def _backend(request: Request) -> StrategyJobBackend:
     return cast(StrategyJobBackend, request.app.state.strategy_job_backend)
 
 
-def _validate_annualization_windows(
-    store: DuckDbMarketDataStore, request: DiscoveryRequest
-) -> None:
+def _validate_annualization_windows(store: MarketDataStore, request: DiscoveryRequest) -> None:
     minimum = PerformanceAnalyzer.MIN_ANNUALIZED_SAMPLE_DAYS + 1
     dates = sorted(store.read_completed_trading_dates())
     for phase, label in (("search", "搜索"), ("validation", "验证")):
@@ -107,7 +105,7 @@ def _preflight_job(
     except (MarketDataStoreError, OSError) as exc:
         raise HTTPException(
             status_code=503,
-            detail="本地行情数据暂不可用，请检查 DuckDB 后重试",
+            detail="本地行情数据暂不可用，请检查数据库后重试",
         ) from exc
 
 
@@ -191,7 +189,7 @@ def create_strategy_discovery(
         )
     except (MarketDataStoreError, OSError) as exc:
         raise HTTPException(
-            status_code=503, detail="本地行情数据暂不可用，请检查 DuckDB 后重试"
+            status_code=503, detail="本地行情数据暂不可用，请检查数据库后重试"
         ) from exc
 
     resource_estimate = _preflight_job(
@@ -258,7 +256,7 @@ def create_portfolio_risk_optimization(
     except (MarketDataStoreError, OSError) as exc:
         raise HTTPException(
             status_code=503,
-            detail="本地行情数据暂不可用，请检查 DuckDB 后重试",
+            detail="本地行情数据暂不可用，请检查数据库后重试",
         ) from exc
 
     resource_estimate = _preflight_job(

@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 
 from aquest.adapters.online_market_sync import OnlineProviderUnavailable
 from aquest.formulas.registry import FORMULA_REGISTRY
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 from aquest.portfolio_backtest.models import PortfolioBacktestConfig
 from aquest.screening.jobs import TaskCancelledError
 from aquest.screening.models import ScanReport
@@ -93,7 +93,7 @@ def test_metadata_returns_signals_modes_and_supported_markets() -> None:
 
 
 def test_completed_screen_results_are_saved_to_history(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     with TestClient(create_app(engine=EmptyEngine(), market_data_store=store)) as client:
         response = client.post("/api/v1/formula-screen/jobs", json=valid_payload(tmp_path))
         assert response.status_code == 202
@@ -117,18 +117,6 @@ def test_health_endpoint_is_lightweight_and_does_not_require_vipdoc() -> None:
     assert response.json() == {"status": "ok"}
 
 
-def test_app_records_database_maintenance_check_on_startup(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
-    store.replace_local_bars("SH", "600000", "stock", _precompute_bars())
-    app = create_app(market_data_store=store, auto_sync_enabled=False)
-
-    with TestClient(app):
-        result = app.state.database_maintenance_result
-
-    assert result["status"] == "baseline"
-    assert result["record_path"].endswith("market.duckdb#data_meta.maintenance_state")
-
-
 def test_formula_screen_request_defaults_to_eight_workers() -> None:
     payload = FormulaScreenRequest(
         selected_signals=["indicator_three.accumulation_zone"],
@@ -142,7 +130,7 @@ def test_formula_screen_request_defaults_to_eight_workers() -> None:
 
 
 def test_indicator_cache_status_and_manual_precompute_job(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", _precompute_bars())
 
     with TestClient(create_app(market_data_store=store)) as client:
@@ -175,7 +163,7 @@ def test_indicator_cache_status_and_manual_precompute_job(tmp_path: Path) -> Non
 def test_clearing_indicator_cache_clears_every_instance(tmp_path: Path, monkeypatch) -> None:
     """组合回测用的是独立缓存实例，清缓存必须两份都清。"""
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     app = create_app(market_data_store=store, auto_sync_enabled=False)
     caches = list(app.state.indicator_caches)
     assert len(caches) == 2
@@ -490,7 +478,7 @@ def test_eastmoney_backfill_forces_stock_full_history_without_local_import() -> 
 
 
 def test_one_click_sync_does_not_import_local_vipdoc(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     events: list[str] = []
 
     class FakeMarketSync:
@@ -627,7 +615,7 @@ def test_portfolio_backtest_job_can_be_created_and_polled(tmp_path: Path) -> Non
         create_app(
             engine=EmptyEngine(),
             portfolio_backtest_service=FakePortfolioService(),
-            market_data_store=DuckDbMarketDataStore(tmp_path / "market.duckdb"),
+            market_data_store=MarketDataStore(tmp_path / "market-db"),
         )
     ) as client:
         response = client.post(
@@ -670,7 +658,7 @@ def test_portfolio_backtest_job_can_be_created_and_polled(tmp_path: Path) -> Non
 
 def test_portfolio_backtest_without_dates_uses_recent_five_years(tmp_path: Path) -> None:
     dates = pd.date_range("2020-01-01", periods=2_200, freq="D")
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars(
         "SH",
         "600000",
@@ -788,7 +776,7 @@ def test_portfolio_backtest_accepts_an_explicit_code_list(tmp_path: Path) -> Non
         create_app(
             engine=EmptyEngine(),
             portfolio_backtest_service=CapturingPortfolioService(),
-            market_data_store=DuckDbMarketDataStore(tmp_path / "market.duckdb"),
+            market_data_store=MarketDataStore(tmp_path / "market-db"),
         )
     ) as client:
         response = client.post(

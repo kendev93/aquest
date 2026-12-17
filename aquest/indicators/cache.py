@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import io
 import json
-import sqlite3
 import time
 from collections import OrderedDict, deque
 from collections.abc import Iterable, Mapping, Sequence
@@ -27,7 +26,7 @@ from aquest.formulas.registry import FORMULA_REGISTRY, FormulaDefinition, Formul
 from aquest.formulas.types import FormulaResult
 from aquest.market_data.adjustment import frame_adjust_version
 from aquest.market_data.models import InstrumentRef, StockRef
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 from aquest.market_data.store_base import DEFAULT_PRICE_BASIS
 from aquest.market_data.store_indicator_cache import (
     _ADJUST_VERSION_MARKER,
@@ -354,11 +353,11 @@ def merge_results(pieces: Sequence[FormulaResult]) -> FormulaResult:
 
 
 class IndicatorCache:
-    """Cache built-in formula arrays in memory and, when available, DuckDB."""
+    """Cache built-in formula arrays in memory and, when available, PostgreSQL."""
 
     def __init__(
         self,
-        store: DuckDbMarketDataStore | None = None,
+        store: MarketDataStore | None = None,
         *,
         registry: FormulaRegistry | None = None,
         max_memory_entries: int = 128,
@@ -471,7 +470,7 @@ class IndicatorCache:
             return {}
         try:
             rows = self._store.indicator_cache_chunk_index(keys)
-        except (AttributeError, RuntimeError, OSError, sqlite3.Error):
+        except (AttributeError, RuntimeError, OSError):
             return {}
         grouped: dict[tuple[str, str, str], list[dict[str, object]]] = {}
         for row in rows:
@@ -488,7 +487,7 @@ class IndicatorCache:
             return
         try:
             self._store.retag_indicator_cache_chunks(entries)
-        except (AttributeError, RuntimeError, OSError, sqlite3.Error):
+        except (AttributeError, RuntimeError, OSError):
             return
 
     def _revision(self, market: str, code: str, frame: pd.DataFrame) -> str:
@@ -699,7 +698,7 @@ class IndicatorCache:
                 )
             finally:
                 self._record_phase("_persistent_read_time_ms", started)
-        except (RuntimeError, sqlite3.Error):
+        except RuntimeError:
             return 0
         grouped: dict[tuple[str, ...], list[dict[str, object]]] = {}
         for row in rows:
@@ -1009,7 +1008,7 @@ class IndicatorCache:
                 )
             finally:
                 self._record_phase("_persistent_read_time_ms", started)
-        except (RuntimeError, sqlite3.Error):
+        except RuntimeError:
             return {}
 
     def _persistent_custom_get(self, key: _CustomCacheKey) -> dict[str, object] | None:
@@ -1030,7 +1029,7 @@ class IndicatorCache:
                 )
             finally:
                 self._record_phase("_persistent_read_time_ms", started)
-        except (RuntimeError, sqlite3.Error):
+        except RuntimeError:
             return None
 
     def _decode_chunks(
@@ -1179,8 +1178,8 @@ class IndicatorCache:
                 )
             finally:
                 self._record_phase("_persistent_write_time_ms", started)
-        except (RuntimeError, sqlite3.Error):
-            # 只读存储、以及 SQLite 后端的锁冲突/表缺失都属于「派生缓存不可用」：
+        except RuntimeError:
+            # 只读存储、以及数据库瞬态错误都属于「派生缓存不可用」：
             # 结果仍然算得出来，缓存只是加速，不能反过来让同步或回测失败。
             return
 
@@ -1292,7 +1291,7 @@ class IndicatorCache:
                 )
             finally:
                 self._record_phase("_persistent_write_time_ms", started)
-        except (RuntimeError, sqlite3.Error):
+        except RuntimeError:
             return
 
     def _record_phase(self, attribute: str, started: float) -> None:

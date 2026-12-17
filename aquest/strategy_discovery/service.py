@@ -20,9 +20,9 @@ from typing import Protocol, cast
 
 from aquest.indicators.cache import IndicatorCache
 from aquest.individual_research.search_policy import FULL_LIMIT, MEDIUM_LIMIT
-from aquest.market_data.adapter import DuckDbMarketDataAdapter, MarketDataAdapter
+from aquest.market_data.adapter import MarketDataAdapter, StoreMarketDataAdapter
 from aquest.market_data.models import InstrumentBoard, InstrumentType
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 from aquest.portfolio_backtest.models import (
     PortfolioBacktestConfig,
     PortfolioBacktestReport,
@@ -70,12 +70,12 @@ def _init_discovery_worker(
     snapshot_path: str | None = None,
 ) -> None:
     global _WORKER_DISCOVERY_SERVICE
-    # 这里刻意**不**复用读连接：DuckDB 的只读句柄会挡住另一个进程的读写打开，而
+    # 这里为每个 worker 独立创建只读存储会话，避免与主进程写事务互相等待，而
     # backend 的池表读写只能以读写模式打开（同锁语义实验见
     # docs/research-performance-log.md）。逐候选的查询已经由「公司行动按批次刷新」
     # 消掉，剩下的是每批一次开合，让出的窗口正是 backend 写进度用的。
-    worker_store = DuckDbMarketDataStore(database_path, read_only=True)
-    market_adapter = DuckDbMarketDataAdapter(worker_store)
+    worker_store = MarketDataStore(database_path, read_only=True)
+    market_adapter = StoreMarketDataAdapter(worker_store)
     worker_portfolio = PortfolioBacktestService(
         adapter=market_adapter,
         indicator_cache=IndicatorCache(),
@@ -126,13 +126,13 @@ class PortfolioServiceLike(Protocol):
 
 
 class StrategyDiscoveryService:
-    """Run bounded strategy discovery against local DuckDB market data."""
+    """Run bounded strategy discovery against local market data."""
 
     def __init__(
         self,
         *,
         portfolio_service: PortfolioServiceLike | None = None,
-        store: DuckDbMarketDataStore | None = None,
+        store: MarketDataStore | None = None,
         market_data_adapter: MarketDataAdapter | None = None,
         discovery_snapshot: DiscoverySnapshot | None = None,
         evaluation_workers: int | None = None,
@@ -140,12 +140,12 @@ class StrategyDiscoveryService:
         discovery_snapshot_cache: DiscoverySnapshotCache | None = None,
         evaluation_worker_budget: EvaluationWorkerBudget | None = None,
     ) -> None:
-        selected_store = store or DuckDbMarketDataStore()
+        selected_store = store or MarketDataStore()
         selected_market_adapter = market_data_adapter or getattr(
             portfolio_service, "_adapter", None
         )
         if selected_market_adapter is None:
-            selected_market_adapter = DuckDbMarketDataAdapter(selected_store)
+            selected_market_adapter = StoreMarketDataAdapter(selected_store)
         self._market_data_adapter = cast(MarketDataAdapter, selected_market_adapter)
         self._portfolio_service = portfolio_service or PortfolioBacktestService(
             adapter=self._market_data_adapter,

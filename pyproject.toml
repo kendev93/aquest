@@ -5,13 +5,12 @@ build-backend = "hatchling.build"
 [project]
 name = "aquest"
 version = "0.4.4"
-description = "A股策略研究：基于 DuckDB 的跨平台指标筛选、组合与回测应用"
+description = "A股策略研究：基于 PostgreSQL 的跨平台指标筛选、组合与回测应用"
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.14,<3.15"
 dependencies = [
   "cryptography>=41,<52",
-  "duckdb>=1.5,<3",
   "fastapi>=0.110,<1",
   "lightgbm>=4,<5",
   # 回测内核的可选 JIT 加速：aquest.jit 没有它也能跑（纯 Python 回退，

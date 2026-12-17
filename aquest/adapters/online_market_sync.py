@@ -42,7 +42,7 @@ from aquest.market_data.staging import (
     latest_frame_from_rows,
     serialize_latest_rows,
 )
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 from aquest.market_data.store_base import HISTORY_START
 from aquest.market_data.sync_session import latest_completed_session, range_display_bound
 
@@ -1122,7 +1122,7 @@ class OnlineMarketSync:
 
     def __init__(
         self,
-        store: DuckDbMarketDataStore | None = None,
+        store: MarketDataStore | None = None,
         module_factory: OnlineModuleFactory | None = None,
         clock: Callable[[], datetime] | None = None,
         sleep: SleepFunction = time.sleep,
@@ -1131,7 +1131,7 @@ class OnlineMarketSync:
     ) -> None:
         if request_interval_seconds < 0:
             raise ValueError("在线行情请求间隔不能小于 0")
-        self._store = store or DuckDbMarketDataStore()
+        self._store = store or MarketDataStore()
         self._module_factory = module_factory or _default_module
         self._clock = clock or (lambda: datetime.now(_SHANGHAI_TZ))
         self._sleep = sleep

@@ -21,11 +21,11 @@ from aquest.formulas.custom import (
 from aquest.formulas.registry import FORMULA_REGISTRY, FormulaRegistry
 from aquest.formulas.types import FormulaResult
 from aquest.indicators.cache import IndicatorCache
-from aquest.market_data.adapter import DuckDbMarketDataAdapter, MarketDataAdapter
+from aquest.market_data.adapter import MarketDataAdapter, StoreMarketDataAdapter
 from aquest.market_data.adjustment import CorporateAction, mark_adjusted
 from aquest.market_data.day_format import classify_board, classify_instrument
 from aquest.market_data.models import StockRef
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 
 from .models import ScanConfig, ScanReport, ScreenCondition, ScreenMatch
 from .rules import RuleGroup
@@ -407,7 +407,7 @@ class ScreenEngine:
         registry: FormulaRegistry | None = None,
         indicator_cache: IndicatorCache | None = None,
     ) -> None:
-        self._adapter = adapter or DuckDbMarketDataAdapter(DuckDbMarketDataStore())
+        self._adapter = adapter or StoreMarketDataAdapter(MarketDataStore())
         self._registry = registry or FORMULA_REGISTRY
         self._indicator_cache = indicator_cache
 
@@ -510,7 +510,7 @@ class ScreenEngine:
                     progress_callback(current, len(refs), outcome)
             return outcomes
 
-        # Each worker opens its own DuckDB connection through the adapter. This
+        # Each worker opens its own database session through the adapter. This
         # avoids sharing a connection across threads/processes and keeps custom
         # injected adapters usable in tests and embedding applications.
         executor_type = ThreadPoolExecutor

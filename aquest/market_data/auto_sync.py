@@ -25,7 +25,7 @@ from aquest.indicators.precompute import (
 )
 from aquest.market_data.dates import parse_iso_date
 from aquest.market_data.models import stored_end_year
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 from aquest.market_data.sync_call import call_market_sync
 from aquest.market_data.sync_session import (
     MARKET_SESSION_PUBLISHED_TIME,
@@ -118,7 +118,7 @@ class AutomaticMarketSyncScheduler:
     def __init__(
         self,
         *,
-        store: DuckDbMarketDataStore,
+        store: MarketDataStore,
         runner: ScreenJobRunner,
         market_sync: MarketSyncService,
         precomputer: IndicatorPrecomputeService,

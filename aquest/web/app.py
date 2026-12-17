@@ -26,19 +26,14 @@ from aquest.individual_research.service import IndividualStockResearchService
 from aquest.instrument_lab.service import InstrumentLabService
 from aquest.market_data.adapter import (
     BatchMarketDataAdapter,
-    DuckDbMarketDataAdapter,
     MarketDataAdapter,
+    StoreMarketDataAdapter,
 )
 from aquest.market_data.auto_sync import AutomaticMarketSyncScheduler
 from aquest.market_data.local_import import LocalDayImportService
-from aquest.market_data.maintenance import (
-    DatabaseMaintenanceScheduler,
-    DatabaseMaintenanceService,
-    resolve_backup_retention_days,
-)
 from aquest.market_data.service import LocalMarketDataService
 from aquest.market_data.staging import cleanup_stale_staging, staging_directory
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 from aquest.portfolio_backtest.auto_tracking import StrategyTrackingScheduler
 from aquest.portfolio_backtest.service import PortfolioBacktestService
 from aquest.release_check import (
@@ -54,14 +49,14 @@ from aquest.screening.jobs import (
     ScreenJobRunner,
 )
 from aquest.stock_groups.service import StockGroupService
-from aquest.strategy_discovery.duckdb_job_store import DuckDbStrategyJobStore
 from aquest.strategy_discovery.job_backend import (
-    DuckDbStrategyJobBackend,
+    DatabaseStrategyJobBackend,
     InProcessStrategyJobBackend,
     StrategyJobBackend,
 )
 from aquest.strategy_discovery.job_store import default_strategy_job_root
 from aquest.strategy_discovery.job_sweeper import StaleJobSweeper
+from aquest.strategy_discovery.postgres_job_store import PostgresStrategyJobStore
 from aquest.strategy_discovery.resources import resolve_discovery_workers
 from aquest.strategy_discovery.service import StrategyDiscoveryService
 from aquest.strategy_fitness.service import StrategyFitnessService
@@ -72,7 +67,7 @@ from aquest.strategy_pool.research_scheduler import (
 )
 from aquest.strategy_pool.service import MarketStrategyPoolService
 from aquest.strategy_pool.simulations import PoolSimulations
-from aquest.strategy_pool.store import DuckDbStrategyPoolStore
+from aquest.strategy_pool.store import StrategyPoolStore
 from aquest.strategy_pool.tracking_scheduler import PoolTrackingScheduler
 from aquest.strategy_pool.tracking_store import PoolTrackingStore
 from aquest.swing_research.service import SwingResearchService
@@ -109,10 +104,10 @@ async def _cancel_background_tasks(tasks: list[asyncio.Task[None] | None]) -> No
             )
 
 
-def _resolve_market_data_adapter(store: DuckDbMarketDataStore) -> MarketDataAdapter:
+def _resolve_market_data_adapter(store: MarketDataStore) -> MarketDataAdapter:
     """Return the adapter over this installation's own market database."""
 
-    return DuckDbMarketDataAdapter(store)
+    return StoreMarketDataAdapter(store)
 
 
 def create_app(
@@ -137,12 +132,11 @@ def create_app(
     candidate_library_service: CandidateLibraryService | object | None = None,
     stock_group_service: StockGroupService | object | None = None,
     local_market_data_service: LocalMarketDataService | object | None = None,
-    market_data_store: DuckDbMarketDataStore | object | None = None,
+    market_data_store: MarketDataStore | object | None = None,
     market_data_adapter: MarketDataAdapter | object | None = None,
     strategy_worker_token: str | None = None,
     indicator_cache: IndicatorCache | object | None = None,
     indicator_precompute_service: IndicatorPrecomputeService | object | None = None,
-    database_maintenance_service: DatabaseMaintenanceService | object | None = None,
     auto_sync_enabled: bool | None = None,
     auto_sync_interval_seconds: float | None = None,
     strategy_tracking_enabled: bool | None = None,
@@ -160,12 +154,12 @@ def create_app(
     )
     owns_runner = runner is None
     selected_store = cast(
-        DuckDbMarketDataStore,
-        market_data_store if market_data_store is not None else DuckDbMarketDataStore(),
+        MarketDataStore,
+        market_data_store if market_data_store is not None else MarketDataStore(),
     )
-    selected_strategy_job_store = DuckDbStrategyJobStore(selected_store)
+    selected_strategy_job_store = PostgresStrategyJobStore(selected_store)
     pool_simulations = PoolSimulations(selected_store)
-    selected_strategy_pool_store = DuckDbStrategyPoolStore(selected_store)
+    selected_strategy_pool_store = StrategyPoolStore(selected_store)
     selected_adapter = cast(
         MarketDataAdapter,
         market_data_adapter
@@ -199,15 +193,6 @@ def create_app(
         current_version=__version__,
         repository=release_repository(),
         enabled=release_check_enabled(),
-    )
-    selected_maintenance_service = cast(
-        DatabaseMaintenanceService,
-        database_maintenance_service
-        if database_maintenance_service is not None
-        else DatabaseMaintenanceService(
-            selected_store.database_path,
-            retention_days=resolve_backup_retention_days(),
-        ),
     )
     selected_runner = runner or ScreenJobRunner(
         engine=engine
@@ -278,7 +263,7 @@ def create_app(
             selected_discovery_service,
         )
         if strategy_discovery_service is not None
-        else DuckDbStrategyJobBackend(
+        else DatabaseStrategyJobBackend(
             selected_store,
             selected_strategy_job_store,
             worker_count=resolve_discovery_workers(),
@@ -291,49 +276,21 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        # 状态表（池、跟踪、任务）拆到同目录的 state.duckdb：行情同步合并日线时，它们不再
-        # 跟着抢同一把写锁。只拷贝不删除，拆库失败就退回单库，不能让应用起不来。
-        #
-        # 放在 lifespan 而不是 create_app：模块级 `app = create_app()` 会在任何
-        # `import aquest.web.app` 时执行，建库/拷表属于写盘副作用，不该由一次导入触发。
         # 进程启动与服务就绪分开：worker 要等的不是 healthz，而是这些阶段完成。
         app.state.readiness = {
             "process": "started",
-            "state_database": "skipped" if selected_store.read_only else "pending",
+            "state_database": "pending",
             "market_store": "pending",
             "pool_store": "pending",
             "simulations": "pending",
-            "indicator_cache": "pending",
             "ready": False,
         }
         readiness = app.state.readiness
-        if selected_store.postgres_state_enabled:
-            with selected_store.state_read_session() as connection:
-                connection.execute("SELECT 1 FROM strategy_jobs LIMIT 0")
-            if selected_store.postgres_history_enabled:
-                from aquest.market_data.store_base import STATE_TABLES
-                from aquest.market_data.store_history import ASSET_TABLES
-
-                with selected_store.history_read_session() as connection:
-                    for table in ASSET_TABLES:
-                        if table not in STATE_TABLES:
-                            connection.execute(f"SELECT 1 FROM {table} LIMIT 0")
-            readiness["state_database"] = "ready"
-        elif not selected_store.read_only:
-            try:
-                split_tables = selected_store.ensure_state_database()
-                if split_tables:
-                    logger.info(
-                        "状态表已拆到 %s：%s", selected_store.state_database_path, split_tables
-                    )
-            except Exception:  # noqa: BLE001 - 拆库失败退回单库即可
-                readiness["state_database"] = "failed"
-                logger.exception("状态表拆库失败，继续使用行情库")
-            else:
-                readiness["state_database"] = "ready"
+        with selected_store.state_read_session() as connection:
+            connection.execute("SELECT 1 FROM strategy_jobs LIMIT 0")
+        readiness["state_database"] = "ready"
         app.state.auto_sync_job_id = None
         auto_sync_task: asyncio.Task[None] | None = None
-        maintenance_task: asyncio.Task[None] | None = None
         tracking_task: asyncio.Task[None] | None = None
         pool_tracking_task: asyncio.Task[None] | None = None
         pool_research_task: asyncio.Task[None] | None = None
@@ -352,49 +309,10 @@ def create_app(
         )
         if imported_strategy_jobs:
             logger.info(
-                "已将 %d 条旧策略任务状态迁入 AQuest DuckDB",
+                "已将 %d 条旧策略任务状态迁入 AQuest 数据库",
                 imported_strategy_jobs,
             )
-        try:
-            cleanup_stale_staging(staging_directory(selected_store.database_path))
-            if selected_store.postgres_market_enabled:
-                app.state.database_maintenance_result = {"status": "skipped", "reason": "postgres"}
-            elif selected_runner.has_active_jobs() or has_active_strategy_jobs():
-                app.state.database_maintenance_result = {
-                    "status": "skipped",
-                    "reason": "active_jobs",
-                }
-            else:
-                maintenance_result = selected_maintenance_service.run_if_needed()
-                app.state.database_maintenance_result = maintenance_result.to_dict()
-                if maintenance_result.status == "failed":
-                    logger.warning("启动时 DuckDB 整理未完成: %s", maintenance_result.error)
-        except Exception:  # noqa: BLE001 - maintenance failure must not block the app
-            logger.exception("启动时 DuckDB 整理检查失败")
-            app.state.database_maintenance_result = {
-                "status": "failed",
-                "reason": "maintenance_check_failed",
-            }
-        # 指标缓存（SQLite）里每天的新指纹都会留下一份，旧指纹永远查不到。启动时清掉
-        # 过期代并在空页多时 VACUUM——此刻还没有别的连接，是唯一能独占整库的时机。
-        # 失败不影响启动：清理下次还会再做。
-        try:
-            cache_stats = selected_store.maintain_indicator_cache()
-            if cache_stats:
-                app.state.indicator_cache_maintenance = cache_stats
-                logger.info("启动时指标缓存维护: %s", cache_stats)
-        except Exception:  # noqa: BLE001 - cache maintenance must not block the app
-            readiness["indicator_cache"] = "failed"
-            logger.exception("启动时指标缓存维护失败")
-        else:
-            readiness["indicator_cache"] = "ready"
-        if owns_runner and not selected_store.postgres_market_enabled:
-            maintenance_scheduler = DatabaseMaintenanceScheduler(
-                selected_maintenance_service,
-                selected_runner,
-                additional_busy_check=has_active_strategy_jobs,
-            )
-            maintenance_task = asyncio.create_task(maintenance_scheduler.run())
+        cleanup_stale_staging(staging_directory(selected_store.database_path))
         # 后台调度只由「自己持有执行器」的那个进程起：嵌入方传了 runner 时调度归它管，
         # 同一个库上再起一套只会在同一交易日重复提交。
         if owns_runner and selected_auto_sync_enabled:
@@ -484,7 +402,6 @@ def create_app(
                         simulation_task,
                         pool_tracking_task,
                         pool_research_task,
-                        maintenance_task,
                         auto_sync_task,
                         tracking_task,
                         release_task,
@@ -498,7 +415,7 @@ def create_app(
 
     app = FastAPI(
         title="AQuest",
-        description="基于项目自有 DuckDB 行情仓库的指标筛选、组合与回测 API",
+        description="基于项目自有 PostgreSQL 行情仓库的指标筛选、组合与回测 API",
         version="0.4.4",
         lifespan=lifespan,
     )
@@ -569,8 +486,6 @@ def create_app(
     app.state.auto_sync_interval_seconds = selected_auto_sync_interval
     app.state.strategy_tracking_enabled = selected_tracking_enabled
     app.state.strategy_tracking_interval_seconds = selected_tracking_interval
-    app.state.database_maintenance_service = selected_maintenance_service
-    app.state.database_maintenance_result = None
     app.add_middleware(BodySizeLimitMiddleware)
     app.add_middleware(
         CORSMiddleware,

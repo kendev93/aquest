@@ -17,7 +17,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from aquest.adapters.market_sync import MarketSyncConfig
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 from aquest.web.app import create_app
 
 _JOB_TIMEOUT_SECONDS = 20.0
@@ -65,7 +65,7 @@ class _FakePrecomputeService:
 class _FakeSyncService:
     """代替在线通道：把 ``redownload`` 里的日线当成"刚拉下来的全历史"写回库里。"""
 
-    def __init__(self, store: DuckDbMarketDataStore, redownload: dict[str, list[float]]) -> None:
+    def __init__(self, store: MarketDataStore, redownload: dict[str, list[float]]) -> None:
         self._store = store
         self._redownload = redownload
         self.configs: list[MarketSyncConfig] = []
@@ -112,7 +112,7 @@ def _client(
 ) -> Iterator[tuple[TestClient, _FakeSyncService]]:
     """起一个注入假同步服务的 app；``with`` 才能跑 lifespan（任务执行器要它）。"""
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     service = _FakeSyncService(store, redownload)
     app = create_app(
         market_data_store=store,

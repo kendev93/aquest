@@ -1,4 +1,4 @@
-"""Composite mixin for the history records persisted by DuckDB."""
+"""Composite mixin for the persisted history records."""
 
 from __future__ import annotations
 

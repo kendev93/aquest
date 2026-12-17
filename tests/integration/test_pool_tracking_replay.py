@@ -5,14 +5,14 @@ import zlib
 import pandas as pd
 import pytest
 
-from aquest.market_data.adapter import DuckDbMarketDataAdapter
+from aquest.market_data.adapter import StoreMarketDataAdapter
 from aquest.market_data.adjustment import CorporateAction, compute_factor_ratio
 from aquest.market_data.models import StockRef
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 from aquest.market_data.store_base import RESEARCH_START
 from aquest.portfolio_backtest.service import PortfolioBacktestService
 from aquest.strategy_discovery.worker_api_client import TransientWorkerApiError
-from aquest.strategy_pool.store import DuckDbStrategyPoolStore
+from aquest.strategy_pool.store import StrategyPoolStore
 from aquest.strategy_pool.tracking import replay_account
 from aquest.strategy_pool.tracking_store import PoolTrackingStore, encode_snapshot, signature
 
@@ -64,9 +64,9 @@ def test_summary_full_period_and_benchmark_follow_the_replay_window(tmp_path):
 
     from aquest.portfolio_backtest.service import PortfolioBacktestService
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", bars(4))
-    adapter = DuckDbMarketDataAdapter(store)
+    adapter = StoreMarketDataAdapter(store)
     service = PortfolioBacktestService(adapter=adapter)
     value = candidate()
     version = dict(
@@ -120,9 +120,9 @@ def test_summary_full_period_and_benchmark_follow_the_replay_window(tmp_path):
 
 
 def test_verified_append_replays_only_new_dates_and_matches_full_backtest(tmp_path):
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", bars(2))
-    adapter = DuckDbMarketDataAdapter(store)
+    adapter = StoreMarketDataAdapter(store)
     service = PortfolioBacktestService(adapter=adapter)
     value = candidate()
     version = dict(
@@ -192,9 +192,9 @@ def test_summary_reports_post_launch_days_and_benchmark(tmp_path):
     没有上线时间的版本没有窗口，两字段为 0 / None。
     """
 
-    store = DuckDbMarketDataStore(tmp_path / "post-launch.duckdb")
+    store = MarketDataStore(tmp_path / "post-launch-db")
     store.replace_local_bars("SH", "600000", "stock", bars(3))
-    adapter = DuckDbMarketDataAdapter(store)
+    adapter = StoreMarketDataAdapter(store)
     service = PortfolioBacktestService(adapter=adapter)
     ref = adapter.stock_ref("", "SH", "600000")
     value = candidate()
@@ -309,9 +309,9 @@ def test_buy_rule_stays_true_but_is_reported_blocked_during_risk_cooldown(tmp_pa
             bar_status=["completed"] * 5,
         )
     )
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", frame)
-    adapter = DuckDbMarketDataAdapter(store)
+    adapter = StoreMarketDataAdapter(store)
     service = PortfolioBacktestService(adapter=adapter)
     value = candidate()
     value["config"].update(initial_cash=1000, stop_loss_pct=0.2, stop_loss_cooldown_days=2)
@@ -350,9 +350,9 @@ def test_risk_exit_stays_open_on_the_trigger_day_and_closes_the_next(tmp_path):
             bar_status=["completed"] * 5,
         )
     )
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", frame)
-    adapter = DuckDbMarketDataAdapter(store)
+    adapter = StoreMarketDataAdapter(store)
     service = PortfolioBacktestService(adapter=adapter)
     value = candidate()
     value["config"].update(initial_cash=1000, stop_loss_pct=0.2, stop_loss_cooldown_days=2)
@@ -402,9 +402,9 @@ def test_risk_exit_stays_open_on_the_trigger_day_and_closes_the_next(tmp_path):
 def test_held_position_keeps_its_buy_signal_unblocked(tmp_path):
     """持仓中标的的买入信号不算阻断：那只是不加仓，规则事实仍然有效。"""
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", bars(2))
-    adapter = DuckDbMarketDataAdapter(store)
+    adapter = StoreMarketDataAdapter(store)
     service = PortfolioBacktestService(adapter=adapter)
     value = candidate()
     value["config"].update(initial_cash=1000, stop_loss_pct=None)
@@ -422,8 +422,8 @@ def test_held_position_keeps_its_buy_signal_unblocked(tmp_path):
 
 
 def test_snapshot_commit_rejects_archived_versions_and_keeps_last_good_on_failure(tmp_path):
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
-    pool = DuckDbStrategyPoolStore(store)
+    store = MarketDataStore(tmp_path / "market-db")
+    pool = StrategyPoolStore(store)
     pool.upsert_automatic(
         market="SH",
         code="600000",
@@ -458,9 +458,9 @@ def test_snapshot_commit_rejects_archived_versions_and_keeps_last_good_on_failur
     ],
 )
 def test_incremental_preserves_exit_state_and_pending_orders(tmp_path, settings):
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", bars(2))
-    adapter = DuckDbMarketDataAdapter(store)
+    adapter = StoreMarketDataAdapter(store)
     service = PortfolioBacktestService(adapter=adapter)
     value = candidate()
     value["config"].update(settings)
@@ -487,11 +487,11 @@ def test_tracking_runner_batches_snapshots_and_falls_back_when_the_batch_fails(t
     from aquest.strategy_discovery.evaluation_budget import EvaluationWorkerBudget
     from aquest.strategy_pool.tracking_runner import PoolTrackingRunner
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     codes = ("600000", "600001", "600002")
     for code in codes:
         store.replace_local_bars("SH", code, "stock", bars(3))
-    pool = DuckDbStrategyPoolStore(store)
+    pool = StrategyPoolStore(store)
     for code in codes:
         pool.upsert_automatic(
             market="SH",
@@ -597,11 +597,11 @@ def test_tracking_runner_reports_phase_timing_and_reuse(tmp_path):
     from aquest.strategy_discovery.evaluation_budget import EvaluationWorkerBudget
     from aquest.strategy_pool.tracking_runner import REPLAY_PHASE_KEYS, PoolTrackingRunner
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     codes = ("600000", "600001")
     for code in codes:
         store.replace_local_bars("SH", code, "stock", bars(3))
-    pool = DuckDbStrategyPoolStore(store)
+    pool = StrategyPoolStore(store)
     for code in codes:
         pool.upsert_automatic(
             market="SH",
@@ -676,11 +676,11 @@ def test_tracking_runner_keeps_idle_slots_under_cpu_pressure(tmp_path, monkeypat
     loads = iter([0.0] * 2 + [1e6] * 3 + [0.0] * 400)
     monkeypatch.setattr(runner_module, "get_cpu_load_average_1m", lambda: next(loads, 0.0))
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     codes = tuple(f"60000{i}" for i in range(8))
     for code in codes:
         store.replace_local_bars("SH", code, "stock", bars(3))
-    pool = DuckDbStrategyPoolStore(store)
+    pool = StrategyPoolStore(store)
     for code in codes:
         pool.upsert_automatic(
             market="SH",
@@ -729,11 +729,11 @@ def test_tracking_runner_waits_out_a_locked_state_db_before_starting(tmp_path, m
 
     monkeypatch.setattr(runner_module, "_STATE_READ_RETRY_DELAYS_SECONDS", (0.0, 0.0))
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     codes = ("600000", "600001")
     for code in codes:
         store.replace_local_bars("SH", code, "stock", bars(3))
-    pool = DuckDbStrategyPoolStore(store)
+    pool = StrategyPoolStore(store)
     for code in codes:
         pool.upsert_automatic(
             market="SH",
@@ -782,9 +782,9 @@ def test_tracking_runner_keeps_version_status_when_snapshot_transport_is_transie
     from aquest.strategy_discovery.worker_api_client import TransientWorkerApiError
     from aquest.strategy_pool.tracking_runner import PoolTrackingRunner
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", bars(3))
-    pool = DuckDbStrategyPoolStore(store)
+    pool = StrategyPoolStore(store)
     pool.upsert_automatic(
         market="SH",
         code="600000",
@@ -828,9 +828,9 @@ def test_tracking_runner_reuses_snapshot_until_market_data_changes(tmp_path, mon
     from aquest.strategy_discovery.evaluation_budget import EvaluationWorkerBudget
     from aquest.strategy_pool.tracking_runner import PoolTrackingRunner
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", bars(3))
-    pool = DuckDbStrategyPoolStore(store)
+    pool = StrategyPoolStore(store)
     pool.upsert_automatic(
         market="SH",
         code="600000",
@@ -933,7 +933,7 @@ def test_batch_snapshot_read_matches_single_reads(tmp_path):
 
     from aquest.strategy_pool.tracking_store import PoolTrackingStore
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     tracks = PoolTrackingStore(store)
     payloads = {
         "v1": {"summary": {"as_of_date": "2026-09-03"}, "checkpoint": {"cash": 1.0}},
@@ -972,8 +972,8 @@ def test_a_fully_reused_signal_scan_still_projects_every_symbol(tmp_path):
     from aquest.strategy_discovery.evaluation_budget import EvaluationWorkerBudget
     from aquest.strategy_pool.tracking_runner import PoolTrackingRunner
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
-    pool = DuckDbStrategyPoolStore(store)
+    store = MarketDataStore(tmp_path / "market-db")
+    pool = StrategyPoolStore(store)
     tracks = PoolTrackingStore(store)
     for market, code in (("SH", "600000"), ("SZ", "000001")):
         store.replace_local_bars(market, code, "stock", bars(3))
@@ -1026,13 +1026,13 @@ def test_a_fully_reused_signal_scan_still_projects_every_symbol(tmp_path):
 def test_scheduler_trading_day_dedup_and_new_version_initialization(tmp_path):
     from types import SimpleNamespace
 
-    from aquest.strategy_discovery.duckdb_job_store import DuckDbStrategyJobStore
-    from aquest.strategy_discovery.job_backend import DuckDbStrategyJobBackend
+    from aquest.strategy_discovery.job_backend import DatabaseStrategyJobBackend
+    from aquest.strategy_discovery.postgres_job_store import PostgresStrategyJobStore
     from aquest.strategy_pool.tracking_scheduler import PoolTrackingScheduler
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", bars(3))
-    pool = DuckDbStrategyPoolStore(store)
+    pool = StrategyPoolStore(store)
     pool.upsert_automatic(
         market="SH",
         code="600000",
@@ -1043,9 +1043,9 @@ def test_scheduler_trading_day_dedup_and_new_version_initialization(tmp_path):
         config_fingerprint="b",
         source_job_id="job",
     )
-    jobs = DuckDbStrategyJobStore(store)
-    backend = DuckDbStrategyJobBackend(
-        store, jobs, market_data_adapter=DuckDbMarketDataAdapter(store)
+    jobs = PostgresStrategyJobStore(store)
+    backend = DatabaseStrategyJobBackend(
+        store, jobs, market_data_adapter=StoreMarketDataAdapter(store)
     )
     scheduler = PoolTrackingScheduler(
         store,
@@ -1092,13 +1092,13 @@ def test_scheduler_does_not_rescan_the_same_day_more_often_than_the_interval(tmp
 
     from types import SimpleNamespace
 
-    from aquest.strategy_discovery.duckdb_job_store import DuckDbStrategyJobStore
-    from aquest.strategy_discovery.job_backend import DuckDbStrategyJobBackend
+    from aquest.strategy_discovery.job_backend import DatabaseStrategyJobBackend
+    from aquest.strategy_discovery.postgres_job_store import PostgresStrategyJobStore
     from aquest.strategy_pool.tracking_scheduler import PoolTrackingScheduler
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", bars(3))
-    pool = DuckDbStrategyPoolStore(store)
+    pool = StrategyPoolStore(store)
     pool.upsert_automatic(
         market="SH",
         code="600000",
@@ -1109,9 +1109,9 @@ def test_scheduler_does_not_rescan_the_same_day_more_often_than_the_interval(tmp
         config_fingerprint="b",
         source_job_id="job",
     )
-    jobs = DuckDbStrategyJobStore(store)
-    backend = DuckDbStrategyJobBackend(
-        store, jobs, market_data_adapter=DuckDbMarketDataAdapter(store)
+    jobs = PostgresStrategyJobStore(store)
+    backend = DatabaseStrategyJobBackend(
+        store, jobs, market_data_adapter=StoreMarketDataAdapter(store)
     )
     scheduler = PoolTrackingScheduler(
         store, backend, SimpleNamespace(has_active_jobs=lambda *args: False)
@@ -1139,7 +1139,7 @@ def test_detail_api_is_readonly_and_trade_pages_are_owned_by_symbol(tmp_path):
 
     from aquest.web.app import create_app
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", bars(3))
     app = create_app(
         market_data_store=store, auto_sync_enabled=False, strategy_worker_token="test-token"
@@ -1157,7 +1157,7 @@ def test_detail_api_is_readonly_and_trade_pages_are_owned_by_symbol(tmp_path):
     )
     tracks = PoolTrackingStore(store)
     v = tracks.current_versions()[0]
-    service = PortfolioBacktestService(adapter=DuckDbMarketDataAdapter(store))
+    service = PortfolioBacktestService(adapter=StoreMarketDataAdapter(store))
     snapshot = replay_account(service, service._adapter.stock_ref("", "SH", "600000"), v)
     assert tracks.save_snapshot(v["version_id"], v["signature"], *encode_snapshot(snapshot))
     with TestClient(app) as client:
@@ -1182,7 +1182,7 @@ def test_trade_pages_default_to_the_latest_settlement_first(tmp_path):
 
     from aquest.web.app import create_app
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", bars(3))
     app = create_app(
         market_data_store=store, auto_sync_enabled=False, strategy_worker_token="test-token"
@@ -1252,7 +1252,7 @@ def test_entries_project_the_post_launch_window_for_the_leaderboard(tmp_path):
 
     from aquest.web.app import create_app
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", bars(3))
     store.replace_local_bars("SZ", "000001", "stock", bars(2))
     app = create_app(
@@ -1318,9 +1318,9 @@ def test_tracking_runner_deduplicates_goals_and_uses_shared_budget(tmp_path):
     from aquest.strategy_discovery.evaluation_budget import EvaluationWorkerBudget
     from aquest.strategy_pool.tracking_runner import PoolTrackingRunner
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", bars(3), name="浦发银行")
-    pool = DuckDbStrategyPoolStore(store)
+    pool = StrategyPoolStore(store)
     pool.upsert_automatic(
         market="SH",
         code="600000",
@@ -1386,10 +1386,10 @@ def test_weak_strategy_signals_and_holdings_are_filtered_in_tracking_projection(
     from aquest.strategy_discovery.evaluation_budget import EvaluationWorkerBudget
     from aquest.strategy_pool.tracking_runner import PoolTrackingRunner
 
-    store = DuckDbMarketDataStore(tmp_path / "weak-filter.duckdb")
+    store = MarketDataStore(tmp_path / "weak-filter-db")
     store.replace_local_bars("SH", "600000", "stock", bars(3), name="浦发银行")
     store.replace_local_bars("SH", "600001", "stock", bars(3), name="强策略股")
-    pool = DuckDbStrategyPoolStore(store)
+    pool = StrategyPoolStore(store)
 
     def candidate(candidate_id: str, closed_trades: int, total_return: float):
         return {
@@ -1479,9 +1479,9 @@ def test_tracking_both_rules_firing_show_in_both_panels(tmp_path):
     from aquest.strategy_discovery.evaluation_budget import EvaluationWorkerBudget
     from aquest.strategy_pool.tracking_runner import PoolTrackingRunner
 
-    store = DuckDbMarketDataStore(tmp_path / "sell-gate.duckdb")
+    store = MarketDataStore(tmp_path / "sell-gate-db")
     store.replace_local_bars("SH", "600000", "stock", bars(3), name="浦发银行")
-    pool = DuckDbStrategyPoolStore(store)
+    pool = StrategyPoolStore(store)
     both = candidate()
     both["sell_rule"] = dict(
         signals=[], conditions=[dict(left_value="price.close", operator="gt", right_constant=13)]
@@ -1527,9 +1527,9 @@ def test_partial_tracking_projects_only_applied_versions_for_both_objectives(tmp
     from aquest.strategy_discovery.evaluation_budget import EvaluationWorkerBudget
     from aquest.strategy_pool.tracking_runner import PoolTrackingRunner
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", bars(3))
-    pool = DuckDbStrategyPoolStore(store)
+    pool = StrategyPoolStore(store)
     automatic = candidate()
     manual = candidate()
     manual["candidate_id"] = "manual"
@@ -1670,9 +1670,9 @@ def test_tracking_group_accounts_each_version_when_one_writer_call_fails(tmp_pat
     from aquest.strategy_discovery.evaluation_budget import EvaluationWorkerBudget
     from aquest.strategy_pool.tracking_runner import PoolTrackingRunner
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", bars(3))
-    pool = DuckDbStrategyPoolStore(store)
+    pool = StrategyPoolStore(store)
     item = candidate()
     pool.upsert_automatic(
         market="SH",
@@ -1730,10 +1730,10 @@ def test_selected_versions_only_project_their_own_rows(tmp_path):
     from aquest.strategy_discovery.evaluation_budget import EvaluationWorkerBudget
     from aquest.strategy_pool.tracking_runner import PoolTrackingRunner
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", bars(4))
     store.replace_local_bars("SZ", "000001", "stock", bars(4))
-    pool = DuckDbStrategyPoolStore(store)
+    pool = StrategyPoolStore(store)
     for market, code in (("SH", "600000"), ("SZ", "000001")):
         item = candidate()
         item["candidate_id"] = code
@@ -1780,8 +1780,8 @@ def test_tracking_empty_selection_does_not_lease_worker(tmp_path):
     from aquest.strategy_discovery.evaluation_budget import EvaluationWorkerBudget
     from aquest.strategy_pool.tracking_runner import PoolTrackingRunner
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
-    pool = DuckDbStrategyPoolStore(store)
+    store = MarketDataStore(tmp_path / "market-db")
+    pool = StrategyPoolStore(store)
     item = candidate()
     pool.upsert_automatic(
         market="SH",
@@ -1815,9 +1815,9 @@ def test_shadowed_automatic_failure_keeps_manual_holdings_complete(tmp_path):
     from aquest.strategy_discovery.evaluation_budget import EvaluationWorkerBudget
     from aquest.strategy_pool.tracking_runner import PoolTrackingRunner
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", bars(3))
-    pool = DuckDbStrategyPoolStore(store)
+    pool = StrategyPoolStore(store)
     automatic = candidate()
     manual = candidate()
     manual["candidate_id"] = "manual"
@@ -1868,8 +1868,8 @@ def test_tracking_runner_marks_failed_selected_version_incomplete(tmp_path):
     from aquest.strategy_discovery.evaluation_budget import EvaluationWorkerBudget
     from aquest.strategy_pool.tracking_runner import PoolTrackingRunner
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
-    pool = DuckDbStrategyPoolStore(store)
+    store = MarketDataStore(tmp_path / "market-db")
+    pool = StrategyPoolStore(store)
     pool.upsert_automatic(
         market="SH",
         code="600000",
@@ -1915,7 +1915,7 @@ def test_initialization_and_daily_append_different_history_lengths(tmp_path, his
 
     import numpy as np
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     dates = pd.date_range("2010-01-01", periods=history_days + 5, freq="B")
     close = 10 + np.arange(history_days + 5) / 1000
     frame = pd.DataFrame(
@@ -1931,7 +1931,7 @@ def test_initialization_and_daily_append_different_history_lengths(tmp_path, his
         )
     )
     store.replace_local_bars("SH", "600000", "stock", frame.iloc[:history_days])
-    service = PortfolioBacktestService(adapter=DuckDbMarketDataAdapter(store))
+    service = PortfolioBacktestService(adapter=StoreMarketDataAdapter(store))
     ref = service._adapter.stock_ref("", "SH", "600000")
     c = candidate()
     c["config"].update(initial_cash=1000000, stop_loss_pct=None)
@@ -1966,7 +1966,7 @@ def test_replay_window_starts_at_research_start_with_prior_bars_as_warmup(tmp_pa
     """
     import numpy as np
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     dates = pd.date_range("2015-01-05", periods=300, freq="B")  # 2015-01-05 → 2016-03 前后
     close = 10.0 + np.arange(300) / 100
     frame = pd.DataFrame(
@@ -1982,7 +1982,7 @@ def test_replay_window_starts_at_research_start_with_prior_bars_as_warmup(tmp_pa
         )
     )
     store.replace_local_bars("SH", "600000", "stock", frame)
-    adapter = DuckDbMarketDataAdapter(store)
+    adapter = StoreMarketDataAdapter(store)
     service = PortfolioBacktestService(adapter=adapter)
     ref = adapter.stock_ref("", "SH", "600000")
     value = candidate()
@@ -2014,7 +2014,7 @@ def test_replay_window_skips_late_listed_stocks_own_warmup(tmp_path):
 
     import numpy as np
 
-    store = DuckDbMarketDataStore(tmp_path / "late-listed.duckdb")
+    store = MarketDataStore(tmp_path / "late-listed-db")
     dates = pd.date_range("2020-01-01", periods=600, freq="B")
     close = 10.0 + np.arange(600) / 100
     frame = pd.DataFrame(
@@ -2030,7 +2030,7 @@ def test_replay_window_skips_late_listed_stocks_own_warmup(tmp_path):
         )
     )
     store.replace_local_bars("SH", "600000", "stock", frame)
-    adapter = DuckDbMarketDataAdapter(store)
+    adapter = StoreMarketDataAdapter(store)
     service = PortfolioBacktestService(adapter=adapter)
     ref = adapter.stock_ref("", "SH", "600000")
     value = candidate()
@@ -2063,7 +2063,7 @@ def test_replay_window_yields_its_own_268_bars_for_old_listed_stocks_too(tmp_pat
 
     import numpy as np
 
-    store = DuckDbMarketDataStore(tmp_path / "old-listed-warmup.duckdb")
+    store = MarketDataStore(tmp_path / "old-listed-warmup-db")
     dates = pd.date_range("2015-01-05", periods=600, freq="B")
     close = 10.0 + np.arange(600) / 100
     frame = pd.DataFrame(
@@ -2079,7 +2079,7 @@ def test_replay_window_yields_its_own_268_bars_for_old_listed_stocks_too(tmp_pat
         )
     )
     store.replace_local_bars("SH", "600000", "stock", frame)
-    adapter = DuckDbMarketDataAdapter(store)
+    adapter = StoreMarketDataAdapter(store)
     service = PortfolioBacktestService(adapter=adapter)
     ref = adapter.stock_ref("", "SH", "600000")
     value = candidate()
@@ -2099,7 +2099,7 @@ def test_replay_window_yields_its_own_268_bars_for_old_listed_stocks_too(tmp_pat
     assert equity_dates[0] == start_text
     assert len(equity_dates) == 600 - 268
 
-    short = DuckDbMarketDataStore(tmp_path / "short-history.duckdb")
+    short = MarketDataStore(tmp_path / "short-history-db")
     short_dates = pd.date_range("2015-01-05", periods=300, freq="B")
     short.replace_local_bars(
         "SH",
@@ -2118,10 +2118,10 @@ def test_replay_window_yields_its_own_268_bars_for_old_listed_stocks_too(tmp_pat
             )
         ),
     )
-    short_service = PortfolioBacktestService(adapter=DuckDbMarketDataAdapter(short))
+    short_service = PortfolioBacktestService(adapter=StoreMarketDataAdapter(short))
     kept = replay_account(
         short_service,
-        DuckDbMarketDataAdapter(short).stock_ref("", "SH", "600000"),
+        StoreMarketDataAdapter(short).stock_ref("", "SH", "600000"),
         {**version, "launch_data_date": short_dates[-1].date().isoformat()},
     )
     # 让完就剩 32 根，连一个完整交易年的样本都不到：保持原窗口，不剪成空。
@@ -2131,13 +2131,13 @@ def test_replay_window_yields_its_own_268_bars_for_old_listed_stocks_too(tmp_pat
 def test_cancelled_initialization_is_not_requeued_on_unchanged_input(tmp_path):
     from types import SimpleNamespace
 
-    from aquest.strategy_discovery.duckdb_job_store import DuckDbStrategyJobStore
-    from aquest.strategy_discovery.job_backend import DuckDbStrategyJobBackend
+    from aquest.strategy_discovery.job_backend import DatabaseStrategyJobBackend
+    from aquest.strategy_discovery.postgres_job_store import PostgresStrategyJobStore
     from aquest.strategy_pool.tracking_scheduler import PoolTrackingScheduler
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", bars(3))
-    pool = DuckDbStrategyPoolStore(store)
+    pool = StrategyPoolStore(store)
     pool.upsert_automatic(
         market="SH",
         code="600000",
@@ -2148,9 +2148,9 @@ def test_cancelled_initialization_is_not_requeued_on_unchanged_input(tmp_path):
         config_fingerprint="b",
         source_job_id="job",
     )
-    jobs = DuckDbStrategyJobStore(store)
-    backend = DuckDbStrategyJobBackend(
-        store, jobs, market_data_adapter=DuckDbMarketDataAdapter(store)
+    jobs = PostgresStrategyJobStore(store)
+    backend = DatabaseStrategyJobBackend(
+        store, jobs, market_data_adapter=StoreMarketDataAdapter(store)
     )
     scheduler = PoolTrackingScheduler(
         store, backend, SimpleNamespace(has_active_jobs=lambda *args: False)
@@ -2172,7 +2172,7 @@ def test_pool_curve_reports_benchmark_and_excess_over_the_viewed_window(tmp_path
 
     from aquest.web.app import create_app
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", bars(4))
     app = create_app(
         market_data_store=store, auto_sync_enabled=False, strategy_worker_token="test-token"
@@ -2190,7 +2190,7 @@ def test_pool_curve_reports_benchmark_and_excess_over_the_viewed_window(tmp_path
     )
     tracks = PoolTrackingStore(store)
     version = tracks.current_versions()[0]
-    service = PortfolioBacktestService(adapter=DuckDbMarketDataAdapter(store))
+    service = PortfolioBacktestService(adapter=StoreMarketDataAdapter(store))
     snapshot = replay_account(service, service._adapter.stock_ref("", "SH", "600000"), version)
     assert tracks.save_snapshot(
         version["version_id"], version["signature"], *encode_snapshot(snapshot)
@@ -2250,7 +2250,7 @@ def test_pool_entry_list_keeps_holding_risk_lines_but_not_the_snapshot(tmp_path)
 
     from aquest.web.app import create_app
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", bars(3), name="浦发银行")
     app = create_app(
         market_data_store=store, auto_sync_enabled=False, strategy_worker_token="test-token"
@@ -2324,7 +2324,7 @@ def test_pool_entry_list_keeps_holding_risk_lines_but_not_the_snapshot(tmp_path)
 def test_snapshot_blobs_returns_compressed_blocks_without_decompressing(tmp_path) -> None:
     """整批取检查点时只搬压缩字节：解压放到回放进程里并行做。"""
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", bars(3))
     tracks = PoolTrackingStore(store)
     with store.state_write_transaction() as connection:
@@ -2357,7 +2357,7 @@ def test_worker_replay_uses_the_prefetched_checkpoint_blob(tmp_path) -> None:
 
     from aquest.strategy_pool import tracking_runner as runner_module
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", bars(3))
     runner_module._initialize(str(store.database_path))
     version = {
@@ -2397,7 +2397,7 @@ def test_worker_replay_batch_isolates_failures(tmp_path) -> None:
 
     from aquest.strategy_pool import tracking_runner as runner_module
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     for market, code in (("SH", "600000"), ("SZ", "000001")):
         store.replace_local_bars(market, code, "stock", bars(3))
     runner_module._initialize(str(store.database_path))

@@ -9,11 +9,11 @@ import pytest
 from fastapi.testclient import TestClient
 
 from aquest.market_data.benchmark import BENCHMARK_LABEL, BENCHMARK_SYMBOL
-from aquest.market_data.store import DuckDbMarketDataStore
-from aquest.strategy_discovery.duckdb_job_store import DuckDbStrategyJobStore
+from aquest.market_data.store import MarketDataStore
+from aquest.strategy_discovery.postgres_job_store import PostgresStrategyJobStore
 from aquest.strategy_pool import simulation_archive, simulations
 from aquest.strategy_pool.simulations import PoolSimulations
-from aquest.strategy_pool.store import DuckDbStrategyPoolStore
+from aquest.strategy_pool.store import StrategyPoolStore
 from aquest.strategy_pool.tracking_store import PoolTrackingStore, dumps
 from aquest.web.app import create_app
 
@@ -30,7 +30,7 @@ def _signal(code: str, score: float) -> dict:
     }
 
 
-def _publish(jobs: DuckDbStrategyJobStore, day: str, buys: list[dict]) -> None:
+def _publish(jobs: PostgresStrategyJobStore, day: str, buys: list[dict]) -> None:
     job = f"signal-{day}"
     jobs.create(
         job,
@@ -52,7 +52,7 @@ def _publish(jobs: DuckDbStrategyJobStore, day: str, buys: list[dict]) -> None:
 def test_simulation_replays_signal_only_rank_and_replaces_only_after_filled_sale(
     tmp_path, monkeypatch
 ):
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     monkeypatch.setattr(
         simulations,
         "shanghai_now",
@@ -60,9 +60,9 @@ def test_simulation_replays_signal_only_rank_and_replaces_only_after_filled_sale
     )
     pool = PoolSimulations(store)
     pool.initialize()
-    DuckDbStrategyPoolStore(store).initialize()
+    StrategyPoolStore(store).initialize()
     PoolTrackingStore(store).bootstrap()
-    jobs = DuckDbStrategyJobStore(store)
+    jobs = PostgresStrategyJobStore(store)
     days = ["2026-11-23", "2026-11-24", "2026-11-25", "2026-11-26"]
     # 执行窗口（信号日次一交易日 09:15）依赖交易日历；没有日历时无法判定，不拦截。
     store.save_market_trading_calendar(
@@ -295,10 +295,7 @@ def test_simulation_replays_signal_only_rank_and_replaces_only_after_filled_sale
     pool.advance()
     assert pool.read(late_key)[0]["trades_total"] == late_result["trades_total"]
 
-    # 首次拆状态库后，信号归档与账本仍然可读。
-    counts = store.ensure_state_database()
-    assert counts["pool_simulations"] == 4
-    assert counts["pool_simulation_signals"] == 3
+    # 信号归档与账本保持可读。
     assert pool.read(key)[0] == result
 
     # 下一份还没消化的归档给出下一交易日操作预览；没有离场也没有空位时操作列表为空。
@@ -327,7 +324,7 @@ def test_simulation_replays_signal_only_rank_and_replaces_only_after_filled_sale
 
 
 def test_simulation_http_rejects_start_without_archived_signal(tmp_path):
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     app = create_app(market_data_store=store, auto_sync_enabled=False)
     with TestClient(app) as client:
         url = "/api/v1/strategy-pool/simulations"
@@ -347,7 +344,7 @@ def test_simulation_http_rejects_start_without_archived_signal(tmp_path):
 
 
 def test_simulation_http_delete_removes_account(tmp_path):
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     app = create_app(market_data_store=store, auto_sync_enabled=False)
     with TestClient(app) as client:
         url = "/api/v1/strategy-pool/simulations"
@@ -399,7 +396,7 @@ def test_simulation_http_delete_removes_account(tmp_path):
 
 
 def test_legacy_trade_rows_are_backfilled_with_instrument_names(tmp_path):
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     pool = PoolSimulations(store)
     pool.initialize()
     store.replace_local_bars(
@@ -565,7 +562,7 @@ def test_rebalance_targets_skip_positions_queued_to_exit():
 
 
 def test_signal_gap_lists_unarchived_sessions_and_accepts_replay_date(tmp_path):
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     days = ["2026-11-20", "2026-11-23", "2026-11-24", "2026-11-25", "2026-11-26"]
     store.replace_local_bars(
         "SH",
@@ -598,7 +595,7 @@ def test_signal_gap_lists_unarchived_sessions_and_accepts_replay_date(tmp_path):
                     ],
                 )
     app = create_app(market_data_store=store, auto_sync_enabled=False)
-    pool_store = DuckDbStrategyPoolStore(store)
+    pool_store = StrategyPoolStore(store)
     pool_store.initialize()
     pool_store.record_symbol_error("SH", "600000", "测试占位", source_job_id="test")
     with TestClient(app) as client:
@@ -650,7 +647,7 @@ def test_signal_gap_lists_unarchived_sessions_and_accepts_replay_date(tmp_path):
 
 
 def test_archive_records_replayed_flag(tmp_path):
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     with store.state_write_transaction() as con:
         simulation_archive.archive_simulation_signals(
             con,
@@ -671,7 +668,7 @@ def test_archive_records_replayed_flag(tmp_path):
 
 
 def test_archive_single_objective_scan_keeps_the_other_board(tmp_path):
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
 
     def board(code_annual: str, code_sharpe: str) -> dict:
         return {
@@ -715,7 +712,7 @@ def test_archive_single_objective_scan_keeps_the_other_board(tmp_path):
 
 
 def test_archive_stores_holding_snapshot_only_when_complete(tmp_path):
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
 
     def board(complete: bool) -> dict:
         return {
@@ -763,8 +760,8 @@ def test_archive_stores_holding_snapshot_only_when_complete(tmp_path):
 
 
 def test_enrich_archive_holdings_backfills_recent_snapshots(tmp_path):
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
-    jobs = DuckDbStrategyJobStore(store)
+    store = MarketDataStore(tmp_path / "market-db")
+    jobs = PostgresStrategyJobStore(store)
     jobs.initialize()
     for day, complete in (("2026-11-25", True), ("2026-11-26", False)):
         jobs.create(
@@ -810,7 +807,7 @@ def test_enrich_archive_holdings_backfills_recent_snapshots(tmp_path):
 
 
 def test_simulation_exits_a_position_the_pool_snapshot_no_longer_holds(tmp_path, monkeypatch):
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     days = ["2026-11-23", "2026-11-24", "2026-11-25"]
     monkeypatch.setattr(
         simulations,
@@ -819,7 +816,7 @@ def test_simulation_exits_a_position_the_pool_snapshot_no_longer_holds(tmp_path,
     )
     pool = PoolSimulations(store)
     pool.initialize()
-    DuckDbStrategyPoolStore(store).initialize()
+    StrategyPoolStore(store).initialize()
     PoolTrackingStore(store).bootstrap()
     store.replace_local_bars(
         "SH",
@@ -949,7 +946,7 @@ def test_snapshot_gap_with_the_same_version_does_not_replace_the_strategy(
 ) -> None:
     """池内账户到期卖出后重新触发买入，快照会短暂为空；版本没变不算换策。"""
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     days = ["2026-11-23", "2026-11-24", "2026-11-25"]
     monkeypatch.setattr(
         simulations,
@@ -958,7 +955,7 @@ def test_snapshot_gap_with_the_same_version_does_not_replace_the_strategy(
     )
     pool = PoolSimulations(store)
     pool.initialize()
-    DuckDbStrategyPoolStore(store).initialize()
+    StrategyPoolStore(store).initialize()
     PoolTrackingStore(store).bootstrap()
     store.replace_local_bars(
         "SH",
@@ -1100,7 +1097,7 @@ def test_snapshot_gap_with_the_same_version_does_not_replace_the_strategy(
 def test_archived_exit_sells_even_when_the_local_rules_do_not_fire(tmp_path, monkeypatch):
     """策略池账户判定持有到期时，模拟盘按归档信号卖出，而不是用自己的持仓起点重算。"""
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     days = ["2026-11-23", "2026-11-24", "2026-11-25"]
     monkeypatch.setattr(
         simulations,
@@ -1109,7 +1106,7 @@ def test_archived_exit_sells_even_when_the_local_rules_do_not_fire(tmp_path, mon
     )
     pool = PoolSimulations(store)
     pool.initialize()
-    DuckDbStrategyPoolStore(store).initialize()
+    StrategyPoolStore(store).initialize()
     PoolTrackingStore(store).bootstrap()
     store.replace_local_bars(
         "SH",
@@ -1225,7 +1222,7 @@ def test_archived_exit_sells_even_when_the_local_rules_do_not_fire(tmp_path, mon
 def test_rebuild_replays_from_the_original_start_date(tmp_path, monkeypatch):
     """重建删掉旧账本，用原配置从起始日按当前口径重新回放。"""
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     days = ["2026-11-23", "2026-11-24"]
     monkeypatch.setattr(
         simulations,
@@ -1234,7 +1231,7 @@ def test_rebuild_replays_from_the_original_start_date(tmp_path, monkeypatch):
     )
     pool = PoolSimulations(store)
     pool.initialize()
-    DuckDbStrategyPoolStore(store).initialize()
+    StrategyPoolStore(store).initialize()
     PoolTrackingStore(store).bootstrap()
     store.replace_local_bars(
         "SH",
@@ -1330,7 +1327,7 @@ def test_rebuild_replays_from_the_original_start_date(tmp_path, monkeypatch):
 def test_buys_from_a_version_created_after_the_open_wait_for_the_next_day(tmp_path, monkeypatch):
     """执行日 09:15 之后才创建的策略版本，其买入信号不能当天开盘成交。"""
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     days = ["2026-11-23", "2026-11-24"]
     monkeypatch.setattr(
         simulations,
@@ -1339,7 +1336,7 @@ def test_buys_from_a_version_created_after_the_open_wait_for_the_next_day(tmp_pa
     )
     pool = PoolSimulations(store)
     pool.initialize()
-    DuckDbStrategyPoolStore(store).initialize()
+    StrategyPoolStore(store).initialize()
     PoolTrackingStore(store).bootstrap()
     for code in ("600000", "600001"):
         store.replace_local_bars(
@@ -1428,7 +1425,7 @@ def test_buys_from_a_version_created_after_the_open_wait_for_the_next_day(tmp_pa
 
 
 def test_simulation_fills_slots_with_fresh_signals_not_pool_held_ones(tmp_path, monkeypatch):
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     days = ["2026-11-23", "2026-11-24"]
     monkeypatch.setattr(
         simulations,
@@ -1437,7 +1434,7 @@ def test_simulation_fills_slots_with_fresh_signals_not_pool_held_ones(tmp_path, 
     )
     pool = PoolSimulations(store)
     pool.initialize()
-    DuckDbStrategyPoolStore(store).initialize()
+    StrategyPoolStore(store).initialize()
     PoolTrackingStore(store).bootstrap()
     for code in ("600000", "600001"):
         store.replace_local_bars(
@@ -1550,7 +1547,7 @@ def test_simulation_fills_slots_with_fresh_signals_not_pool_held_ones(tmp_path, 
 
 
 def test_resuming_a_never_started_simulation_keeps_its_first_signal_day(tmp_path):
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     pool = PoolSimulations(store)
     pool.initialize()
     store.replace_local_bars(
@@ -1654,11 +1651,11 @@ def test_unfilled_exit_keeps_slot_and_same_day_exit_cannot_reenter():
 
 
 def test_existing_signal_is_recovered_only_with_same_day_ranking(tmp_path):
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     pool = PoolSimulations(store)
     pool.initialize()
     PoolTrackingStore(store).bootstrap()
-    jobs = DuckDbStrategyJobStore(store)
+    jobs = PostgresStrategyJobStore(store)
     day = "2026-11-26"
     job = "existing-scan"
     jobs.create(
@@ -1707,12 +1704,12 @@ def test_existing_signal_is_recovered_only_with_same_day_ranking(tmp_path):
 def test_legacy_signal_day_backfills_only_for_default_order(tmp_path):
     """旧版完整扫描没有排序字段时，仍可按当日原始顺序回放。"""
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     pool = PoolSimulations(store)
     pool.initialize()
-    DuckDbStrategyPoolStore(store).initialize()
+    StrategyPoolStore(store).initialize()
     PoolTrackingStore(store).bootstrap()
-    jobs = DuckDbStrategyJobStore(store)
+    jobs = PostgresStrategyJobStore(store)
     day = "2026-11-25"
     job = "legacy-scan"
     jobs.create(
@@ -1765,7 +1762,7 @@ def test_legacy_signal_day_backfills_only_for_default_order(tmp_path):
 
 
 def test_latest_complete_archive_updates_until_simulation_consumes_it(tmp_path):
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     envelope = {"payload": {"mode": "signals", "as_of_date": "2026-11-25"}}
     result = {
         "simulation_rank_version": 2,
@@ -1804,7 +1801,7 @@ def test_archive_keeps_first_available_time_and_refuses_late_rewrites(
     模拟盘因此误判「12-04 的信号在 12-07 开盘后才生成」。首次时间必须钉住。
     """
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.save_market_trading_calendar(
         [date(2026, 12, 4), date(2026, 12, 7)],
         source="eastmoney_sse_composite",
@@ -1855,9 +1852,9 @@ def test_archive_keeps_first_available_time_and_refuses_late_rewrites(
 
 
 def test_pool_opening_filter_uses_current_name_for_st_and_delisting(tmp_path):
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     pool = PoolSimulations(store)
-    settings = DuckDbStrategyPoolStore(store)
+    settings = StrategyPoolStore(store)
     store.status()
     with store.locked_write_transaction() as con:
         con.execute(

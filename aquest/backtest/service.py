@@ -21,10 +21,10 @@ from aquest.formulas.custom import (
 from aquest.formulas.registry import FORMULA_REGISTRY, FormulaRegistry
 from aquest.formulas.types import FormulaResult
 from aquest.indicators.cache import IndicatorCache, frame_fingerprint
-from aquest.market_data.adapter import DuckDbMarketDataAdapter
+from aquest.market_data.adapter import StoreMarketDataAdapter
 from aquest.market_data.adjustment import mark_adjusted
 from aquest.market_data.models import MarketCode, StockRef
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 from aquest.screening.engine import evaluate_rule_group
 from aquest.screening.models import ScreenCondition
 from aquest.screening.rules import RuleGroup
@@ -64,7 +64,7 @@ class BacktestService:
         registry: FormulaRegistry | None = None,
         indicator_cache: IndicatorCache | None = None,
     ) -> None:
-        self._adapter = adapter or DuckDbMarketDataAdapter(DuckDbMarketDataStore())
+        self._adapter = adapter or StoreMarketDataAdapter(MarketDataStore())
         self._registry = registry or FORMULA_REGISTRY
         self._indicator_cache = indicator_cache
 

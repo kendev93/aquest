@@ -11,7 +11,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 from aquest.screening.jobs import ScreenJobRunner
 from aquest.strategy_pool.research_scheduler import AUTO_RESEARCH_SETTING_KEY
 from aquest.web import app as app_module
@@ -58,7 +58,7 @@ def test_an_injected_runner_does_not_start_a_second_set_of_schedulers(
     monkeypatch, tmp_path: Path
 ) -> None:
     _install_spies(monkeypatch)
-    store = DuckDbMarketDataStore(tmp_path / "injected.duckdb")
+    store = MarketDataStore(tmp_path / "injected-db")
     runner = ScreenJobRunner()
     try:
         with TestClient(_create(store=store, runner=runner)):
@@ -69,7 +69,7 @@ def test_an_injected_runner_does_not_start_a_second_set_of_schedulers(
 
 def test_the_owning_process_starts_the_schedulers(monkeypatch, tmp_path: Path) -> None:
     _install_spies(monkeypatch)
-    store = DuckDbMarketDataStore(tmp_path / "owner.duckdb")
+    store = MarketDataStore(tmp_path / "owner-db")
 
     with TestClient(_create(store=store, pool_research_enabled=True)):
         assert sorted(_SpyScheduler.started) == sorted(
@@ -88,7 +88,7 @@ def test_pool_research_scheduler_is_manual_only_by_default(monkeypatch, tmp_path
     monkeypatch.delenv("AQUEST_POOL_RESEARCH_ENABLED", raising=False)
 
     _install_spies(monkeypatch)
-    store = DuckDbMarketDataStore(tmp_path / "research-off.duckdb")
+    store = MarketDataStore(tmp_path / "research-off-db")
 
     with TestClient(_create(store=store)):
         assert "PoolResearchScheduler" in _SpyScheduler.started

@@ -43,7 +43,7 @@ def is_job_operation(value: object) -> TypeGuard[JobOperation]:
 
 
 class StrategyJobStore:
-    """Read/write the pre-DuckDB job format; production no longer uses this store."""
+    """Read/write the legacy JSON job format; production no longer uses this store."""
 
     def __init__(self, root: str | Path) -> None:
         self.root = Path(root).expanduser().resolve()

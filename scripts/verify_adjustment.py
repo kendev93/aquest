@@ -17,7 +17,7 @@ import pandas as pd
 
 from aquest.adapters.online_market_sync import _default_module
 from aquest.market_data.adjustment import CorporateAction, build_factor_series, mark_adjusted
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 from aquest.market_data.store_bars import corporate_actions_from_frame
 from aquest.market_data.store_base import default_database_path
 
@@ -54,7 +54,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     database = args.database
-    store = DuckDbMarketDataStore(database or default_database_path())
+    store = MarketDataStore(database or default_database_path())
     market = "SH" if args.code.startswith(("6", "9")) else "SZ"
     frame = store.read_bars(market, args.code)
     if frame.empty:
@@ -120,7 +120,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _merge_with_stored(
-    store: DuckDbMarketDataStore,
+    store: MarketDataStore,
     market: str,
     code: str,
     fetched: list[CorporateAction],

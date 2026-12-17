@@ -25,12 +25,6 @@ web-ui/playwright-report/
 data/vipdoc/*
 !data/vipdoc/.gitkeep
 
-*.duckdb
-*.duckdb.wal
-*.duckdb.tmp
-*.bak-*.duckdb
-*.maintenance.json
-*.compact-*.duckdb
 
 .DS_Store
 *.log

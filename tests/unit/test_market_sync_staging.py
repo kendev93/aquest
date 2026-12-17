@@ -16,12 +16,12 @@ from aquest.adapters.market_data_sync import MarketDataSync
 from aquest.adapters.market_sync import MarketSyncConfig
 from aquest.market_data.staging import (
     _DEFAULT_REQUEST_INTERVAL_SECONDS,
+    CsvStageWriter,
     ProcessRateGate,
     ProviderStagePlan,
     StageTarget,
     StageWorkerRequest,
     StageWorkerResult,
-    StageWriter,
     _target_range_label,
     cleanup_stale_staging,
     create_rate_state,
@@ -29,7 +29,7 @@ from aquest.market_data.staging import (
     run_stage_worker,
     staging_directory,
 )
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 
 
 def _target(code: str = "600000") -> StageTarget:
@@ -63,11 +63,11 @@ def _staged_frame() -> pd.DataFrame:
     )
 
 
-def test_stage_writer_uses_an_independent_duckdb_file(tmp_path: Path) -> None:
-    main = DuckDbMarketDataStore(tmp_path / "market.duckdb")
-    stage_path = tmp_path / "worker-0.duckdb"
+def test_csv_stage_writer_writes_rows_for_copy(tmp_path: Path) -> None:
+    main = MarketDataStore(tmp_path / "market-db")
+    stage_path = tmp_path / "worker-0.csv"
 
-    with StageWriter(stage_path) as writer:
+    with CsvStageWriter(str(stage_path)) as writer:
         written = writer.write_target(
             _target(),
             _staged_frame(),
@@ -81,16 +81,16 @@ def test_stage_writer_uses_an_independent_duckdb_file(tmp_path: Path) -> None:
     assert written == 2
     assert main.status().bar_count == 0
     assert stage_path.is_file()
-    assert StageWriter.read_manifest(stage_path)[0]["code"] == "600000"
+    assert len(stage_path.read_text(encoding="utf-8").splitlines()) == 2
 
 
 def test_stage_merge_preserves_local_rows_and_is_idempotent(tmp_path: Path) -> None:
-    main = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    main = MarketDataStore(tmp_path / "market-db")
     local = _staged_frame()
     main.replace_local_bars("SH", "600000", "stock", local.iloc[[0]].copy())
-    stage_path = tmp_path / "worker-0.duckdb"
+    stage_path = tmp_path / "worker-0.csv"
 
-    with StageWriter(stage_path) as writer:
+    with CsvStageWriter(stage_path) as writer:
         writer.write_target(
             _target(),
             _staged_frame(),
@@ -119,9 +119,9 @@ def test_stage_merge_does_not_downgrade_completed_bars_to_provisional(tmp_path: 
     整体消失。
     """
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
-    first_stage = tmp_path / "worker-0.duckdb"
-    with StageWriter(first_stage) as writer:
+    store = MarketDataStore(tmp_path / "market-db")
+    first_stage = tmp_path / "worker-0.csv"
+    with CsvStageWriter(first_stage) as writer:
         writer.write_target(
             _target(),
             _staged_frame(),
@@ -135,8 +135,8 @@ def test_stage_merge_does_not_downgrade_completed_bars_to_provisional(tmp_path: 
 
     replay = _staged_frame()
     replay["bar_status"] = ["provisional", "provisional"]
-    second_stage = tmp_path / "worker-1.duckdb"
-    with StageWriter(second_stage) as writer:
+    second_stage = tmp_path / "worker-1.csv"
+    with CsvStageWriter(second_stage) as writer:
         writer.write_target(
             _target(),
             replay,
@@ -157,12 +157,12 @@ def test_stage_merge_does_not_downgrade_completed_bars_to_provisional(tmp_path: 
 
 
 def test_stage_merge_preserves_each_fetched_bar_provider(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
-    stage_path = tmp_path / "worker-0.duckdb"
+    store = MarketDataStore(tmp_path / "market-db")
+    stage_path = tmp_path / "worker-0.csv"
     incoming = _staged_frame()
     incoming["provider"] = ["tencent", "eastmoney"]
 
-    with StageWriter(stage_path) as writer:
+    with CsvStageWriter(stage_path) as writer:
         writer.write_target(
             _target(),
             incoming,
@@ -183,12 +183,12 @@ def test_stage_merge_preserves_each_fetched_bar_provider(tmp_path: Path) -> None
 def test_merging_all_stages_in_one_pass_keeps_every_instrument(tmp_path: Path) -> None:
     """8 个分片一次并进主库：行、覆盖区间与进度都要对。"""
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     codes = ("600000", "600001", "600002")
     paths = []
     for index, code in enumerate(codes):
-        path = tmp_path / f"worker-{index}.duckdb"
-        with StageWriter(path) as writer:
+        path = tmp_path / f"worker-{index}.csv"
+        with CsvStageWriter(path) as writer:
             writer.write_target(
                 _target(code),
                 _staged_frame(),
@@ -224,13 +224,13 @@ def test_merging_stages_deduplicates_overlapping_keys(tmp_path: Path) -> None:
     撞唯一约束回滚——一次全市场同步的下载成果全部作废。
     """
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     paths = []
     for index, close in enumerate((10.5, 12.0)):
-        path = tmp_path / f"worker-{index}.duckdb"
+        path = tmp_path / f"worker-{index}.csv"
         frame = _staged_frame()
         frame["close"] = [close, close + 1]
-        with StageWriter(path) as writer:
+        with CsvStageWriter(path) as writer:
             writer.write_target(
                 _target(),
                 frame,
@@ -301,7 +301,7 @@ def test_stage_worker_entrypoint_runs_in_a_spawned_process(tmp_path: Path) -> No
     rate_state, rate_lock = create_rate_state(manager)
     request = StageWorkerRequest(
         worker_id=0,
-        stage_path=str(tmp_path / "worker-0.duckdb"),
+        stage_path=str(tmp_path / "worker-0.csv"),
         provider="eastmoney",
         targets=(),
         config=MarketSyncConfig(),
@@ -433,7 +433,7 @@ def test_market_data_sync_merges_staged_worker_results(monkeypatch, tmp_path: Pa
             del kwargs
 
     def fake_worker(request: StageWorkerRequest) -> StageWorkerResult:
-        with StageWriter(request.stage_path) as writer:
+        with CsvStageWriter(request.stage_path) as writer:
             rows = writer.write_target(
                 request.targets[0],
                 _staged_frame(),
@@ -457,7 +457,7 @@ def test_market_data_sync_merges_staged_worker_results(monkeypatch, tmp_path: Pa
 
     monkeypatch.setattr(market_data_sync_module, "ProcessPoolExecutor", ImmediateExecutor)
     monkeypatch.setattr(market_data_sync_module, "run_stage_worker", fake_worker)
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     report = MarketDataSync(
         store=store,
         eastmoney_sync=StagedProvider(),
@@ -469,7 +469,7 @@ def test_market_data_sync_merges_staged_worker_results(monkeypatch, tmp_path: Pa
     assert report.merged_rows == 2
     assert report.written_bars == 2
     assert store.status().bar_count == 2
-    assert not any(staging_directory(store.database_path).glob("*/worker-*.duckdb"))
+    assert not any(staging_directory(store.database_path).glob("*/worker-*.csv"))
 
 
 def test_merge_failure_keeps_staged_files_for_retry(monkeypatch, tmp_path: Path) -> None:
@@ -513,7 +513,7 @@ def test_merge_failure_keeps_staged_files_for_retry(monkeypatch, tmp_path: Path)
             del kwargs
 
     def fake_worker(request: StageWorkerRequest) -> StageWorkerResult:
-        with StageWriter(request.stage_path) as writer:
+        with CsvStageWriter(request.stage_path) as writer:
             rows = writer.write_target(
                 request.targets[0],
                 _staged_frame(),
@@ -537,7 +537,7 @@ def test_merge_failure_keeps_staged_files_for_retry(monkeypatch, tmp_path: Path)
 
     monkeypatch.setattr(market_data_sync_module, "ProcessPoolExecutor", ImmediateExecutor)
     monkeypatch.setattr(market_data_sync_module, "run_stage_worker", fake_worker)
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
 
     def fail_merge(*args, **kwargs):
         del args, kwargs
@@ -550,7 +550,7 @@ def test_merge_failure_keeps_staged_files_for_retry(monkeypatch, tmp_path: Path)
             MarketSyncConfig(universe="sh", sync_workers=8)
         )
 
-    assert list(staging_directory(store.database_path).glob("*/worker-*.duckdb"))
+    assert list(staging_directory(store.database_path).glob("*/worker-*.csv"))
 
 
 def test_drain_stage_events_publishes_the_running_download_count() -> None:

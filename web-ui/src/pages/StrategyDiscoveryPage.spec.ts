@@ -467,7 +467,7 @@ describe('StrategyDiscoveryPage', () => {
   it('shows the backend diagnosis instead of replacing it with a generic failure', async () => {
     vi.mocked(api.getStrategyDiscovery).mockResolvedValueOnce({
       job_id: 'discovery-1', status: 'failed', progress: 0, total_candidates: 0, total_scanned: 0,
-      errors: 0, skipped: 0, error: '本地 DuckDB 没有可用行情，请先在“本地行情”页面导入日线数据',
+      errors: 0, skipped: 0, error: '本地 PostgreSQL 没有可用行情，请先在“本地行情”页面导入日线数据',
       phase: 'failed', result: null, metadata: {},
     })
     const wrapper = mount(StrategyDiscoveryPage)

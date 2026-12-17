@@ -31,7 +31,7 @@ COPY requirements.txt ./requirements.txt
 # 换源不改变可信性：--require-hashes 仍逐文件比对 requirements.txt 里的 sha256，
 # 镜像站只是另一条传输通道，文件内容必须和锁文件一致才装得上。
 ARG PIP_INDEX_URL=https://pypi.org/simple
-RUN awk '/^duckdb==/{skip=1; next} skip && /^[[:space:]]/{next} {skip=0; print}'     requirements.txt > /tmp/runtime-requirements.txt     && python -m pip install --no-cache-dir --require-hashes --index-url "${PIP_INDEX_URL}"        -r /tmp/runtime-requirements.txt
+RUN python -m pip install --no-cache-dir --require-hashes --index-url "${PIP_INDEX_URL}" -r requirements.txt
 
 COPY README.md LICENSE THIRD_PARTY_NOTICES.md ./
 COPY aquest ./aquest
@@ -45,15 +45,9 @@ COPY aquest ./aquest
 # docs/datasource-survey-2026-09-20.md）已并入 requirements.txt，跟着上面那层一起装。
 #
 # 副作用：源码变化不再让 pip 重装，构建只剩「拉 baostock 等 wheel」这一处联网点。
-FROM python-base AS migration
-RUN awk '/^duckdb==/{include=1} include && (/^duckdb==/ || /^[[:space:]]/){print;next} {include=0}'     requirements.txt > /tmp/migration-requirements.txt     && python -m pip install --no-cache-dir --no-deps --require-hashes        --index-url "${PIP_INDEX_URL}" -r /tmp/migration-requirements.txt
-COPY scripts ./scripts
-ENTRYPOINT ["python", "/app/scripts/prepare_postgres_state.py"]
-
 FROM python-base AS runtime
-COPY scripts/init_postgres_runtime.py scripts/export_postgres_market.py scripts/export_postgres_tracking.py scripts/postgres_history_schema.py ./scripts/
+COPY scripts/init_postgres_runtime.py ./scripts/
 ENV PYTHONPATH=/app
-RUN rm /app/aquest/market_data/store_indicator_cache_sqlite.py
 
 RUN python -m pip check \
     && python -c "import aquest, baostock; print('AQuest runtime ready')"
@@ -70,15 +64,10 @@ USER appuser
 
 EXPOSE 8123 8080
 
-# 宽限给到 60 分钟：启动会在绑定端口之前做一次全库压缩（COPY FROM DATABASE 整库重写），
-# 而这是有意为之——交换数据文件必须在还没有读取者的时候做。本轮实测（2026-10-18，昨天那次
-# 「一键修复」删并重写 113 万根之后触发）4.69GB 压到 3.06GB 用了约 6 分钟；但共享卷的写入
-# 速度受缓存与宿主负载影响，慢的场景能到几十分钟，所以按上限留足余量。旧值
-# start-period=20s + retries=3 约 110 秒就把容器判成 unhealthy，于是合法压缩被报成「起不来」，
-# `depends_on: service_healthy` 的 worker 卡在 Created。
-# 代价：真的启动失败也要等满 60 分钟才被标红，但 `docker compose ps` 会一直显示 starting，
-# 日志里 `Waiting for application startup.` 迟迟不消失就是异常信号，不必等健康检查下结论。
-# 过了宽限期之后恢复成 3 次连败即失败（约 90 秒），服务中途真的坏掉仍能被及时发现。
+# 宽限给到 60 分钟：首次启动要等待 PostgreSQL 就绪并初始化全部表结构，慢盘或冷启动时
+# 可能明显超过默认的 20 秒；启动失败期间 `docker compose ps` 会显示 starting，可结合
+# 容器日志里的 `Waiting for application startup.` 与后端日志定位。过了宽限期后恢复为
+# 3 次连败即失败（约 90 秒），服务中途真的坏掉仍能被及时发现。
 HEALTHCHECK --interval=30s --timeout=5s --start-period=3600s --retries=3 \
   CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3)"
 

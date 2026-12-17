@@ -56,7 +56,7 @@ class StaleJobSweeper:
         while True:
             await asyncio.sleep(self._interval_seconds)
             try:
-                # recover_stale_running 会开 DuckDB 连接，别把它放在事件循环里。
+                # recover_stale_running 会访问数据库，别把它放在事件循环里。
                 await asyncio.to_thread(self.sweep_once)
             except asyncio.CancelledError:
                 raise

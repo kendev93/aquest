@@ -6,11 +6,9 @@
 
 from __future__ import annotations
 
-import duckdb
 import pytest
 
-from aquest.market_data.store import DuckDbMarketDataStore
-from aquest.market_data.store_base import SCHEMA_VERSION
+from aquest.market_data.store import MarketDataStore
 from aquest.screen_presets.payload import (
     MAX_CONDITIONS,
     MAX_SIGNALS,
@@ -39,7 +37,7 @@ _PAYLOAD = {
 
 
 def _service(tmp_path) -> ScreenPresetService:
-    return ScreenPresetService(DuckDbMarketDataStore(tmp_path / "market.duckdb"))
+    return ScreenPresetService(MarketDataStore(tmp_path / "market-db"))
 
 
 # ----------------------------------------------------------------------
@@ -254,22 +252,3 @@ def test_empty_name_is_rejected(tmp_path) -> None:
 # ----------------------------------------------------------------------
 # 迁移：v15 的库必须现场长出 screen_presets
 # ----------------------------------------------------------------------
-
-
-def test_a_v15_database_grows_the_preset_table(tmp_path) -> None:
-    path = tmp_path / "market.duckdb"
-    with duckdb.connect(str(path)) as connection:
-        connection.execute(
-            "CREATE TABLE IF NOT EXISTS data_meta ("
-            "key VARCHAR PRIMARY KEY, value VARCHAR NOT NULL, updated_at TIMESTAMP NOT NULL)"
-        )
-        connection.execute(
-            "INSERT INTO data_meta (key, value, updated_at) VALUES ('schema_version', '15', ?)",
-            ["2026-09-01 09:00:00"],
-        )
-
-    store = DuckDbMarketDataStore(path)
-    store.save_screen_preset("preset-1", name="甲", payload={"mode": "preset"})
-
-    assert store.read_screen_preset("preset-1") is not None
-    assert store.status().schema_version == SCHEMA_VERSION

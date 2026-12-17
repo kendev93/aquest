@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date, datetime, time
 
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 from aquest.market_data.sync_session import latest_completed_session, shanghai_now
 
 #: 集合竞价开始时间：信号日次日的成交窗口从这里开始。早于它生成的归档才拿得到开盘价。
@@ -35,9 +35,7 @@ class SignalSession:
         }
 
 
-def resolve_signal_session(
-    store: DuckDbMarketDataStore, *, now: datetime | None = None
-) -> SignalSession:
+def resolve_signal_session(store: MarketDataStore, *, now: datetime | None = None) -> SignalSession:
     """只在「有完整行情、且不晚于今天」的日子里选扫描日。
 
     只用交易日历选，会在当天行情还没同步完时拿缺最后一根 bar 的行情去评估；只用
@@ -61,7 +59,7 @@ def resolve_signal_session(
 
 
 def execution_cutoff(
-    store: DuckDbMarketDataStore,
+    store: MarketDataStore,
     signal_day: date,
 ) -> datetime | None:
     """信号日对应的最早执行时点：下一个交易日 09:15（上海时间，naive）。

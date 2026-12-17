@@ -7,7 +7,7 @@ from datetime import date, datetime, timezone
 import pytest
 
 from aquest.market_data.models import DataStoreStatus
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 from aquest.market_data.store_history import ASSET_TABLES
 from aquest.web.routers.strategies import _freeze_dates, _strategy_summary
 from aquest.web.schemas import PortfolioBacktestRequest
@@ -29,7 +29,7 @@ def _make_request(**overrides: object) -> PortfolioBacktestRequest:
 
 def _status() -> DataStoreStatus:
     return DataStoreStatus(
-        database_path="/tmp/market.duckdb",
+        database_path="/tmp/market-db",
         schema_version=14,
         instrument_count=10,
         bar_count=100,
@@ -39,7 +39,7 @@ def _status() -> DataStoreStatus:
 
 
 def test_strategy_round_trip_keeps_the_replayable_request(tmp_path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     request = {"universe": "all", "ranking_value": "indicator_one.wash"}
 
     store.save_strategy(
@@ -64,7 +64,7 @@ def test_strategy_round_trip_keeps_the_replayable_request(tmp_path) -> None:
 
 
 def test_saving_twice_updates_instead_of_duplicating(tmp_path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.save_strategy("strategy-1", name="旧名字", request={"a": 1}, summary={})
     store.save_strategy("strategy-1", name="新名字", request={"a": 2}, summary={})
 
@@ -75,7 +75,7 @@ def test_saving_twice_updates_instead_of_duplicating(tmp_path) -> None:
 
 
 def test_duplicate_names_are_rejected(tmp_path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.save_strategy("strategy-1", name="重名策略", request={}, summary={})
 
     with pytest.raises(ValueError, match="已存在同名策略"):
@@ -85,7 +85,7 @@ def test_duplicate_names_are_rejected(tmp_path) -> None:
 
 
 def test_blank_and_oversized_names_are_rejected(tmp_path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
 
     with pytest.raises(ValueError, match="策略名称不能为空"):
         store.save_strategy("strategy-1", name="   ", request={}, summary={})
@@ -96,7 +96,7 @@ def test_blank_and_oversized_names_are_rejected(tmp_path) -> None:
 
 
 def test_update_touches_metadata_only(tmp_path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.save_strategy(
         "strategy-1",
         name="原名",
@@ -115,7 +115,7 @@ def test_update_touches_metadata_only(tmp_path) -> None:
 
 
 def test_update_rejects_duplicate_names(tmp_path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.save_strategy("strategy-1", name="甲", request={}, summary={})
     store.save_strategy("strategy-2", name="乙", request={}, summary={})
 
@@ -124,7 +124,7 @@ def test_update_rejects_duplicate_names(tmp_path) -> None:
 
 
 def test_update_and_delete_report_missing_records(tmp_path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
 
     assert store.update_strategy("不存在的策略", name="新名") is None
     assert store.delete_strategy("不存在的策略") is False
@@ -132,7 +132,7 @@ def test_update_and_delete_report_missing_records(tmp_path) -> None:
 
 
 def test_delete_removes_only_the_target(tmp_path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.save_strategy("strategy-1", name="甲", request={}, summary={})
     store.save_strategy("strategy-2", name="乙", request={}, summary={})
 
@@ -141,7 +141,7 @@ def test_delete_removes_only_the_target(tmp_path) -> None:
 
 
 def test_list_orders_by_recent_update(tmp_path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     base = datetime(2026, 1, 1, tzinfo=timezone.utc)
     for index, name in enumerate(("甲", "乙", "丙")):
         store.save_strategy(
@@ -229,7 +229,7 @@ def test_strategy_request_must_be_replayable() -> None:
 
 
 def _save(
-    store: DuckDbMarketDataStore,
+    store: MarketDataStore,
     strategy_id: str = "strategy-1",
     name: str = "主力进场轮动",
 ) -> None:
@@ -249,7 +249,7 @@ def _point(trade_date: int, equity: float, **rest: object) -> dict[str, object]:
 def test_tracking_start_seeds_the_hand_over_day(tmp_path) -> None:
     """上线日那一行是接力点：研究段到它为止，观察段从它开始。"""
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     _save(store)
 
     record = store.start_strategy_tracking(
@@ -277,7 +277,7 @@ def test_tracking_start_seeds_the_hand_over_day(tmp_path) -> None:
 def test_tracking_points_are_idempotent_across_reruns(tmp_path) -> None:
     """同一天重算几次都一样——这是幂等，也是「漏跑几天后一键补齐」的前提。"""
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     _save(store)
     store.start_strategy_tracking("strategy-1", launched_at=20260901)
 
@@ -292,7 +292,7 @@ def test_tracking_points_are_idempotent_across_reruns(tmp_path) -> None:
 def test_failed_rerun_keeps_the_old_date(tmp_path) -> None:
     """失败只能停在旧日期。静默改成"今天"会让用户以为数据已经算过了。"""
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     _save(store)
     store.start_strategy_tracking("strategy-1", launched_at=20260901)
     store.finish_strategy_tracking("strategy-1", last_tracked_date=20260905)
@@ -312,7 +312,7 @@ def test_failed_rerun_keeps_the_old_date(tmp_path) -> None:
 
 
 def test_stop_tracking_keeps_observations(tmp_path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     _save(store)
     store.start_strategy_tracking(
         "strategy-1",
@@ -329,7 +329,7 @@ def test_stop_tracking_keeps_observations(tmp_path) -> None:
 
 
 def test_deleting_a_strategy_removes_its_observations(tmp_path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     _save(store)
     store.start_strategy_tracking(
         "strategy-1", launched_at=20260901, seed_points=[_point(20260901, 1.0)]
@@ -340,7 +340,7 @@ def test_deleting_a_strategy_removes_its_observations(tmp_path) -> None:
 
 
 def test_list_tracked_strategies_only_returns_online_ones(tmp_path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     _save(store, "strategy-1", "上线策略")
     _save(store, "strategy-2", "仅保存")
     store.start_strategy_tracking("strategy-1", launched_at=20260901)
@@ -373,7 +373,7 @@ def _trade(trade_date: int, code: str, **rest: object) -> dict[str, object]:
 
 
 def test_tracking_trades_survive_a_round_trip_in_order(tmp_path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     _save(store)
     store.save_tracking_trades(
         "strategy-1",
@@ -395,7 +395,7 @@ def test_tracking_trades_survive_a_round_trip_in_order(tmp_path) -> None:
 
 
 def test_tracking_trade_pages_filter_and_sort_with_fee_details(tmp_path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     _save(store)
     store.save_tracking_trades(
         "strategy-1",
@@ -440,7 +440,7 @@ def test_tracking_trade_pages_filter_and_sort_with_fee_details(tmp_path) -> None
 def test_tracking_trades_are_replaced_not_appended(tmp_path) -> None:
     """重算是全量重跑：上一次跑出来的成交不能留在库里当孤儿行。"""
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     _save(store)
     store.save_tracking_trades(
         "strategy-1", [_trade(20260820, "600000"), _trade(20260821, "600002")]
@@ -451,7 +451,7 @@ def test_tracking_trades_are_replaced_not_appended(tmp_path) -> None:
 
 
 def test_deleting_a_strategy_removes_its_trades_and_plan(tmp_path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     _save(store)
     store.save_tracking_trades("strategy-1", [_trade(20260905, "600000")])
     store.save_tracking_plan("strategy-1", {"as_of": "2026-09-05", "buys": []})
@@ -464,7 +464,7 @@ def test_deleting_a_strategy_removes_its_trades_and_plan(tmp_path) -> None:
 def test_the_next_plan_keeps_only_the_newest_version(tmp_path) -> None:
     """计划隔天就作废，留历史版本只会让人照着上周的单子下单。"""
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     _save(store)
     store.save_tracking_plan("strategy-1", {"as_of": "2026-09-05", "buys": []})
     store.save_tracking_plan("strategy-1", {"as_of": "2026-09-08", "buys": [{"code": "600000"}]})
@@ -477,7 +477,7 @@ def test_the_next_plan_keeps_only_the_newest_version(tmp_path) -> None:
 
 
 def test_going_offline_drops_the_pending_plan(tmp_path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     _save(store)
     store.start_strategy_tracking("strategy-1", launched_at=20260901)
     store.save_tracking_trades("strategy-1", [_trade(20260905, "600000")])
@@ -491,7 +491,7 @@ def test_going_offline_drops_the_pending_plan(tmp_path) -> None:
 
 
 def test_stopping_keeps_the_latest_tracking_state_snapshot(tmp_path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     _save(store)
     store.start_strategy_tracking("strategy-1", launched_at=20260901)
     state = {

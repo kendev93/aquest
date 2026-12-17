@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from datetime import datetime, timezone
 
 from aquest.market_data.models import BacktestHistoryType
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 
 # 类型本体在 market_data.models：这里有第二份字面量时，两者会各自漂移。
 __all__ = ["BacktestHistoryType", "save_completed_backtest_history", "utc_now"]
@@ -22,7 +22,7 @@ def utc_now() -> datetime:
 
 
 def save_completed_backtest_history(
-    store: DuckDbMarketDataStore,
+    store: MarketDataStore,
     *,
     history_id: str,
     backtest_type: BacktestHistoryType,
@@ -35,7 +35,7 @@ def save_completed_backtest_history(
 
     A history write must not turn an already completed backtest into a failed
     job. The exception is logged with the task id so the local operator can
-    diagnose a locked or damaged DuckDB independently.
+    diagnose a locked or damaged database independently.
     """
 
     try:

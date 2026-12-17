@@ -19,7 +19,7 @@ from datetime import date
 from typing import Any, cast
 
 from aquest.market_data.models import InstrumentRef, MarketCode
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 from aquest.stock_groups.performance import adjusted_close_matrix
 
 #: 日再平衡的等权持仓线；图例与悬浮说明都用这一句。
@@ -27,7 +27,7 @@ HOLDINGS_BENCHMARK_LABEL = "持仓等权 · 每日再平衡"
 
 
 def holdings_benchmark(
-    store: DuckDbMarketDataStore,
+    store: MarketDataStore,
     *,
     objective: str,
     equity_dates: Sequence[str],
@@ -106,7 +106,7 @@ def holdings_benchmark(
 
 
 def _latest_holdings(
-    store: DuckDbMarketDataStore,
+    store: MarketDataStore,
     objective: str,
 ) -> tuple[date, set[str]] | None:
     """最近一日的持仓快照：优先用归档里随信号一起存下的名单。
@@ -142,7 +142,7 @@ def _latest_holdings(
 
 
 def _holdings_from_job(
-    store: DuckDbMarketDataStore,
+    store: MarketDataStore,
     job_id: str,
     objective: str,
 ) -> tuple[date, set[str]] | None:
@@ -160,7 +160,7 @@ def _holdings_from_job(
 
 
 def _latest_job_holdings(
-    store: DuckDbMarketDataStore,
+    store: MarketDataStore,
     objective: str,
 ) -> tuple[date, set[str]] | None:
     """旧口径兜底：最近一次完整信号扫描里的持仓中名单。"""
@@ -216,7 +216,7 @@ def _holdings_from_result(
 
 
 def _membership_history(
-    store: DuckDbMarketDataStore,
+    store: MarketDataStore,
     objective: str,
     anchor_day: date,
     anchor_members: set[str],

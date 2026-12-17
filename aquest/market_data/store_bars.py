@@ -9,11 +9,10 @@ from typing import cast
 
 import pandas as pd
 
-from aquest.market_data.legacy_duckdb import duckdb
-
 from .adjustment import CorporateAction
 from .day_format import classify_board
 from .models import InstrumentBoard, InstrumentRef, InstrumentType, MarketCode, StockRef
+from .postgres_state import PostgresStateSession
 from .staging import StageMergeReport
 from .store_base import (
     _BAR_COLUMNS,
@@ -22,9 +21,8 @@ from .store_base import (
     DEFAULT_PRICE_BASIS,
     _append_filter,
     _clean_name,
-    _DuckDbStoreBase,
     _now,
-    drain_result,
+    _StoreBase,
 )
 
 
@@ -52,14 +50,10 @@ def corporate_actions_from_frame(frame: pd.DataFrame) -> list[CorporateAction]:
     ]
 
 
-def _sql_path_literal(path: Path) -> str:
-    return "'" + str(path).replace("'", "''") + "'"
-
-
-class DuckDbBarsStore:
+class BarsStore:
     """Read and write instrument metadata and daily bars."""
 
-    def __init__(self, store: _DuckDbStoreBase) -> None:
+    def __init__(self, store: _StoreBase) -> None:
         self._store = store
 
     def update_instrument_names(self, names: Mapping[tuple[str, str], str | None]) -> int:
@@ -81,7 +75,6 @@ class DuckDbBarsStore:
         with self._store.locked_write_connection() as connection:
             connection.execute("BEGIN")
             try:
-                drain_result(connection)
                 connection.register("_instrument_names", frame)
                 matched = connection.execute(
                     """
@@ -103,7 +96,6 @@ class DuckDbBarsStore:
                     """,
                     [_now()],
                 )
-                drain_result(connection)
                 connection.unregister("_instrument_names")
                 connection.execute("COMMIT")
             except Exception:
@@ -156,7 +148,6 @@ class DuckDbBarsStore:
         with self._store.locked_write_connection() as connection:
             connection.execute("BEGIN")
             try:
-                drain_result(connection)
                 connection.register("_discovered_instruments", frame)
                 matched = connection.execute(
                     """
@@ -194,7 +185,6 @@ class DuckDbBarsStore:
                     """,
                     [_now()],
                 )
-                drain_result(connection)
                 connection.unregister("_discovered_instruments")
                 connection.execute("COMMIT")
             except Exception:
@@ -253,7 +243,6 @@ class DuckDbBarsStore:
                     ).fetchone()
                     unchanged = int(stored[0] if stored else 0) == 0
                 else:
-                    drain_result(connection)
                     connection.register("_incoming_local_bars", incoming)
                     # 这一条路径会删掉该标的在这个口径下的全部行，所以"没变"必须是两侧集合
                     # 互相相等，而不是只比对来行情覆盖的那些日期。必须在 DELETE 之前算。
@@ -287,7 +276,6 @@ class DuckDbBarsStore:
                         f"INSERT INTO daily_bars ({columns}) "
                         f"SELECT {columns} FROM _incoming_local_bars"
                     )
-                    drain_result(connection)
                     connection.unregister("_incoming_local_bars")
                 self._store._refresh_instrument(
                     connection,
@@ -366,7 +354,6 @@ class DuckDbBarsStore:
         with self._store.locked_write_connection() as connection:
             connection.execute("BEGIN")
             try:
-                drain_result(connection)
                 connection.register("_incoming_local_upsert", incoming)
                 replaced_row = connection.execute(
                     """
@@ -439,7 +426,6 @@ class DuckDbBarsStore:
                         force_updated_at=(str(market).strip().upper(), str(code).strip())
                         in changed_keys,
                     )
-                drain_result(connection)
                 connection.unregister("_incoming_local_upsert")
                 connection.execute("COMMIT")
             except Exception:
@@ -535,7 +521,6 @@ class DuckDbBarsStore:
         with self._store.locked_write_connection() as connection:
             connection.execute("BEGIN")
             try:
-                drain_result(connection)
                 connection.register("_coverage_reset", symbols)
                 try:
                     row = connection.execute(
@@ -564,7 +549,6 @@ class DuckDbBarsStore:
                             [_now()],
                         )
                 finally:
-                    drain_result(connection)
                     connection.unregister("_coverage_reset")
                 connection.execute("COMMIT")
             except Exception:
@@ -647,7 +631,7 @@ class DuckDbBarsStore:
 
     def _upsert_online_frame(
         self,
-        connection: duckdb.DuckDBPyConnection,
+        connection: PostgresStateSession,
         incoming: pd.DataFrame,
         provider: str,
         names_by_key: dict[tuple[str, str], str | None],
@@ -658,8 +642,6 @@ class DuckDbBarsStore:
         因此能把多只标的的写入合到一个事务里（提交一次约 11 ms，日更五千多只时这是最大
         的一块固定开销）。
         """
-
-        drain_result(connection)
         connection.register("_incoming_online_bars", incoming)
         eligible_row = connection.execute(
             """
@@ -812,7 +794,6 @@ class DuckDbBarsStore:
                 provider=instrument_provider,
                 force_updated_at=key in changed_keys,
             )
-        drain_result(connection)
         connection.unregister("_incoming_online_bars")
         return (eligible_count, existing_online_count)
 
@@ -860,7 +841,6 @@ class DuckDbBarsStore:
         for _, item in active:
             names_by_key.update(item[1])
         with self._store.locked_write_transaction() as connection:
-            drain_result(connection)
             connection.register("_incoming_online_bars", incoming)
             try:
                 eligible_rows = connection.execute(
@@ -1018,7 +998,6 @@ class DuckDbBarsStore:
                     )
                 self._store._refresh_instruments_batch(connection, entries)
             finally:
-                drain_result(connection)
                 connection.unregister("_incoming_online_bars")
 
         # 计数按 (市场, 代码, 交易日, 口径) 分组，按每个帧自己的行回填——同一只票的不同
@@ -1090,7 +1069,6 @@ class DuckDbBarsStore:
                 raise FileNotFoundError(f"行情分片数据库不存在: {path}")
         steps = len(paths) + 2
         done = 0
-        attached: list[str] = []
         with self._store.locked_write_connection() as connection:
             staged_columns = (
                 "market, code, instrument_type, board, trade_date,"
@@ -1098,33 +1076,16 @@ class DuckDbBarsStore:
                 " provider, price_basis, bar_status, imported_at"
             )
             try:
-                if self._store.postgres_market_enabled:
-                    from .postgres_state import PostgresStateSession
-
-                    pg = cast(PostgresStateSession, connection)
-                    connection.execute(
-                        f"CREATE TEMP TABLE _postgres_stage_input AS "
-                        f"SELECT {staged_columns} FROM daily_bars WITH NO DATA"
-                    )
-                    for path in paths:
-                        pg.copy_csv("_postgres_stage_input", path)
-                        done += 1
-                        if progress is not None:
-                            progress(done, steps)
-                    union = f"SELECT {staged_columns} FROM _postgres_stage_input"
-                else:
-                    for index, path in enumerate(paths):
-                        alias = f"sync_stage_{index}"
-                        connection.execute(
-                            f"ATTACH {_sql_path_literal(path)} AS {alias} (READ_ONLY)"
-                        )
-                        attached.append(alias)
-                        done += 1
-                        if progress is not None:
-                            progress(done, steps)
-                    union = " UNION ALL ".join(
-                        f"SELECT {staged_columns} FROM {alias}.staged_bars" for alias in attached
-                    )
+                connection.execute(
+                    f"CREATE TEMP TABLE _postgres_stage_input AS "
+                    f"SELECT {staged_columns} FROM daily_bars WITH NO DATA"
+                )
+                for path in paths:
+                    connection.copy_csv("_postgres_stage_input", path)
+                    done += 1
+                    if progress is not None:
+                        progress(done, steps)
+                union = f"SELECT {staged_columns} FROM _postgres_stage_input"
                 # daily_bars 的唯一键是 (market, code, trade_date, price_basis)，
                 # 而 DELETE ... USING 对重复的 incoming 行只删一次：不去重的话，
                 # 上游目标列表或跨 provider 出现重复键就会让整批 INSERT 撞约束回滚，
@@ -1326,10 +1287,7 @@ class DuckDbBarsStore:
                     raise
             finally:
                 connection.execute("DROP TABLE IF EXISTS _staged_online")
-                if self._store.postgres_market_enabled:
-                    connection.execute("DROP TABLE IF EXISTS _postgres_stage_input")
-                for alias in attached:
-                    connection.execute(f"DETACH {alias}")
+                connection.execute("DROP TABLE IF EXISTS _postgres_stage_input")
         return StageMergeReport(
             staged_rows=int(staged_row[0] if staged_row else 0),
             merged_rows=int(merged_row[0] if merged_row else 0),
@@ -1341,7 +1299,6 @@ class DuckDbBarsStore:
         if frame.empty:
             return 0
         with self._store.read_session() as connection:
-            drain_result(connection)
             connection.register("_keys", frame[["market", "code", "trade_date", "price_basis"]])
             value = connection.execute(
                 """
@@ -1354,7 +1311,6 @@ class DuckDbBarsStore:
                  AND bars.price_basis = keys.price_basis
                 """
             ).fetchone()
-            drain_result(connection)
             connection.unregister("_keys")
         return int(value[0] if value else 0)
 
@@ -1438,7 +1394,6 @@ class DuckDbBarsStore:
         )
         with self._store.read_session() as connection:
             if symbols:
-                drain_result(connection)
                 connection.register("_requested_symbols", symbol_frame)
             return self._store._frame_from_query(connection.execute(query, parameters).df())
 
@@ -2006,7 +1961,6 @@ class DuckDbBarsStore:
             )
         with self._store.read_session() as connection:
             if symbols:
-                drain_result(connection)
                 connection.register("_requested_symbols", symbol_frame)
             try:
                 if warmup_bars > 0:
@@ -2042,7 +1996,6 @@ class DuckDbBarsStore:
                     result = connection.execute(query, parameters).df()
             finally:
                 if symbols:
-                    drain_result(connection)
                     connection.unregister("_requested_symbols")
             return self._store._frame_from_query(result)
 
@@ -2084,12 +2037,10 @@ class DuckDbBarsStore:
             " ON bars.market = requested.market AND bars.code = requested.code" + where
         )
         with self._store.read_session() as connection:
-            drain_result(connection)
             connection.register("_requested_symbols", symbol_frame)
             try:
                 row = connection.execute(query, parameters).fetchone()
             finally:
-                drain_result(connection)
                 connection.unregister("_requested_symbols")
         return int(row[0]) if row and row[0] is not None else 0
 
@@ -2124,12 +2075,10 @@ class DuckDbBarsStore:
             f" WHERE {' AND '.join(conditions)} GROUP BY bars.market, bars.code"
         )
         with self._store.read_session() as connection:
-            drain_result(connection)
             connection.register("_requested_symbols", symbol_frame)
             try:
                 rows = connection.execute(query, parameters).fetchall()
             finally:
-                drain_result(connection)
                 connection.unregister("_requested_symbols")
         return {
             (str(market).strip().upper(), str(code).strip()): int(count)
@@ -2203,12 +2152,10 @@ class DuckDbBarsStore:
         parameters: list[object] = [price_basis] if price_basis is not None else []
         parameters.append(count)
         with self._store.read_session() as connection:
-            drain_result(connection)
             connection.register("_requested_symbols", symbol_frame)
             try:
                 result = connection.execute(query, parameters).df()
             finally:
-                drain_result(connection)
                 connection.unregister("_requested_symbols")
         return self._store._frame_from_query(result)
 

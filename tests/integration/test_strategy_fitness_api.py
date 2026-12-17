@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 from fastapi.testclient import TestClient
 
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 from aquest.screening.models import ScanReport
 from aquest.web.app import create_app
 
@@ -54,7 +54,7 @@ def test_strategy_fitness_job_can_be_created_and_results_are_available(tmp_path:
         create_app(
             engine=EmptyEngine(),
             strategy_fitness_service=FakeFitnessService(),
-            market_data_store=DuckDbMarketDataStore(tmp_path / "market.duckdb"),
+            market_data_store=MarketDataStore(tmp_path / "market-db"),
         )
     ) as client:
         response = client.post(
@@ -94,7 +94,7 @@ def test_strategy_fitness_job_can_be_created_and_results_are_available(tmp_path:
 def test_strategy_fitness_without_dates_uses_recent_five_years(tmp_path: Path) -> None:
     dates = pd.date_range("2020-01-01", periods=2_200, freq="D")
     close = 10.0 + np.linspace(0.0, 8.0, len(dates))
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars(
         "SH",
         "600000",

@@ -189,8 +189,6 @@ func (l *launcher) backendEnv() []string {
 	return []string{
 		"AQUEST_DATA_DIR=" + l.paths.dataDir,
 		"AQUEST_POSTGRES_STATE_DSN=" + l.pg.dsn(),
-		"AQUEST_POSTGRES_HISTORY_ENABLED=1",
-		"AQUEST_POSTGRES_MARKET_ENABLED=1",
 		"AQUEST_STRATEGY_WORKER_TOKEN_FILE=" + filepath.Join(l.paths.dataDir, tokenFileName),
 		"AQUEST_STRATEGY_WORKER_TOKEN_AUTOGENERATE=1",
 		"AQUEST_STRATEGY_WORKER_API_URL=" + l.apiURL(),

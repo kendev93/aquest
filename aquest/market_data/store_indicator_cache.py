@@ -8,13 +8,11 @@ from typing import cast
 
 import pandas as pd
 
-from aquest.market_data.legacy_duckdb import duckdb
-
 from .store_base import (
-    _DuckDbStoreBase,
+    MarketDataStoreError,
     _now,
+    _StoreBase,
     _timestamp_text,
-    drain_result,
 )
 
 _CHUNK_FINGERPRINT_MARKER = "|chunk:"
@@ -39,10 +37,10 @@ def _fingerprint_matches_revision(fingerprint: str, revision: str) -> bool:
     return base == revision or base.startswith(f"{revision}{_ADJUST_VERSION_MARKER}")
 
 
-class DuckDbIndicatorCacheStore:
+class IndicatorCacheStore:
     """Read and write versioned derived indicator generations."""
 
-    def __init__(self, store: _DuckDbStoreBase) -> None:
+    def __init__(self, store: _StoreBase) -> None:
         self._store = store
 
     def data_revisions(
@@ -73,7 +71,7 @@ class DuckDbIndicatorCacheStore:
                     """
                 ).fetchall()
                 digests = _corporate_action_digests(connection)
-        except duckdb.CatalogException:
+        except MarketDataStoreError:
             return {}
         revisions: dict[tuple[str, str], str] = {}
         for market, code, bar_count, last_date, updated_at in rows:
@@ -107,7 +105,7 @@ class DuckDbIndicatorCacheStore:
                     """,
                     [str(market).strip().upper(), str(code).strip()],
                 ).fetchone()
-        except duckdb.CatalogException:
+        except MarketDataStoreError:
             # 旧库里还没有 corporate_actions 表；返回 None 让调用方退化为帧指纹。
             return None
         if row is None:
@@ -160,7 +158,7 @@ class DuckDbIndicatorCacheStore:
                         data_fingerprint,
                     ],
                 ).fetchall()
-        except duckdb.CatalogException:
+        except MarketDataStoreError:
             # A read-only connection opened against a pre-cache database can
             # still serve source bars; treat the absent derived table as miss.
             return []
@@ -237,7 +235,7 @@ class DuckDbIndicatorCacheStore:
         try:
             with self._store.read_session() as connection:
                 rows = connection.execute(query, parameters).fetchall()
-        except duckdb.CatalogException:
+        except MarketDataStoreError:
             return {}
         keys = [
             "market",
@@ -264,7 +262,7 @@ class DuckDbIndicatorCacheStore:
         self,
         keys: Iterable[Mapping[str, str]],
     ) -> list[dict[str, object]]:
-        """Read cache rows for many instruments with one DuckDB query."""
+        """Read cache rows for many instruments with one query."""
 
         pending = list(keys)
         if not pending:
@@ -281,7 +279,6 @@ class DuckDbIndicatorCacheStore:
         lookup_frame = pd.DataFrame(pending, columns=lookup_columns).drop_duplicates()
         try:
             with self._store.read_session() as connection:
-                drain_result(connection)
                 connection.register("_indicator_cache_keys", lookup_frame)
                 try:
                     rows = connection.execute(
@@ -312,9 +309,8 @@ class DuckDbIndicatorCacheStore:
                         """
                     ).fetchall()
                 finally:
-                    drain_result(connection)
                     connection.unregister("_indicator_cache_keys")
-        except duckdb.CatalogException:
+        except MarketDataStoreError:
             return []
         columns = [
             "market",
@@ -349,7 +345,6 @@ class DuckDbIndicatorCacheStore:
         ).drop_duplicates()
         try:
             with self._store.read_session() as connection:
-                drain_result(connection)
                 connection.register("_indicator_cache_index_keys", lookup_frame)
                 try:
                     rows = connection.execute(
@@ -372,9 +367,8 @@ class DuckDbIndicatorCacheStore:
                         """
                     ).fetchall()
                 finally:
-                    drain_result(connection)
                     connection.unregister("_indicator_cache_index_keys")
-        except duckdb.CatalogException:
+        except MarketDataStoreError:
             return []
         names = (
             "market",
@@ -403,7 +397,7 @@ class DuckDbIndicatorCacheStore:
         engine_version: str,
         data_fingerprint: str,
     ) -> dict[str, object] | None:
-        """Read one parameterized custom-formula result from DuckDB."""
+        """Read one parameterized custom-formula result from the database."""
 
         try:
             with self._store.read_session() as connection:
@@ -435,7 +429,7 @@ class DuckDbIndicatorCacheStore:
                         data_fingerprint,
                     ],
                 ).fetchone()
-        except duckdb.CatalogException:
+        except MarketDataStoreError:
             return None
         if row is None:
             return None
@@ -852,7 +846,7 @@ class DuckDbIndicatorCacheStore:
                 ):
                     try:
                         row = connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()
-                    except duckdb.CatalogException:
+                    except MarketDataStoreError:
                         continue
                     removed[key] = int(row[0]) if row else 0
                     connection.execute(f"DELETE FROM {table}")
@@ -883,7 +877,7 @@ class DuckDbIndicatorCacheStore:
                     "bar_offset, data_length "
                     "FROM indicator_cache"
                 ).fetchall()
-        except duckdb.CatalogException:
+        except MarketDataStoreError:
             return set(revisions)
         covered: dict[tuple[str, str], dict[tuple[str, str], set[tuple[int, int]]]] = {}
         for market, code, fingerprint, formula_id, formula_version, offset, length in rows:
@@ -952,9 +946,9 @@ class DuckDbIndicatorCacheStore:
                         FROM custom_indicator_cache
                         """
                     ).fetchone()
-                except duckdb.CatalogException:
+                except MarketDataStoreError:
                     custom = (0, 0, None, None)
-        except duckdb.CatalogException:
+        except MarketDataStoreError:
             built_in = (0, 0, None, None)
             custom = (0, 0, None, None)
         built_in = built_in or (0, 0, None, None)
@@ -1018,7 +1012,7 @@ def _corporate_action_digests(connection: object) -> dict[tuple[str, str], str]:
             GROUP BY market, code
             """
         ).fetchall()
-    except duckdb.CatalogException:
+    except MarketDataStoreError:
         return {}
     return {
         (str(market).strip().upper(), str(code).strip()): str(digest)

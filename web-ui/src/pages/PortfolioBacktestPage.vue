@@ -395,7 +395,7 @@ function buildPayload(): PortfolioBacktestPayload {
 }
 
 function apiMessage(error: unknown): string {
-  return describeError(error, { fallback: '组合回测失败，请检查本地 DuckDB 数据和配置后重试。' })
+  return describeError(error, { fallback: '组合回测失败，请检查本地 PostgreSQL 数据和配置后重试。' })
 }
 
 // 跨页桥接与回填（策略实验室/条件研究/波段/股池 + 反向带到公式选股）
@@ -749,7 +749,7 @@ watch(() => form.formulaText, (value) => {
 
           <fieldset class="form-section">
             <legend>数据范围</legend>
-            <p class="helper">读取已经导入本地 DuckDB 的日线，不会上传行情文件。请先在“本地行情”页面导入数据。</p>
+            <p class="helper">读取已经导入本地 PostgreSQL 的日线，不会上传行情文件。请先在“本地行情”页面导入数据。</p>
             <div class="compact-fields portfolio-fields-top">
               <div><label for="portfolio-universe">品种范围</label><select id="portfolio-universe" v-model="form.universe" data-testid="portfolio-universe"><option value="all">沪深全部品种</option><option value="sh">仅上海</option><option value="sz">仅深圳</option><option value="custom">自定义列表</option><option value="codes">指定标的</option></select></div>
               <div><label for="portfolio-max-positions">持仓槽位</label><input id="portfolio-max-positions" v-model.number="form.maxPositions" data-testid="portfolio-max-positions" type="number" min="1" max="100" step="1"></div>

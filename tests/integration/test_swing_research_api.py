@@ -1,4 +1,4 @@
-"""Swing overview endpoint over a real DuckDB store."""
+"""Swing overview endpoint over a real PostgreSQL store."""
 
 from __future__ import annotations
 
@@ -9,8 +9,8 @@ import numpy as np
 import pandas as pd
 from fastapi.testclient import TestClient
 
-from aquest.market_data.adapter import DuckDbMarketDataAdapter
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.adapter import StoreMarketDataAdapter
+from aquest.market_data.store import MarketDataStore
 from aquest.swing_research.service import SwingResearchService
 from aquest.web.app import create_app
 
@@ -39,8 +39,8 @@ def _bars(market: str, code: str, closes: list[float]) -> pd.DataFrame:
     )
 
 
-def _store(tmp_path: Path) -> DuckDbMarketDataStore:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+def _store(tmp_path: Path) -> MarketDataStore:
+    store = MarketDataStore(tmp_path / "market-db")
     peak = 10.0 * (1.01**30)
     closes = [10.0 * (1.01**index) for index in range(31)]
     closes += [peak * (0.99**index) for index in range(1, 20)]
@@ -50,10 +50,10 @@ def _store(tmp_path: Path) -> DuckDbMarketDataStore:
     return store
 
 
-def _wide_store(tmp_path: Path) -> DuckDbMarketDataStore:
+def _wide_store(tmp_path: Path) -> MarketDataStore:
     """Four independent walkers, enough for a two-name cross-section."""
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     rng = np.random.default_rng(9)
     for index in range(4):
         code = f"60000{index}"
@@ -64,11 +64,11 @@ def _wide_store(tmp_path: Path) -> DuckDbMarketDataStore:
     return store
 
 
-def _app(store: DuckDbMarketDataStore):
+def _app(store: MarketDataStore):
     return create_app(
         market_data_store=store,
         auto_sync_enabled=False,
-        swing_research_service=SwingResearchService(adapter=DuckDbMarketDataAdapter(store)),
+        swing_research_service=SwingResearchService(adapter=StoreMarketDataAdapter(store)),
     )
 
 
@@ -82,7 +82,7 @@ def test_overview_reports_one_scenario_per_threshold(tmp_path: Path) -> None:
         market_data_store=store,
         auto_sync_enabled=False,
         swing_research_service=SwingResearchService(
-            adapter=DuckDbMarketDataAdapter(store),
+            adapter=StoreMarketDataAdapter(store),
         ),
     )
 
@@ -158,7 +158,7 @@ def test_overview_rejects_unusable_thresholds(tmp_path: Path) -> None:
         market_data_store=store,
         auto_sync_enabled=False,
         swing_research_service=SwingResearchService(
-            adapter=DuckDbMarketDataAdapter(store),
+            adapter=StoreMarketDataAdapter(store),
         ),
     )
 
@@ -341,7 +341,7 @@ def test_overview_stream_marks_unexpected_failures_as_internal(tmp_path: Path) -
     class FailingService:
         def overview(self, config, progress_callback=None):
             del config, progress_callback
-            raise RuntimeError("/private/secret/duckdb catalog error")
+            raise RuntimeError("/private/secret/postgres catalog error")
 
     app = create_app(
         market_data_store=_store(tmp_path),

@@ -18,9 +18,9 @@ from aquest.backtest.service import (
 )
 from aquest.formulas.custom import custom_output_id, parse_formula
 from aquest.formulas.registry import FORMULA_REGISTRY, FormulaRegistry
-from aquest.market_data.adapter import DuckDbMarketDataAdapter
+from aquest.market_data.adapter import StoreMarketDataAdapter
 from aquest.market_data.models import InstrumentBoard, InstrumentType, StockRef
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 from aquest.screening.jobs import TaskCancelledError, TaskUserError, report_progress_detail
 from aquest.screening.models import ScreenCondition
 from aquest.strategy_discovery.catalog import default_indicator_catalog
@@ -126,7 +126,7 @@ class ConditionResearchService:
         self,
         *,
         adapter: ResearchMarketDataAdapter | None = None,
-        store: DuckDbMarketDataStore | None = None,
+        store: MarketDataStore | None = None,
         backtest_service: BacktestService | None = None,
         registry: FormulaRegistry | None = None,
         workers: int | None = None,
@@ -134,12 +134,12 @@ class ConditionResearchService:
     ) -> None:
         selected_store = store
         if adapter is None and selected_store is None:
-            selected_store = DuckDbMarketDataStore()
+            selected_store = MarketDataStore()
         self._store = selected_store
         self._adapter = (
             adapter
             if adapter is not None
-            else DuckDbMarketDataAdapter(cast(DuckDbMarketDataStore, selected_store))
+            else StoreMarketDataAdapter(cast(MarketDataStore, selected_store))
         )
         self._registry = registry or FORMULA_REGISTRY
         self._backtest_service = backtest_service or BacktestService(

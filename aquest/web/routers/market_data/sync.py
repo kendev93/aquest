@@ -30,7 +30,6 @@ from aquest.market_data.benchmark import (
     BENCHMARK_SYNC_META_KEY,
     refresh_benchmark_bars,
 )
-from aquest.market_data.legacy_duckdb import duckdb
 from aquest.market_data.store import MarketDataStoreError
 from aquest.market_data.sync_call import call_market_sync
 from aquest.market_data.sync_session import (
@@ -170,7 +169,7 @@ def _create_sync_job(
         if reset:
             try:
                 reset_codes, deleted_bars = _reset_scope(request, payload)
-            except (MarketDataStoreError, duckdb.Error, OSError, RuntimeError) as exc:
+            except (MarketDataStoreError, OSError, RuntimeError) as exc:
                 raise TaskUserError(_storage_error_message(exc)) from exc
             if abort_check():
                 raise TaskCancelledError("行情全量重刷已取消，已删除的历史请重新同步补回。")
@@ -192,7 +191,7 @@ def _create_sync_job(
             raise TaskCancelledError(str(exc)) from exc
         except OnlineProviderError as exc:
             raise TaskUserError(str(exc)) from exc
-        except (MarketDataStoreError, duckdb.Error) as exc:
+        except MarketDataStoreError as exc:
             raise TaskUserError(_storage_error_message(exc)) from exc
         if abort_check():
             raise TaskCancelledError("行情同步已取消")
@@ -359,7 +358,7 @@ def _empty_after_refresh(request: Request, codes: tuple[str, ...]) -> list[str]:
         return []
     try:
         return list(_store(request).health.codes_without_bars(codes))[:_EMPTY_REPORT_LIMIT]
-    except (MarketDataStoreError, duckdb.Error, OSError, RuntimeError):
+    except (MarketDataStoreError, OSError, RuntimeError):
         return []
 
 

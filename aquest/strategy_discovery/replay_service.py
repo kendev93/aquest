@@ -10,8 +10,8 @@ from datetime import date
 from typing import Protocol, cast
 
 from aquest.indicators.cache import IndicatorCache
-from aquest.market_data.adapter import DuckDbMarketDataAdapter, MarketDataAdapter
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.adapter import MarketDataAdapter, StoreMarketDataAdapter
+from aquest.market_data.store import MarketDataStore
 from aquest.portfolio_backtest.models import PortfolioBacktestConfig, PortfolioBacktestReport
 from aquest.portfolio_backtest.service import PortfolioBacktestService
 from aquest.screening.models import ScreenCondition
@@ -49,8 +49,8 @@ def _init_replay_worker(
     snapshot_path: str,
 ) -> None:
     global _WORKER_REPLAY_SERVICE, _WORKER_REPLAY_SNAPSHOT
-    worker_store = DuckDbMarketDataStore(database_path, read_only=True)
-    market_adapter = DuckDbMarketDataAdapter(worker_store)
+    worker_store = MarketDataStore(database_path, read_only=True)
+    market_adapter = StoreMarketDataAdapter(worker_store)
     _WORKER_REPLAY_SERVICE = PortfolioBacktestService(
         adapter=market_adapter,
         indicator_cache=IndicatorCache(),
@@ -89,7 +89,7 @@ class StrategyReplayService:
         self,
         *,
         portfolio_service: PortfolioServiceLike,
-        store: DuckDbMarketDataStore,
+        store: MarketDataStore,
         market_data_adapter: MarketDataAdapter | None = None,
         evaluation_workers: int | None = None,
         persist_indicator_cache: bool = True,
@@ -100,7 +100,7 @@ class StrategyReplayService:
             MarketDataAdapter,
             market_data_adapter
             or getattr(portfolio_service, "_adapter", None)
-            or DuckDbMarketDataAdapter(store),
+            or StoreMarketDataAdapter(store),
         )
         self._evaluation_workers = validate_discovery_workers(
             resolve_discovery_workers() if evaluation_workers is None else evaluation_workers
@@ -135,7 +135,7 @@ class StrategyReplayService:
         if data_start is None:
             data_start = _date_from_text(store_status.data_start)
         if data_start is None or data_end is None:
-            raise ValueError("本地 DuckDB 没有可用于全量复核的已完成日线")
+            raise ValueError("本地行情数据库没有可用于全量复核的已完成日线")
         if data_start > data_end:
             raise ValueError("全量复核开始日期晚于本地最新行情日")
 

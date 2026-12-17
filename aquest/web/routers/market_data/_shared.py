@@ -33,7 +33,7 @@ from aquest.market_data.service import (
     LocalInstrumentPage,
     LocalMarketChart,
 )
-from aquest.market_data.store import DuckDbMarketDataStore, MarketDataStoreError
+from aquest.market_data.store import MarketDataStore, MarketDataStoreError
 from aquest.screening.jobs import ScreenJobRunner
 
 from ...market_source import resolve_market_status
@@ -93,8 +93,8 @@ def _local_service(request: Request) -> LocalMarketDataServiceLike:
     return cast(LocalMarketDataServiceLike, request.app.state.local_market_data_service)
 
 
-def _store(request: Request) -> DuckDbMarketDataStore:
-    return cast(DuckDbMarketDataStore, request.app.state.market_data_store)
+def _store(request: Request) -> MarketDataStore:
+    return cast(MarketDataStore, request.app.state.market_data_store)
 
 
 def _market_status(request: Request) -> DataStoreStatus:

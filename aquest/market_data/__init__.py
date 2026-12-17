@@ -1,8 +1,8 @@
-"""Local market-data browsing and DuckDB storage services.
+"""Local market-data browsing and PostgreSQL storage services.
 
 The package exposes a flat compatibility facade for embedders, but imports are
 resolved lazily: importing ``aquest.market_data`` for one symbol must not pull
-in the maintenance scheduler, local import service and every adapter.
+in the local import service and every adapter.
 """
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ from importlib import import_module
 
 _EXPORTS: dict[str, str] = {
     "BatchMarketDataAdapter": "aquest.market_data.adapter",
-    "DuckDbMarketDataAdapter": "aquest.market_data.adapter",
+    "StoreMarketDataAdapter": "aquest.market_data.adapter",
     "MarketDataAdapter": "aquest.market_data.adapter",
     "DayFileError": "aquest.market_data.day_format",
     "DayFileResult": "aquest.market_data.day_format",
@@ -24,12 +24,6 @@ _EXPORTS: dict[str, str] = {
     "LocalDayImportCancelled": "aquest.market_data.local_import",
     "LocalDayImportError": "aquest.market_data.local_import",
     "LocalDayImportService": "aquest.market_data.local_import",
-    "BACKUP_RETENTION_DAYS": "aquest.market_data.maintenance",
-    "COMPACTION_GROWTH_RATIO": "aquest.market_data.maintenance",
-    "COMPACTION_MIN_SIZE_BYTES": "aquest.market_data.maintenance",
-    "DatabaseMaintenanceScheduler": "aquest.market_data.maintenance",
-    "DatabaseMaintenanceService": "aquest.market_data.maintenance",
-    "MaintenanceResult": "aquest.market_data.maintenance",
     "DataStoreStatus": "aquest.market_data.models",
     "InstrumentBoard": "aquest.market_data.models",
     "InstrumentRef": "aquest.market_data.models",
@@ -44,7 +38,7 @@ _EXPORTS: dict[str, str] = {
     "LocalInstrumentPage": "aquest.market_data.service",
     "LocalMarketChart": "aquest.market_data.service",
     "LocalMarketDataService": "aquest.market_data.service",
-    "DuckDbMarketDataStore": "aquest.market_data.store",
+    "MarketDataStore": "aquest.market_data.store",
     "MarketDataStoreError": "aquest.market_data.store",
     "default_data_dir": "aquest.market_data.store",
     "default_database_path": "aquest.market_data.store",

@@ -3,7 +3,7 @@
 
 The benchmark deliberately uses a fixed synthetic data fingerprint and a
 deterministic evaluator.  It measures the search/dispatch machinery without
-requiring a user's DuckDB or changing local market data.  Use the real
+requiring a user's database or changing local market data.  Use the real
 experiment endpoint separately for a market-data benchmark.
 
 Examples::

@@ -9,13 +9,13 @@ from datetime import datetime, timezone
 from .store_base import (
     SCREEN_HISTORY_LIMIT,
     MarketDataStoreError,
-    _DuckDbStoreBase,
     _now,
+    _StoreBase,
 )
 
 
 class ScreenHistoryMixin:
-    _store: _DuckDbStoreBase
+    _store: _StoreBase
 
     def save_screen_history(
         self,

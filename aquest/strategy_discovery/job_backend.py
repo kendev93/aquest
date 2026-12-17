@@ -11,14 +11,13 @@ from typing import Literal, Protocol, cast
 
 from aquest.market_data.adapter import (
     BatchMarketDataAdapter,
-    DuckDbMarketDataAdapter,
+    StoreMarketDataAdapter,
 )
 from aquest.market_data.dates import parse_iso_date
 from aquest.market_data.models import InstrumentBoard, InstrumentType
-from aquest.market_data.store import DuckDbMarketDataStore, MarketDataStoreError
+from aquest.market_data.store import MarketDataStore, MarketDataStoreError
 from aquest.screening.jobs import ScreenJobRunner, TaskCancelledError, TaskUserError
 
-from .duckdb_job_store import DuckDbStrategyJobStore
 from .job_store import (
     DEFAULT_STALE_AFTER_SECONDS,
     JobOperation,
@@ -26,6 +25,7 @@ from .job_store import (
     is_job_operation,
 )
 from .models import DiscoveryRequest
+from .postgres_job_store import PostgresStrategyJobStore
 from .refinement import discovery_request_from_dict
 from .replay import ReplayLeaderboard
 from .replay_service import ReplayProgressCallback
@@ -85,8 +85,8 @@ class FileStrategyJobBackend:
 
     def __init__(
         self,
-        store: DuckDbMarketDataStore,
-        job_store: StrategyJobStore | DuckDbStrategyJobStore,
+        store: MarketDataStore,
+        job_store: StrategyJobStore | PostgresStrategyJobStore,
         *,
         worker_count: int | None = None,
         market_data_adapter: BatchMarketDataAdapter | None = None,
@@ -95,7 +95,7 @@ class FileStrategyJobBackend:
         self._job_store = job_store
         self._worker_count = worker_count
         self._market_data_adapter: BatchMarketDataAdapter = (
-            market_data_adapter or DuckDbMarketDataAdapter(store)
+            market_data_adapter or StoreMarketDataAdapter(store)
         )
 
     def preflight(self, request: DiscoveryRequest) -> DiscoveryResourceEstimate:
@@ -277,13 +277,13 @@ class FileStrategyJobBackend:
             )
 
 
-class DuckDbStrategyJobBackend(FileStrategyJobBackend):
-    """Persist queued jobs in the same DuckDB as app histories and caches."""
+class DatabaseStrategyJobBackend(FileStrategyJobBackend):
+    """Persist queued jobs in the same PostgreSQL database as app histories and caches."""
 
     def __init__(
         self,
-        store: DuckDbMarketDataStore,
-        job_store: DuckDbStrategyJobStore,
+        store: MarketDataStore,
+        job_store: PostgresStrategyJobStore,
         *,
         worker_count: int | None = None,
         market_data_adapter: BatchMarketDataAdapter | None = None,
@@ -301,7 +301,7 @@ class InProcessStrategyJobBackend:
 
     def __init__(
         self,
-        store: DuckDbMarketDataStore,
+        store: MarketDataStore,
         runner: ScreenJobRunner,
         service: StrategyDiscoveryServiceLike,
     ) -> None:
@@ -609,7 +609,7 @@ def completion_state(operation: JobOperation, result: Mapping[str, object]) -> d
 
 
 def _persist_result(
-    store: DuckDbMarketDataStore,
+    store: MarketDataStore,
     operation: JobOperation,
     job_id: str,
     result: Mapping[str, object],
@@ -690,7 +690,7 @@ def _nonnegative_int(value: object) -> int:
 
 
 __all__ = [
-    "DuckDbStrategyJobBackend",
+    "DatabaseStrategyJobBackend",
     "FileStrategyJobBackend",
     "InProcessStrategyJobBackend",
     "StrategyDiscoveryServiceLike",
@@ -709,10 +709,10 @@ def _string_tuple(value: object) -> tuple[str, ...] | None:
 
 def _replay_resource_request(
     request: DiscoveryRequest,
-    store: DuckDbMarketDataStore,
+    store: MarketDataStore,
     market_data_adapter: BatchMarketDataAdapter | None = None,
 ) -> DiscoveryRequest:
-    selected_adapter = market_data_adapter or DuckDbMarketDataAdapter(store)
+    selected_adapter = market_data_adapter or StoreMarketDataAdapter(store)
     status_reader = getattr(selected_adapter, "status", None)
     store_status = status_reader() if callable(status_reader) else store.status()
     start = parse_iso_date(request.base_config.get("start_date"))
@@ -720,7 +720,7 @@ def _replay_resource_request(
     if start is None:
         start = parse_iso_date(store_status.data_start)
     if start is None or end is None:
-        raise ValueError("本地 DuckDB 没有可用于全量复核的已完成日线")
+        raise ValueError("本地行情数据库没有可用于全量复核的已完成日线")
     if start > end:
         raise ValueError("全量复核开始日期晚于本地最新行情日")
     base = {**request.base_config, "start_date": start.isoformat(), "end_date": end.isoformat()}

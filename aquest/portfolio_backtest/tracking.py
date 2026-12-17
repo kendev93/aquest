@@ -27,7 +27,7 @@ import pandas as pd
 
 from aquest.backtest.performance import PerformanceAnalyzer
 from aquest.coercion import as_finite_float as _finite_or_none
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 from aquest.market_data.store_history import (
     STRATEGY_TRACKING_ACTIVE,
     TRACKING_PHASE_POST,
@@ -544,7 +544,7 @@ class StrategyTrackingService:
     def __init__(
         self,
         *,
-        store: DuckDbMarketDataStore,
+        store: MarketDataStore,
         runner: TrackingRunner,
         available_until: Callable[[], str | None] | None = None,
     ) -> None:

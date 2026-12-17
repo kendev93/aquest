@@ -39,7 +39,7 @@ from aquest.market_data.staging import (
     run_stage_worker,
     staging_directory,
 )
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 from aquest.market_data.sync_call import supports_abort_check
 from aquest.market_data.sync_session import record_synced_session, sync_scope_fingerprint
 
@@ -91,12 +91,12 @@ class MarketDataSync:
 
     def __init__(
         self,
-        store: DuckDbMarketDataStore | None = None,
+        store: MarketDataStore | None = None,
         *,
         eastmoney_sync: ProviderSyncService | None = None,
         eastmoney_module_factory: OnlineModuleFactory | None = None,
     ) -> None:
-        selected_store = store or DuckDbMarketDataStore()
+        selected_store = store or MarketDataStore()
         self._eastmoney_sync = eastmoney_sync or OnlineMarketSync(
             store=selected_store,
             module_factory=eastmoney_module_factory,
@@ -287,7 +287,7 @@ class MarketDataSync:
         stage_paths: list[Path] = []
         # 分批入库的 worker 池用的是 ``spawn``，管理进程也必须同法启动：Linux 默认是
         # ``fork``，会从这个已经跑着同步线程的进程里 fork 管理进程，Python 3.12 直接
-        # 报弃用，而且子进程继承到加锁状态的 DuckDB/线程状态时有死锁风险。
+        # 报弃用，而且子进程继承到加锁状态的数据库驱动/线程状态时有死锁风险。
         context = multiprocessing.get_context("spawn")
         manager = context.Manager()
         rate_state, rate_lock = create_rate_state(manager)
@@ -305,8 +305,7 @@ class MarketDataSync:
                 buckets[index % worker_count].append(target)
             requests: list[StageWorkerRequest] = []
             for worker_id, targets in enumerate(buckets):
-                extension = "csv" if self._store.postgres_market_enabled else "duckdb"
-                path = stage_root / f"worker-{worker_id}.{extension}"
+                path = stage_root / f"worker-{worker_id}.csv"
                 stage_paths.append(path)
                 requests.append(
                     StageWorkerRequest(
@@ -799,7 +798,7 @@ def _eastmoney_boards(config: MarketSyncConfig) -> tuple[InstrumentBoard, ...] |
 
 
 def _store_target_count(
-    store: DuckDbMarketDataStore,
+    store: MarketDataStore,
     config: MarketSyncConfig,
 ) -> int | None:
     if not config.prefer_store_targets:
@@ -814,7 +813,7 @@ def _store_target_count(
 
 
 def _known_store_total(
-    store: DuckDbMarketDataStore,
+    store: MarketDataStore,
     config: MarketSyncConfig,
     plans: list[tuple[str, MarketSyncConfig, ProviderSyncService]],
 ) -> int | None:

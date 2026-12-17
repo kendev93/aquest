@@ -24,9 +24,9 @@ from zoneinfo import ZoneInfo
 
 from aquest.concurrency import visible_cpu_count
 from aquest.indicators.cache import IndicatorCache
-from aquest.market_data.adapter import DuckDbMarketDataAdapter
+from aquest.market_data.adapter import StoreMarketDataAdapter
 from aquest.market_data.risk_warning import is_risk_warning_name
-from aquest.market_data.store import DuckDbMarketDataStore, MarketDataStoreError
+from aquest.market_data.store import MarketDataStore, MarketDataStoreError
 from aquest.portfolio_backtest.service import PortfolioBacktestService
 from aquest.screening.jobs import TaskCancelledError, TaskUserError
 from aquest.strategy_discovery.evaluation_budget import EvaluationWorkerBudget
@@ -48,14 +48,14 @@ from .resources import (
     pool_worker_cap,
 )
 from .signal_session import execution_cutoff
-from .store import DuckDbStrategyPoolStore
+from .store import StrategyPoolStore
 from .tracking import account_summary, replay_account
 from .tracking_store import ENGINE_VERSION, OBJECTIVES, PoolTrackingStore, encode_snapshot
 
 _WORKER_SERVICE: PortfolioBacktestService | None = None
 logger = logging.getLogger(__name__)
 
-#: 一次批量上报多少只跟踪快照。64 只 × 4 个参数远低于 SQLite 的 999 变量上限，
+#: 一次批量上报多少只跟踪快照，控制单次事务的写入量，
 #: 单批快照 32 只：一只压缩块约 70 KB，一批约 2 MB 进一个写事务。批再大，一次卡顿
 #: 牵连的行数就更多（退回逐只写时是一批的全量往返），批太小又会让提交次数翻倍。
 SNAPSHOT_BATCH_SIZE = 32
@@ -119,15 +119,14 @@ def _read_with_retry(read: Callable[[], T]) -> T:
 
 def _initialize(database_path: str) -> None:
     global _WORKER_SERVICE
-    store = DuckDbMarketDataStore(database_path, read_only=True)
-    adapter = DuckDbMarketDataAdapter(store, cache_stock_reads=True)
-    cache_store = store if store.indicator_cache_backend in {"sqlite", "postgres"} else None
+    store = MarketDataStore(database_path, read_only=True)
+    adapter = StoreMarketDataAdapter(store, cache_stock_reads=True)
     _WORKER_SERVICE = PortfolioBacktestService(
         adapter=adapter,
         indicator_cache=IndicatorCache(
-            cache_store,
+            store,
             max_memory_entries=64,
-            persist_writes=store.indicator_cache_backend != "postgres",
+            persist_writes=False,
         ),
     )
 
@@ -288,7 +287,7 @@ def _snapshot_reusable(version: Mapping[str, Any], revision: str | None, target_
 class PoolTrackingRunner:
     def __init__(
         self,
-        store: DuckDbMarketDataStore,
+        store: MarketDataStore,
         budget: EvaluationWorkerBudget,
     ):
         self.store = store
@@ -443,7 +442,7 @@ class PoolTrackingRunner:
             else all_versions
         )
         names = _read_with_retry(lambda: self._instrument_names(all_versions))
-        settings = _read_with_retry(DuckDbStrategyPoolStore(self.store).read_research_settings)
+        settings = _read_with_retry(StrategyPoolStore(self.store).read_research_settings)
         exclude_st = (settings or {}).get("exclude_st") is True
         benchmarks, research_ends = (
             ({}, {}) if historical else _read_with_retry(lambda: self._entry_context(all_versions))

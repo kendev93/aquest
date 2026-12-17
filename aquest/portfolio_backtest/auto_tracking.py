@@ -7,7 +7,7 @@ import logging
 import uuid
 
 from aquest.market_data.auto_sync import ACTIVE_DATA_JOB_DESCRIPTIONS
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 from aquest.screening.jobs import ProgressReporter, ScreenJobRunner
 
 from .tracking import StrategyTrackingService, TrackingRunner
@@ -41,7 +41,7 @@ class StrategyTrackingScheduler:
     def __init__(
         self,
         *,
-        store: DuckDbMarketDataStore,
+        store: MarketDataStore,
         runner: ScreenJobRunner,
         runner_service: TrackingRunner,
         interval_seconds: float = DEFAULT_TRACKING_INTERVAL_SECONDS,

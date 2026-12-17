@@ -16,7 +16,7 @@ from threading import Event
 
 from fastapi.testclient import TestClient
 
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 from aquest.portfolio_backtest.auto_tracking import (
     TRACKING_DESCRIPTION,
     TRACKING_EXCLUSIVE_GROUP,
@@ -51,7 +51,7 @@ def _save_strategy(client: TestClient) -> str:
 def test_the_list_keeps_trades_out_but_the_detail_brings_them(tmp_path: Path) -> None:
     """明细几百笔起步，列表接口带上它会被策略数放大；只在展开时单独取。"""
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     with TestClient(create_app(market_data_store=store)) as client:
         strategy_id = _save_strategy(client)
 
@@ -69,7 +69,7 @@ def test_the_list_keeps_trades_out_but_the_detail_brings_them(tmp_path: Path) ->
 
 
 def test_saved_individual_strategy_preserves_its_one_code_no_rank_request(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     request = {
         "universe": "codes",
         "codes": ["SH:600000"],
@@ -112,7 +112,7 @@ def test_saved_individual_strategy_preserves_its_one_code_no_rank_request(tmp_pa
 
 
 def test_tracking_trade_endpoint_filters_and_pages_actual_fills(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     with TestClient(create_app(market_data_store=store)) as client:
         strategy_id = _save_strategy(client)
         store.save_tracking_trades(
@@ -198,7 +198,7 @@ def test_tracking_trade_endpoint_filters_and_pages_actual_fills(tmp_path: Path) 
 
 
 def test_rerun_is_rejected_while_the_strategy_is_offline(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     with TestClient(create_app(market_data_store=store)) as client:
         strategy_id = _save_strategy(client)
 
@@ -211,7 +211,7 @@ def test_rerun_is_rejected_while_the_strategy_is_offline(tmp_path: Path) -> None
 def test_stopped_strategy_cannot_be_rerun_either(tmp_path: Path) -> None:
     """停止之后再手动重算，等于「停止」这个动作形同虚设。"""
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     with TestClient(create_app(market_data_store=store)) as client:
         strategy_id = _save_strategy(client)
         store.start_strategy_tracking(strategy_id, launched_at=20260302)
@@ -224,7 +224,7 @@ def test_stopped_strategy_cannot_be_rerun_either(tmp_path: Path) -> None:
 
 
 def test_launch_is_rejected_while_the_strategy_is_already_online(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     with TestClient(create_app(market_data_store=store)) as client:
         strategy_id = _save_strategy(client)
         store.start_strategy_tracking(strategy_id, launched_at=20260302)
@@ -236,14 +236,14 @@ def test_launch_is_rejected_while_the_strategy_is_already_online(tmp_path: Path)
 
 
 def test_unknown_strategy_still_answers_404(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     with TestClient(create_app(market_data_store=store)) as client:
         assert client.post("/api/v1/strategies/tracking/nope/rerun").status_code == 404
         assert client.post("/api/v1/strategies/tracking/nope/launch").status_code == 404
         assert client.get("/api/v1/strategies/tracking/nope/trades").status_code == 404
 
 
-def _strategy_online(client: TestClient, store: DuckDbMarketDataStore) -> str:
+def _strategy_online(client: TestClient, store: MarketDataStore) -> str:
     strategy_id = _save_strategy(client)
     store.start_strategy_tracking(strategy_id, launched_at=20260302)
     return strategy_id
@@ -252,7 +252,7 @@ def _strategy_online(client: TestClient, store: DuckDbMarketDataStore) -> str:
 def test_rerun_is_rejected_while_market_data_is_syncing(tmp_path: Path) -> None:
     """行情同步期间重算，用的还是同步前的行情——算出来是份过时的结果。"""
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     app = create_app(market_data_store=store)
     runner = app.state.screen_job_runner
     release = Event()
@@ -282,7 +282,7 @@ def test_rerun_is_rejected_while_market_data_is_syncing(tmp_path: Path) -> None:
 def test_rerun_is_rejected_while_another_tracking_job_runs(tmp_path: Path) -> None:
     """两个重算并发跑，会同时写 saved_strategies 与 tracking_points 的同一批行。"""
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     app = create_app(market_data_store=store)
     runner = app.state.screen_job_runner
     release = Event()

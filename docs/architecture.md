@@ -2,7 +2,7 @@
 
 ## 目标
 
-应用是单机、单用户的本地行情分析工具。行情只保存在项目自己的 DuckDB（`market.duckdb`）里，由本项目内置的在线 provider 同步；项目既不读取也不写入任何外部行情软件的数据库，行情 schema 完全由本项目拥有。
+应用是单机、单用户的本地行情分析工具。行情与业务数据保存在项目自己的 PostgreSQL 数据库里，由本项目内置的在线 provider 同步；项目既不读取也不写入任何外部行情软件的数据库，数据库 schema 完全由本项目拥有。
 
 ```text
 Baostock（目录首选）／East Money（目录兜底） ─────┐
@@ -11,35 +11,35 @@ Tencent（日线首选）／East Money（日线兜底） ─────┘
                                              │
                                              │ 有界 spawn 进程写分片
                                              ▼
-                                  .sync-staging 分片 DuckDB
+                                  .sync-staging 分片 CSV
                                              │
                                              │ 主进程按标的事务合并
                                              ▼
-                        本机 market.duckdb ──只读读取──► DuckDbMarketDataAdapter
+                        PostgreSQL 行情库 ──只读/读写──► StoreMarketDataAdapter
               ┌──────────────────────────────┼──────────────────────────────┐
               ▼                              ▼                              ▼
        IndicatorCache                 行情页/指标                    回测与策略适配
-       版本化派生指标                  DuckDb adapter                 自有交易核心
+       版本化派生指标                  Store adapter                  自有交易核心
               │                              │                              │
               └─────────────── ScreenEngine / Backtest / Portfolio ─────────┘
 ```
 
 ## 分层规则
 
-- `market_data/` 定义项目自己的行情模型、DuckDB 存储与仓库、行情适配器、在线同步的分片暂存与合并、自动同步调度、数据库维护和用户资产导入导出；它不写入任何外部数据库，也不存在跨进程同步锁。
+- `market_data/` 定义项目自己的行情模型、PostgreSQL 存储与仓库、行情适配器、在线同步的分片暂存与合并、自动同步调度和用户资产导入导出；它不写入任何外部数据库。
 - `indicators/` 保存可重建的版本化指标缓存；缓存不是行情事实源。
 - `adapters/` 通过 provider 路由接入在线行情源：Baostock 优先提供证券目录和交易日历，失败时回退 East Money；常规日线同步优先 Tencent，失败时回退 East Money。East Money 使用内置 HTTP 客户端，不需要密钥；Baostock 作为目录依赖安装。系统只研究 A 股：基金（含 ETF）、指数、债券和 B 股既不在线同步也不本地导入（B 股流动性枯竭，回测的成交假设在它身上不成立）。
 - `formulas/` 是无副作用的数组计算层。公式函数由 `formulas/tdx_math.py` 自己实现，输入输出均为项目内部的 NumPy/Pandas 数据。
 - `screening/` 负责条件合并、批量读取、单标的容错、进度和导出，不处理网络或文件格式。
 - `backtest/` 负责单标的交易模拟和绩效计算；`portfolio_backtest/` 负责动态候选、固定槽位和补位；`strategy_fitness/` 复用这些交易语义完成时间切分评估。
-- `web/` 负责 Pydantic 校验、任务提交/轮询、任务互斥分组和安全错误响应。正式 Docker 运行时，策略发现、二次优化和榜单复核由独立 `strategy-worker` 执行；worker 使用容器内认证 API 上报领取、进度、取消和结果，backend 是 DuckDB 的唯一写入者。worker 对 AQuest 数据库只读，计算期指标缓存留在内存，普通任务继续使用进程内 runner。
+- `web/` 负责 Pydantic 校验、任务提交/轮询、任务互斥分组和安全错误响应。正式 Docker 运行时，策略发现、二次优化和榜单复核由独立 `strategy-worker` 执行；worker 使用容器内认证 API 上报领取、进度、取消和结果，backend 是任务状态与业务历史的写入者；worker 对行情数据只读，并通过同一 PostgreSQL 写入派生指标缓存，普通任务继续使用进程内 runner。
 - `web-ui/` 负责行情状态展示、同步范围表单、进度和图表；界面上的同步入口只有一个「同步行情」（库里没有的标的从 2015-01-01 全量下载，已有行情的标的补到最新交易日并回看最近若干天做逐值对照），另有强制全量重刷（先删后下）和显式的通达信 `vipdoc` 本地日线导入。East Money 全量补齐端点保留，但不再是界面入口——体检「修复」自己在内部按 `full_history` 配置重下。
 
 行情适配器对业务层提供项目内的 provider 接口和规范化 DataFrame。证券目录和交易日历优先使用 Baostock、回退到 East Money；常规日线优先使用 Tencent、回退到 East Money；全量历史补齐接口固定使用 East Money。项目自有 `.day` 读取器由本地导入服务显式调用，Docker 可通过 `docker-compose.tdx.yml` 只读挂载 `vipdoc`。应用启动时不会扫描或自动导入本地文件。
 
-## DuckDB 数据层
+## PostgreSQL 数据层
 
-默认数据库路径为 `${AQUEST_DATA_DIR}/market.duckdb`；未设置环境变量时使用用户数据目录 `~/.aquest`。Docker 将 `AQUEST_DATA_DIR` 设置为 `/data/market`，并用命名卷 `aquest-data` 持久化；叠加 `docker-compose.bind.yml` 时改为 `${DATA_DIR}` 的宿主目录绑定挂载，此时宿主目录必须允许容器内 `appuser`（uid 10001）写入。这个库是行情的唯一事实源，也只由本项目写入。
+数据库连接由 `AQUEST_POSTGRES_STATE_DSN`（或容器挂载的 `AQUEST_POSTGRES_PASSWORD_FILE`）指定；Docker Compose 与桌面端都会自动启动独立的 PostgreSQL 19 实例并注入连接配置。表结构由 `aquest/market_data/postgres_schema.py` 在启动时幂等创建，固定位于当前连接的 `public` schema（测试环境按临时 schema 隔离）。`AQUEST_DATA_DIR` 只用于本地分片暂存与旧任务文件等运行期文件，Docker 将 `AQUEST_DATA_DIR` 设置为 `/data/market`，并用命名卷 `aquest-data` 持久化；叠加 `docker-compose.bind.yml` 时改为 `${DATA_DIR}` 的宿主目录绑定挂载，此时宿主目录必须允许容器内 `appuser`（uid 10001）写入。数据库是行情的唯一事实源，也只由本项目写入。
 
 核心表：
 
@@ -54,15 +54,11 @@ Tencent（日线首选）／East Money（日线兜底） ─────┘
 - `screen_history`：公式筛选的请求元数据、计数摘要和完整结果 JSON，默认保留最近 10 次。
 - `backtest_history`：组合和策略适配性回测的请求快照、完整结果、摘要、开始/结束时间和耗时；按回测类型分别保留最近 20 次，买卖条件研究与波段研究也写入该表（波段研究存的是第二步的完整参数，外加第一步表单与结果的存档快照）。历史遗留的 `single_stock` 记录仍保留在库中，但单股回测页面与 `/api/v1/backtests` 路由已移除，其单票能力并入组合回测的「指定标的」。
 
-### 状态库 `state.duckdb`
+### 状态表与事务边界
 
-池条目、特别关注及其分组、跟踪版本和任务放在与行情库同目录的 `state.duckdb` 里：`strategy_pool_entries`、`strategy_pool_focus`、`strategy_pool_focus_groups`、`strategy_pool_focus_members`、`strategy_pool_research_settings`、`pool_tracking_versions`、`strategy_jobs`。这样行情同步合并日线时持有的是行情库写锁，池的写入各自持有状态库写锁，两条链不再互相排队。其余表（日线、指标缓存、各类历史与方案）仍在 `market.duckdb`。
+策略池、特别关注及其分组、跟踪版本、任务队列与模拟盘账本和行情、历史表同处一个 PostgreSQL 数据库：`strategy_pool_entries`、`strategy_pool_focus`、`strategy_pool_focus_groups`、`strategy_pool_focus_members`、`strategy_pool_research_settings`、`pool_tracking_versions`、`pool_simulation_signals`、`strategy_jobs`。并发写入由 PostgreSQL 事务与行锁管理，不再有文件级写锁、拆库或备份文件切换流程。
 
-- **迁移**：backend 启动时如果还没拆库，就建一份 `state.duckdb.tmp`、把上面的状态表整表拷贝过去、`CHECKPOINT` 之后原子改名。**只拷贝不删除**，行情库里的旧表原样保留；迁移幂等，失败就继续单库运行（`state.duckdb` 不存在时所有读写自动回落到行情库）。
-- **备份**：完整备份必须同时包含 `market.duckdb` 与 `state.duckdb`。用户资产导出（JSONL + manifest）不受影响：导出按表分派，池条目等从状态库读。
-- **回滚**：删掉 `state.duckdb` 即可退回单库，但看到的是拆分前的池/跟踪/任务数据；要把拆分后的数据带回去，需先把这几张表从状态库拷回行情库再删文件。策略 worker 以只读方式打开状态库，和行情库一致。
-
-行情事实写入只由本项目的主进程执行：在线同步的 provider worker 先把规范化结果写进各自的分片数据库，再由主进程按标的事务合并；派生指标缓存可由预热任务或业务请求按需填充。库内并发写由进程内写锁和 DuckDB 连接串行化，跨进程不再有 lease 锁或锁文件，策略 worker 始终以只读方式打开同一数据库。读操作每次建立独立只读 DuckDB 连接。全市场筛选、组合回测和策略适配通过一次批量查询得到各标的分组，不逐标的往返查询。
+行情事实写入只由本项目的主进程执行：在线同步的 provider worker 先把规范化结果写进各自的分片 CSV 文件，再由主进程按标的事务合并；派生指标缓存可由预热任务或业务请求按需填充。策略 worker 对行情读取使用只读会话，任务进度与结果通过 backend 的认证 API 落库。全市场筛选、组合回测和策略适配通过一次批量查询得到各标的分组，不逐标的往返查询。
 
 ## 策略实验资源与任务队列
 
@@ -70,11 +66,11 @@ Tencent（日线首选）／East Money（日线兜底） ─────┘
 
 快照构建按标的批次执行：完整行情指纹单独流式计算，指标计算只读取 warm-up 加实验窗口，数值数组写入只读 memmap。worker 的标的上下文和日期索引均有界，日期查找使用排序数组而不是每个进程重复建立完整 Python 字典。
 
-正式 Docker Compose 包含独立 `strategy-worker` 服务。backend 与 worker 共用数据目录里的同一个 token 文件（首次启动由 backend 自动生成），worker 只读取它作为 bearer secret；worker 仅通过未公开到 OpenAPI 的容器内接口领取任务、上报进度/心跳/取消和完成/失败结果。所有任务状态及最终历史均由 backend 写入同一 DuckDB；过期 worker 租约会由 backend 标记为失败。容器重建不会影响数据卷中的策略任务或历史。
+正式 Docker Compose 包含独立 `strategy-worker` 服务。backend 与 worker 共用数据目录里的同一个 token 文件（首次启动由 backend 自动生成），worker 只读取它作为 bearer secret；worker 仅通过未公开到 OpenAPI 的容器内接口领取任务、上报进度/心跳/取消和完成/失败结果。所有任务状态及最终历史均由 backend 写入同一 PostgreSQL 数据库；过期 worker 租约会由 backend 标记为失败。容器重建不会影响数据卷中的策略任务或历史。
 
 在线同步完成后会分批预热内置公式；已有数据库或预热未完成时，筛选和回测会按需填充缓存。缓存基于完整、有序行情的 SHA-256 指纹，公式版本变化、行情更新或价格口径变化都会自动跳过旧缓存。自定义公式按公式内容、参数和引擎版本独立缓存，不同参数不会互相复用。
 
-schema 版本变化或维护备份时，初始化逻辑会先生成带时间戳的 `.bak-*.duckdb` 副本，并在复制成功后只保留最近一份；该备份超过 `AQUEST_DB_BACKUP_RETENTION_DAYS` 天后自动清理，再执行升级（默认 3 天；独立分发编排默认设为 0，表示压缩期间临时保留一份用于回滚、成功后立即删除）。更高版本数据库会拒绝打开，避免静默破坏数据。数据库文件和备份均不提交 Git。应用空闲时会检查数据库物理文件是否比上次成功整理后的大小增长至少 50%；达到阈值后通过同目录临时库和 `COPY FROM DATABASE` 重写，校验表行数及 schema 后才原子替换，并把上一份库以硬链接保留为备份而不是整库拷贝，因此压缩峰值是两份库大小而不是三份；整理状态写入 `data_meta`。旧版 `market.maintenance.json` 会在首次维护时导入该元数据表。
+表结构与辅助函数由 `ensure_schema` 统一维护：每次启动先检查表和函数是否齐全，缺失时在事务内以 `CREATE TABLE IF NOT EXISTS`、`CREATE INDEX IF NOT EXISTS` 与 `CREATE OR REPLACE FUNCTION` 幂等补齐，并用 PostgreSQL advisory lock 串行化并发初始化。运行期不再做文件级备份、压缩或 schema 版本升级迁移；数据库备份由部署侧的 PostgreSQL 备份工具负责。`data_meta.schema_version` 仍写入当前版本号，用户资产导出清单用它标记格式。
 
 可以用固定合成数据运行搜索引擎基准矩阵，不会读取或修改本地行情：
 
@@ -86,9 +82,9 @@ python3 scripts/benchmark_strategy_discovery.py --trials 100,500,1000 --workers 
 
 ## 行情来源与写入边界
 
-本机 `market.duckdb` 是行情的唯一事实源：只由本项目写入，也不与任何外部软件共享。用户可通过行情数据页显式导入本地通达信 `.day` 文件；应用启动时不会扫描或自动导入。数据库 schema 和写入仍由本项目管理。
+PostgreSQL 中的行情表是行情的唯一事实源：只由本项目写入，也不与任何外部软件共享。用户可通过行情数据页显式导入本地通达信 `.day` 文件；应用启动时不会扫描或自动导入。数据库 schema 和写入仍由本项目管理。
 
-在线同步的网络 worker 只把规范化结果写进数据目录下的 `.sync-staging/<run_id>/` 分片数据库，主进程在 worker 全部结束后按标的事务合并进主库，合并按 `(market, code, trade_date, price_basis)` 幂等去重。同一时刻只允许一个行情同步任务在跑，由任务执行器的互斥分组保证，不再需要跨进程锁文件。
+在线同步的网络 worker 只把规范化结果写进数据目录下的 `.sync-staging/<run_id>/` 分片 CSV 文件，主进程在 worker 全部结束后通过 PostgreSQL COPY 流式导入临时表并按标的事务合并进主库，合并按 `(market, code, trade_date, price_basis)` 幂等去重。同一时刻只允许一个行情同步任务在跑，由任务执行器的互斥分组保证。
 
 ## 用户资产备份与恢复
 
@@ -104,7 +100,7 @@ python3 scripts/benchmark_strategy_discovery.py --trials 100,500,1000 --workers 
 
 East Money 证券目录在服务端按板块收窄（`fs=m:0 t:6,m:0 t:80,m:1 t:2,m:1 t:23`），避免拉取全市场再丢弃大半；接口会把每页硬截成 100 条，所以翻页以响应里的 `total` 为准，不能把"返回行数少于请求页大小"当作最后一页。接口限流时会返回 HTTP 200 + `rc != 0`（或直接断开连接），这两种情况都会被转成 `OnlineProviderError` 并按目录专用退避重试，不会伪装成"证券列表为空"的成功同步。
 
-在线同步不写回 `.day`，也不修改任何外部文件。provider 使用有界的 `spawn` 进程池，每个 worker 把结果写进自己独立的分片 DuckDB（`market_data/staging.py`，最多 8 个 worker，分片位于数据目录的 `.sync-staging/`），全部结束后由单一主库写者按标的事务合并；活动任务可通过 `/jobs/active` 查询并通过 `/jobs/{job_id}/cancel` 协作取消。`/api/v1/market-data/capabilities` 会报告当前执行模式、worker 数和分片目录。
+在线同步不写回 `.day`，也不修改任何外部文件。provider 使用有界的 `spawn` 进程池，每个 worker 把结果写进自己独立的分片 CSV（`market_data/staging.py`，最多 8 个 worker，分片位于数据目录的 `.sync-staging/`），全部结束后由主进程按标的事务合并；活动任务可通过 `/jobs/active` 查询并通过 `/jobs/{job_id}/cancel` 协作取消。`/api/v1/market-data/capabilities` 会报告当前执行模式、worker 数和分片目录。
 
 在线证券列表的 `name` 字段会写入 `instruments`，并在扫描结果 JSON/CSV 和页面中透传。名称刷新失败不会影响已有行情扫描，结果显示 `—` 作为占位。内置公式的扫描结果只透传注册表中的用户可选输出，公式内部中间数组仍保留在指标缓存中；自定义公式透传其命名输出。
 
@@ -317,12 +313,12 @@ East Money 证券目录在服务端按板块收窄（`fs=m:0 t:6,m:0 t:80,m:1 t:
 - `GET /api/v1/condition-research/{job_id}`、`GET /api/v1/condition-research/{job_id}/results` 和 `POST /api/v1/condition-research/{job_id}/cancel`
 - `GET /api/v1/condition-research/history` 与 `GET /api/v1/condition-research/history/{history_id}`
 - `GET /api/v1/history-compare/candidates`（跨类型列出可选的历史记录）与 `POST /api/v1/history-compare`（2~5 条一起对比）
-- 既有公式选股、组合回测和策略适配 API 保持路径不变，但只读取 DuckDB；组合和策略适配分别提供 `/history`、`/history/{id}` 和删除接口，策略实验室继续提供同样的历史实验接口，并通过 `/strategy-discovery/{experiment_id}/replays`、`/replay-jobs/{job_id}`、`/replay-jobs/{job_id}/results`、`/replay-jobs/{job_id}/cancel` 和 `/history/{experiment_id}/replays` 管理前十全量复核。
+- 既有公式选股、组合回测和策略适配 API 保持路径不变，但只读取 PostgreSQL 行情库；组合和策略适配分别提供 `/history`、`/history/{id}` 和删除接口，策略实验室继续提供同样的历史实验接口，并通过 `/strategy-discovery/{experiment_id}/replays`、`/replay-jobs/{job_id}`、`/replay-jobs/{job_id}/results`、`/replay-jobs/{job_id}/cancel` 和 `/history/{experiment_id}/replays` 管理前十全量复核。
 
-行情查询接口不需要 `vipdoc_path`；请求体里仍保留该字段只为兼容旧客户端，行情统一来自本机 `market.duckdb`。自定义 universe 文件仍可由筛选/回测请求指定，但其中的行情数据来自数据库。
+行情查询接口不需要 `vipdoc_path`；请求体里仍保留该字段只为兼容旧客户端，行情统一来自 PostgreSQL 行情库。自定义 universe 文件仍可由筛选/回测请求指定，但其中的行情数据来自数据库。
 
 本机版没有任何鉴权：`GET /api/v1/authorization/status` 恒定返回 `required=false`、`available=true`、`can_access_core=true`、`access_state=unrestricted`（`本机版不校验会员`）。此前跟随共享行情架构存在的机器绑定会员校验已完全移除，接口形状暂时保留，供将来接入微信小程序账号登录使用。
 
 ## 测试重点
 
-单元测试覆盖项目自有的 `.day` 32 字节读取、所有已识别品种系数、残缺尾部、临时 K 线、DuckDB schema 与去重、批量查询和只读适配器、在线同步分片与合并幂等、同步区间收敛、自动同步调度、数据库备份与硬链接压缩、数据导入导出往返、公式结果、逐笔交易和组合补位，以及容器编排（命名卷、worker token 自动生成、不依赖外部行情软件）。集成测试覆盖在线 fake client、空库/错误路径、行情同步任务、数据备份导入导出 API 和全部业务读取路径。
+单元测试覆盖项目自有的 `.day` 32 字节读取、所有已识别品种系数、残缺尾部、临时 K 线、PostgreSQL schema 与去重、批量查询和只读适配器、在线同步分片与合并幂等、同步区间收敛、自动同步调度、数据导入导出往返、公式结果、逐笔交易和组合补位，以及容器编排（命名卷、worker token 自动生成、不依赖外部行情软件）。集成测试覆盖在线 fake client、空库/错误路径、行情同步任务、数据备份导入导出 API 和全部业务读取路径。

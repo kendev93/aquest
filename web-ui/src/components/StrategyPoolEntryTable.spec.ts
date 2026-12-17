@@ -308,12 +308,12 @@ describe('StrategyPoolEntryTable', () => {
     const failed = entry('600010')
     failed.active_candidate = null
     failed.status = 'failed'
-    failed.last_error = '行情数据库当前被其它进程占用或存在瞬态 I/O 错误，请稍后重试；底层错误：Traceback ... _duckdb.IOException: IO'
+    failed.last_error = '行情数据库当前被其它进程占用或存在瞬态 I/O 错误，请稍后重试；底层错误：Traceback ... psycopg.OperationalError: IO'
 
     const wrapper = mountTable({ entries: [failed] })
     const cell = wrapper.get('[data-testid="pool-entry-error-600010"]')
     expect(cell.text()).toBe('策略搜索失败 · 悬停查看原因')
-    expect(cell.attributes('title')).toContain('_duckdb.IOException')
+    expect(cell.attributes('title')).toContain('psycopg.OperationalError')
     expect(wrapper.get('[data-testid="pool-row-600010"]').text()).not.toContain('Traceback')
   })
 })

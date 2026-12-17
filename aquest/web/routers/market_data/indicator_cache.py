@@ -5,7 +5,6 @@ from __future__ import annotations
 from fastapi import APIRouter, Request, status
 from fastapi.responses import JSONResponse
 
-from aquest.market_data.legacy_duckdb import duckdb
 from aquest.market_data.store import MarketDataStoreError
 
 from ._shared import (
@@ -22,7 +21,7 @@ router = APIRouter(tags=["market-data"])
 def indicator_cache_status(request: Request) -> dict[str, object] | JSONResponse:
     try:
         return {"data": _indicator_cache(request).status()}
-    except (OSError, MarketDataStoreError, duckdb.Error) as exc:
+    except (OSError, MarketDataStoreError) as exc:
         return JSONResponse(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             content={
@@ -47,7 +46,7 @@ def clear_indicator_cache(request: Request) -> dict[str, object] | JSONResponse:
         # 上一版行情算出的指标，且不报错。
         _invalidate_indicator_cache(request)
         removed = _store(request).clear_indicator_caches()
-    except (OSError, MarketDataStoreError, duckdb.Error) as exc:
+    except (OSError, MarketDataStoreError) as exc:
         return JSONResponse(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             content={

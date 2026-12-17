@@ -136,7 +136,7 @@ async function run(): Promise<void> {
 }
 
 function apiMessage(error: unknown): string {
-  return describeError(error, { fallback: '读取历史记录失败，请检查本地 DuckDB 数据后重试。' })
+  return describeError(error, { fallback: '读取历史记录失败，请检查本地 PostgreSQL 数据后重试。' })
 }
 
 onMounted(async () => {

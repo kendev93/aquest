@@ -9,8 +9,8 @@ from datetime import date
 
 from aquest.backtest.service import BacktestService
 from aquest.individual_research.service import IndividualStockResearchService
-from aquest.market_data.adapter import DuckDbMarketDataAdapter
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.adapter import StoreMarketDataAdapter
+from aquest.market_data.store import MarketDataStore
 from aquest.portfolio_backtest.service import PortfolioBacktestService
 from aquest.strategy_discovery.service import StrategyDiscoveryService
 
@@ -24,10 +24,8 @@ def main() -> None:
     args = parser.parse_args()
     if args.per_day < 1 or min(args.sessions, args.review_sessions) < 2:
         parser.error("require a positive sample and at least two sessions")
-    store = DuckDbMarketDataStore(read_only=True)
-    if not store.postgres_market_enabled:
-        parser.error("requires the PostgreSQL deployment")
-    adapter = DuckDbMarketDataAdapter(store)
+    store = MarketDataStore(read_only=True)
+    adapter = StoreMarketDataAdapter(store)
     portfolio = PortfolioBacktestService(adapter=adapter)
     research = IndividualStockResearchService(
         adapter=adapter,

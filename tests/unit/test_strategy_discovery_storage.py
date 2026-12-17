@@ -2,11 +2,11 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 
 
 def test_strategy_discovery_history_round_trip_and_limit(tmp_path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     started = datetime(2026, 9, 11, 8, 30, tzinfo=timezone.utc)
     finished = started + timedelta(seconds=1.25)
     result = {

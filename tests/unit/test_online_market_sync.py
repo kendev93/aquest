@@ -26,7 +26,7 @@ from aquest.market_data.staging import (
     StageTarget,
     create_rate_state,
 )
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 
 _NOW = datetime(2026, 9, 12, 16, 0, tzinfo=ZoneInfo("Asia/Shanghai"))
 
@@ -256,7 +256,7 @@ def _config(**overrides: object) -> MarketSyncConfig:
 
 def test_eastmoney_discovers_sh_sz_a_shares_and_preserves_names(tmp_path: Path) -> None:
     module = FakeOnline()
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
 
     report = OnlineMarketSync(
         store=store,
@@ -276,7 +276,7 @@ def test_eastmoney_unscoped_request_stays_stock_only(tmp_path: Path) -> None:
     """An unscoped request must not silently pull the whole ETF catalog."""
 
     module = FakeOnline()
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
 
     report = OnlineMarketSync(
         store=store,
@@ -328,7 +328,7 @@ def test_market_data_sync_forwards_the_calendar_probe_to_its_online_provider(
             assert timeout == 7.0
             return expected
 
-    store = DuckDbMarketDataStore(tmp_path / "calendar.duckdb")
+    store = MarketDataStore(tmp_path / "calendar-db")
     provider = OnlineMarketSync(
         store=store,
         module_factory=CalendarClient,
@@ -363,17 +363,17 @@ def _daily_frame(dates: list[str], status: str = "completed") -> pd.DataFrame:
 
 def _seed_store(
     tmp_path: Path,
-    name: str = "gap-plan.duckdb",
+    name: str = "gap-plan-db",
     *,
     coverage_end: date = date(2026, 9, 12),
-) -> DuckDbMarketDataStore:
+) -> MarketDataStore:
     """三只标的：600000 已有 9-11、000001 只到 9-10、688001 全是盘中临时行。
 
     ``coverage_end`` 决定日历敢不敢回答「9-12 是不是交易日」：只声明到 9-11 时判不出，
     计划就不许裁掉任何一只。
     """
 
-    store = DuckDbMarketDataStore(tmp_path / name)
+    store = MarketDataStore(tmp_path / name)
     for market, code, dates, status in (
         ("SH", "600000", ["2026-09-10", "2026-09-11"], "completed"),
         ("SZ", "000001", ["2026-09-09", "2026-09-10"], "completed"),
@@ -389,7 +389,7 @@ def _seed_store(
     return store
 
 
-def _plan_service(store: DuckDbMarketDataStore, clock_now: datetime) -> OnlineMarketSync:
+def _plan_service(store: MarketDataStore, clock_now: datetime) -> OnlineMarketSync:
     return OnlineMarketSync(
         store=store,
         module_factory=lambda: FakeOnline(),
@@ -402,7 +402,7 @@ def test_stage_plan_drops_instruments_already_covered_by_the_latest_session(
 ) -> None:
     """已有本交易日已收盘日线的标的不进下载计划：一次点击不该把整个范围重新问一遍。"""
 
-    store = _seed_store(tmp_path, "covered.duckdb")
+    store = _seed_store(tmp_path, "covered-db")
     plan = _plan_service(store, _NOW).prepare_stage_plan(
         _config(prefer_store_targets=True, end_date=date(2026, 9, 12))
     )
@@ -427,7 +427,7 @@ def test_stage_plan_keeps_every_instrument_when_the_calendar_cannot_judge(
     """日历判不出「今天是不是交易日」时一只都不裁：宁可多下一轮，不能漏下该下的那只。"""
 
     # 覆盖声明只到 9-11：9-12 到底是不是交易日无从判断。
-    store = _seed_store(tmp_path, "no-verdict.duckdb", coverage_end=date(2026, 9, 11))
+    store = _seed_store(tmp_path, "no-verdict-db", coverage_end=date(2026, 9, 11))
 
     plan = _plan_service(store, _NOW).prepare_stage_plan(
         _config(prefer_store_targets=True, end_date=date(2026, 9, 12))
@@ -443,7 +443,7 @@ def test_stage_plan_keeps_every_instrument_when_the_calendar_cannot_judge(
 def test_stage_plan_trims_nothing_for_a_full_history_download(tmp_path: Path) -> None:
     """全量回填要的就是"每只都重新下一遍"，闸门不参与。"""
 
-    store = _seed_store(tmp_path, "full-history.duckdb")
+    store = _seed_store(tmp_path, "full-history-db")
 
     plan = _plan_service(store, _NOW).prepare_stage_plan(
         _config(prefer_store_targets=True, full_history=True)
@@ -461,7 +461,7 @@ def test_stage_plan_still_downloads_the_session_before_it_is_published(
 ) -> None:
     """收盘点之前，当天那根还不算已覆盖：判据要退到上一个交易日。"""
 
-    store = _seed_store(tmp_path, "publish-time.duckdb")
+    store = _seed_store(tmp_path, "publish-time-db")
 
     # 19:00 已过发布时点：判据是 9-11，600000 与 000001 都在它之前就有了当天那根之外
     # 的最新已收盘日线？不——只有 600000 到了 9-11，000001 还差一天，所以只跳过一只。
@@ -488,7 +488,7 @@ def test_stage_plan_still_downloads_the_session_before_it_is_published(
 
 
 def test_stage_plan_caps_incremental_ranges_at_the_selected_session(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "bounded-sync.duckdb")
+    store = MarketDataStore(tmp_path / "bounded-sync-db")
     store.replace_local_bars(
         "SH",
         "600000",
@@ -523,7 +523,7 @@ def test_eastmoney_sync_uses_full_history_for_new_instruments_and_writes_provide
     tmp_path: Path,
 ) -> None:
     module = FakeOnline()
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     service = OnlineMarketSync(
         store=store,
         module_factory=lambda: module,
@@ -553,7 +553,7 @@ def test_eastmoney_sync_uses_full_history_for_new_instruments_and_writes_provide
 def test_eastmoney_sync_retries_a_transient_symbol_failure(tmp_path: Path) -> None:
     module = FakeOnline()
     module.history_failures = 1
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     service = OnlineMarketSync(
         store=store,
         module_factory=lambda: module,
@@ -570,7 +570,7 @@ def test_eastmoney_sync_retries_a_transient_symbol_failure(tmp_path: Path) -> No
 
 def test_eastmoney_falls_back_to_tencent_daily_history(tmp_path: Path) -> None:
     module = FallbackOnline()
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     service = OnlineMarketSync(
         store=store,
         module_factory=lambda: module,
@@ -613,7 +613,7 @@ def test_baostock_leads_the_instrument_catalog_when_it_answers(
         ),
     )
     module = RecordingOnline()
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
 
     report = OnlineMarketSync(
         store=store,
@@ -646,7 +646,7 @@ def test_baostock_catalog_drops_funds_from_the_stock_selection(
         ),
     )
     module = RecordingOnline()
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
 
     report = OnlineMarketSync(
         store=store,
@@ -682,7 +682,7 @@ def test_baostock_index_codes_do_not_collide_with_same_numbered_stocks(
         ),
     )
     module = RecordingOnline()
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
 
     report = OnlineMarketSync(
         store=store,
@@ -709,7 +709,7 @@ def test_a_catalog_without_a_market_column_still_infers_by_code(
             [{"代码": "600000", "名称": "浦发银行"}, {"代码": "000001", "名称": "平安银行"}]
         ),
     )
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
 
     OnlineMarketSync(
         store=store,
@@ -734,7 +734,7 @@ def test_catalog_falls_back_to_eastmoney_when_baostock_fails(
 
     monkeypatch.setattr(online_market_sync_module, "fetch_all_securities", refuse)
     module = FakeOnline()
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
 
     report = OnlineMarketSync(
         store=store,
@@ -761,7 +761,7 @@ def test_a_broken_catalog_source_warns_instead_of_failing_silently(
         raise BaostockCatalogError("未安装可选依赖 baostock")
 
     monkeypatch.setattr(online_market_sync_module, "fetch_all_securities", refuse)
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
 
     with caplog.at_level("WARNING", logger="aquest.adapters.online_market_sync"):
         OnlineMarketSync(
@@ -780,7 +780,7 @@ def test_catalog_sources_can_be_pinned_to_eastmoney(tmp_path: Path) -> None:
     """保留一条不走 baostock 的显式通道，方便排查与回归。"""
 
     module = RecordingOnline()
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
 
     report = OnlineMarketSync(
         store=store,
@@ -800,7 +800,7 @@ def test_tencent_is_the_primary_daily_source_when_both_are_reachable(tmp_path: P
     """
 
     module = BothSourcesOnline()
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     service = OnlineMarketSync(
         store=store,
         module_factory=lambda: module,
@@ -824,7 +824,7 @@ def test_tencent_refetch_corrects_old_provider_label_without_touching_local_rows
     tmp_path: Path,
 ) -> None:
     module = BothSourcesOnline()
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     history = OnlineMarketSync(
         store=store,
         module_factory=lambda: module,
@@ -899,7 +899,7 @@ def test_local_rows_with_vendor_labels_do_not_trigger_provider_only_refetch() ->
 
 
 def test_online_upsert_rejects_missing_provider_before_writing_any_rows(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     frame = _hist_frame().rename(
         columns={
             "日期": "date",
@@ -945,7 +945,7 @@ def test_catalog_cancellation_stops_before_requesting_the_next_page() -> None:
 def test_staged_catalog_plan_checks_cancellation_before_catalog_fetch(tmp_path: Path) -> None:
     module = RecordingOnline()
     service = OnlineMarketSync(
-        store=DuckDbMarketDataStore(tmp_path / "market.duckdb"),
+        store=MarketDataStore(tmp_path / "market-db"),
         module_factory=lambda: module,
         clock=lambda: _NOW,
         catalog_sources=("eastmoney",),
@@ -1034,7 +1034,7 @@ def test_eastmoney_full_history_fetches_only_missing_ranges_for_existing_rows(
             return _hist_frame_for_dates([day.isoformat() for day in available])
 
     module = RangeAwareOnline()
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     service = OnlineMarketSync(
         store=store,
         module_factory=lambda: module,
@@ -1099,7 +1099,7 @@ def test_eastmoney_full_history_skips_a_target_covering_the_requested_window() -
 
 def test_eastmoney_stage_fetch_normalizes_without_writing_main_store(tmp_path: Path) -> None:
     module = FakeOnline()
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     service = OnlineMarketSync(
         store=store,
         module_factory=lambda: module,
@@ -1143,7 +1143,7 @@ def test_staged_tencent_request_uses_the_shared_rate_gate(tmp_path: Path) -> Non
             return threading.Lock()
 
     module = BothSourcesOnline()
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     service = OnlineMarketSync(
         store=store,
         module_factory=lambda: module,
@@ -1178,7 +1178,7 @@ def test_staged_tencent_request_uses_the_shared_rate_gate(tmp_path: Path) -> Non
 def test_empty_tencent_response_falls_back_to_eastmoney(tmp_path: Path) -> None:
     module = EmptyTencentOnline()
     service = OnlineMarketSync(
-        store=DuckDbMarketDataStore(tmp_path / "empty-tencent.duckdb"),
+        store=MarketDataStore(tmp_path / "empty-tencent-db"),
         module_factory=lambda: module,
         clock=lambda: _NOW,
         sleep=lambda _seconds: None,
@@ -1249,7 +1249,7 @@ def test_fetch_target_keeps_provider_provenance_per_requested_range(tmp_path: Pa
 
     module = MixedRangeOnline()
     service = OnlineMarketSync(
-        store=DuckDbMarketDataStore(tmp_path / "market.duckdb"),
+        store=MarketDataStore(tmp_path / "market-db"),
         module_factory=lambda: module,
         clock=lambda: _NOW,
         sleep=lambda _seconds: None,
@@ -1289,7 +1289,7 @@ def test_eastmoney_provider_rejects_invalid_ohlc_rows(tmp_path: Path) -> None:
             frame.loc[0, "最高"] = 1.0
             return frame
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     service = OnlineMarketSync(
         store=store,
         module_factory=InvalidOnline,
@@ -1319,7 +1319,7 @@ def test_eastmoney_empty_history_is_reported_as_a_symbol_error(tmp_path: Path) -
             del symbol, start_date, end_date, timeout
             return pd.DataFrame()
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     service = OnlineMarketSync(
         store=store,
         module_factory=EmptyHistoryOnline,
@@ -1350,7 +1350,7 @@ def test_empty_full_history_response_preserves_existing_bars_and_reports_failure
             del symbol, start_date, end_date, timeout
             return pd.DataFrame()
 
-    store = DuckDbMarketDataStore(tmp_path / "existing-empty.duckdb")
+    store = MarketDataStore(tmp_path / "existing-empty-db")
     existing = _hist_frame().rename(
         columns={
             "日期": "date",
@@ -1390,7 +1390,7 @@ def test_empty_full_history_response_preserves_existing_bars_and_reports_failure
 def test_explicit_valid_empty_full_history_is_no_new_data_and_preserves_bars(
     tmp_path: Path,
 ) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "explicit-empty.duckdb")
+    store = MarketDataStore(tmp_path / "explicit-empty-db")
     existing = _hist_frame().rename(
         columns={
             "日期": "date",
@@ -1430,7 +1430,7 @@ def test_explicit_valid_empty_full_history_is_no_new_data_and_preserves_bars(
 def test_eastmoney_sync_can_be_cancelled_before_fetching_bars(tmp_path: Path) -> None:
     module = FakeOnline()
     service = OnlineMarketSync(
-        store=DuckDbMarketDataStore(tmp_path / "market.duckdb"),
+        store=MarketDataStore(tmp_path / "market-db"),
         module_factory=lambda: module,
         clock=lambda: _NOW,
         sleep=lambda _seconds: None,
@@ -1445,7 +1445,7 @@ def test_eastmoney_sync_can_be_cancelled_before_fetching_bars(tmp_path: Path) ->
 def test_market_data_sync_routes_every_run_through_eastmoney(tmp_path: Path) -> None:
     eastmoney = FakeOnline()
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     service = MarketDataSync(
         store=store,
         eastmoney_module_factory=lambda: eastmoney,
@@ -1488,7 +1488,7 @@ def test_bar_write_buffer_flushes_in_batches_and_counts_written(tmp_path, monkey
 
     from aquest.adapters.online_market_sync import _BarWriteBuffer
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     sizes: list[int] = []
     real = store.upsert_online_bars_many
 
@@ -1540,7 +1540,7 @@ def test_bar_write_buffer_flushes_in_batches_and_counts_written(tmp_path, monkey
 
 
 def test_benchmark_fetch_falls_back_when_the_first_source_fails(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
 
     class Module:
         def fetch_tencent_benchmark_history(self, *args: object, **kwargs: object) -> pd.DataFrame:
@@ -1556,7 +1556,7 @@ def test_benchmark_fetch_falls_back_when_the_first_source_fails(tmp_path: Path) 
 
 
 def test_benchmark_fetch_reports_every_source_failure(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
 
     class Module:
         def fetch_tencent_benchmark_history(self, *args: object, **kwargs: object) -> pd.DataFrame:

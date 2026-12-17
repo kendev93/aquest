@@ -14,8 +14,8 @@ from unittest.mock import patch
 from aquest.backtest.service import BacktestService
 from aquest.individual_research.models import IndividualResearchConfig
 from aquest.individual_research.service import IndividualStockResearchService, _stable_seed
-from aquest.market_data.adapter import DuckDbMarketDataAdapter
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.adapter import StoreMarketDataAdapter
+from aquest.market_data.store import MarketDataStore
 from aquest.portfolio_backtest.service import PortfolioBacktestService
 from aquest.strategy_discovery.catalog import default_indicator_catalog
 from aquest.strategy_discovery.service import StrategyDiscoveryService
@@ -28,8 +28,8 @@ def main() -> None:
     parser.add_argument("--as-of", type=date.fromisoformat, required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
-    store = DuckDbMarketDataStore(args.database, read_only=True)
-    adapter = DuckDbMarketDataAdapter(store)
+    store = MarketDataStore(args.database, read_only=True)
+    adapter = StoreMarketDataAdapter(store)
     catalog = default_indicator_catalog()
     runs: list[dict[str, object]] = []
     for symbol in args.symbols:

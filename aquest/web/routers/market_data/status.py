@@ -16,7 +16,6 @@ from aquest.market_data.benchmark import (
     BENCHMARK_SYMBOL,
     BENCHMARK_SYNC_META_KEY,
 )
-from aquest.market_data.legacy_duckdb import duckdb
 from aquest.market_data.store import MarketDataStoreError
 
 from ._shared import _market_status, _runner, _service, _storage_error_message, _store
@@ -59,7 +58,7 @@ def _benchmark_status(request: Request) -> dict[str, object]:
                 "SELECT value FROM data_meta WHERE key = ?",
                 [BENCHMARK_SYNC_META_KEY],
             ).fetchone()
-    except (duckdb.Error, OSError, RuntimeError):
+    except (OSError, RuntimeError):
         # 旧库还没有基准表：当作「尚未同步」，不能让仓库状态整页 503。
         return empty
     last_sync: dict[str, object] | None = None
@@ -127,7 +126,7 @@ def market_data_store_status(request: Request) -> dict[str, object] | JSONRespon
             None,
         )
         return {"data": data}
-    except (MarketDataStoreError, duckdb.Error, OSError, RuntimeError) as exc:
+    except (MarketDataStoreError, OSError, RuntimeError) as exc:
         return JSONResponse(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             content={

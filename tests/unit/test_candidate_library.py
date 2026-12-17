@@ -7,11 +7,9 @@
 
 from __future__ import annotations
 
-import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-import duckdb
 import pytest
 
 from aquest.candidate_library.models import (
@@ -26,8 +24,7 @@ from aquest.candidate_library.service import (
     CandidateLibraryError,
     CandidateLibraryService,
 )
-from aquest.market_data.store import DuckDbMarketDataStore
-from aquest.market_data.store_base import SCHEMA_VERSION
+from aquest.market_data.store import MarketDataStore
 from aquest.market_data.store_history import STRATEGY_TRACKING_ACTIVE
 
 _CONDITION = {"left_value": "technical.bias20", "operator": "lte", "right_constant": -5.0}
@@ -127,7 +124,7 @@ def _history(
 
 
 class FakeStore:
-    """内存版 store：service 的编排逻辑不需要真 duckdb 来验。"""
+    """内存版 store：service 的编排逻辑不需要真 postgres 来验。"""
 
     def __init__(self, histories: list[dict[str, Any]] | None = None) -> None:
         self.histories = {item["history_id"]: item for item in (histories or [])}
@@ -642,46 +639,14 @@ def test_missing_source_study_is_reported_not_guessed() -> None:
 
 
 # ----------------------------------------------------------------------
-# 存储：真实 duckdb 与迁移
+# 存储：真实 postgres 与迁移
 # ----------------------------------------------------------------------
-
-
-def test_legacy_v16_database_gains_the_candidate_table(tmp_path) -> None:
-    """新表靠 _initialize 的 CREATE TABLE IF NOT EXISTS 补建：旧库打开就得有。"""
-
-    path = tmp_path / "market.duckdb"
-    with duckdb.connect(str(path)) as connection:
-        connection.execute(
-            "CREATE TABLE IF NOT EXISTS data_meta ("
-            "key VARCHAR PRIMARY KEY, value VARCHAR NOT NULL, updated_at TIMESTAMP NOT NULL)"
-        )
-        connection.execute(
-            "INSERT INTO data_meta (key, value, updated_at) VALUES ('schema_version', '16', ?)",
-            ["2026-09-01 09:00:00"],
-        )
-
-    store = DuckDbMarketDataStore(path)
-    record = store.save_candidate(
-        uuid.uuid4().hex,
-        source="condition_research",
-        source_history_id="study-1",
-        source_candidate_id="buy-1",
-        side="buy",
-        label="乖离率20 ≤ -5",
-        condition=dict(_CONDITION),
-        evidence={"lift": 1.8},
-        status=STATUS_PENDING,
-    )
-
-    assert store.status().schema_version == SCHEMA_VERSION
-    assert store.read_candidate(str(record["candidate_id"])) is not None
-    assert store.list_candidates("pending")[0]["source_candidate_id"] == "buy-1"
 
 
 def test_duplicate_source_is_rejected_by_the_store(tmp_path) -> None:
     """同一研究的同一候选在库里只能有一条——重复入库不该靠应用层自觉。"""
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     arguments = {
         "source": "condition_research",
         "source_history_id": "study-1",
@@ -698,7 +663,7 @@ def test_duplicate_source_is_rejected_by_the_store(tmp_path) -> None:
         store.save_candidate("second", **arguments)
 
 
-def _real_adopted_candidate(store: DuckDbMarketDataStore, candidate_id: str = "candidate"):
+def _real_adopted_candidate(store: MarketDataStore, candidate_id: str = "candidate"):
     store.save_backtest_history(
         "study-1",
         backtest_type="condition_research",
@@ -721,7 +686,7 @@ def _real_adopted_candidate(store: DuckDbMarketDataStore, candidate_id: str = "c
 
 
 def test_real_store_publish_is_atomic_and_returns_both_records(tmp_path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     _real_adopted_candidate(store)
     service = CandidateLibraryService(store)
 
@@ -735,7 +700,7 @@ def test_real_store_publish_is_atomic_and_returns_both_records(tmp_path) -> None
 
 
 def test_real_store_publish_conflict_does_not_leave_orphan_strategy(tmp_path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     candidate = _real_adopted_candidate(store)
     expected_revision = candidate["updated_at"]
     store.update_candidate("candidate", status=STATUS_REJECTED)
@@ -759,7 +724,7 @@ def test_real_store_publish_conflict_does_not_leave_orphan_strategy(tmp_path) ->
 
 
 def test_real_store_publish_insert_failure_rolls_back_candidate_transition(tmp_path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     candidate = _real_adopted_candidate(store)
     store.save_strategy(
         "duplicate-id",
@@ -785,7 +750,7 @@ def test_real_store_publish_insert_failure_rolls_back_candidate_transition(tmp_p
 
 
 def test_real_store_duplicate_publish_is_rejected_by_revision_cas(tmp_path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     _real_adopted_candidate(store)
     service = CandidateLibraryService(store)
     first = service.publish("candidate", name="one", overrides={"stop_loss_pct": 0.1})

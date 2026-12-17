@@ -7,12 +7,12 @@ from typing import cast
 from fastapi import Request
 
 from aquest.market_data.paths import ensure_local_path
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 from aquest.screening.jobs import ScreenJobRunner
 
 
-def market_store(request: Request) -> DuckDbMarketDataStore:
-    return cast(DuckDbMarketDataStore, request.app.state.market_data_store)
+def market_store(request: Request) -> MarketDataStore:
+    return cast(MarketDataStore, request.app.state.market_data_store)
 
 
 def job_runner(request: Request) -> ScreenJobRunner:

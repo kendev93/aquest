@@ -14,18 +14,16 @@
 
 用法：
     python scripts/analyze_portfolio_losses.py --result-json /tmp/pb_result.json
-    python scripts/analyze_portfolio_losses.py --database /data/market/market.duckdb
-    python scripts/analyze_portfolio_losses.py --database ... --history-id <id>
+    python scripts/analyze_portfolio_losses.py
+    python scripts/analyze_portfolio_losses.py --history-id <id>
 
-数据库只以只读方式打开（DuckDB 单写者）。在容器里跑：
-    scripts/container_python.sh scripts/analyze_portfolio_losses.py --database <库路径>
+历史记录来自 PostgreSQL；通过 ``AQUEST_POSTGRES_STATE_DSN`` 连接。
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -84,13 +82,10 @@ class RoundTrip:
 def resolve_database_path(explicit: str | None) -> Path:
     if explicit:
         return Path(explicit).expanduser()
-    configured = os.getenv("AQUEST_DATA_DIR")
-    if configured:
-        return Path(configured).expanduser() / "market.duckdb"
     try:
         from aquest.market_data.store_base import default_database_path
     except ImportError:
-        return Path.home() / ".aquest" / "market.duckdb"
+        return Path.home() / ".aquest" / "aquest-primary"
     return default_database_path()
 
 
@@ -107,32 +102,30 @@ def load_result(
             raise SystemExit("结果 JSON 顶层必须是对象")
         return payload
 
-    import duckdb
+    from aquest.market_data.store import MarketDataStore
 
-    path = resolve_database_path(database)
-    if not path.exists():
-        raise SystemExit(f"行情库不存在: {path}")
-    connection = duckdb.connect(str(path), read_only=True)
+    store = MarketDataStore(resolve_database_path(database), read_only=True)
     try:
-        if history_id:
-            rows = connection.execute(
-                """
-                SELECT result_json FROM backtest_history
-                WHERE history_id = ? AND backtest_type = ?
-                """,
-                [history_id, "portfolio"],
-            ).fetchall()
-        else:
-            rows = connection.execute(
-                """
-                SELECT result_json FROM backtest_history
-                WHERE backtest_type = 'portfolio'
-                ORDER BY finished_at DESC, history_id DESC
-                LIMIT 1
-                """
-            ).fetchall()
+        with store.read_session() as connection:
+            if history_id:
+                rows = connection.execute(
+                    """
+                    SELECT result_json FROM backtest_history
+                    WHERE history_id = ? AND backtest_type = ?
+                    """,
+                    [history_id, "portfolio"],
+                ).fetchall()
+            else:
+                rows = connection.execute(
+                    """
+                    SELECT result_json FROM backtest_history
+                    WHERE backtest_type = 'portfolio'
+                    ORDER BY finished_at DESC, history_id DESC
+                    LIMIT 1
+                    """
+                ).fetchall()
     finally:
-        connection.close()
+        store.close_postgres_state()
     if not rows:
         raise SystemExit("库里没有可用的组合回测历史")
     payload = json.loads(str(rows[0][0]))

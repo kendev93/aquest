@@ -107,7 +107,7 @@ describe('market data API', () => {
   it('starts online sync jobs and reads store status', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch')
       .mockResolvedValueOnce(new Response(JSON.stringify({ data: { job_id: 'online-1', status: 'queued' } }), { status: 202 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({ data: { database_path: '/data/market/market.duckdb', schema_version: 1, instrument_count: 2, bar_count: 10, data_start: '2024-01-01', data_end: '2024-01-10', last_online_sync_at: null } }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ data: { database_path: '/data/market/aquest-primary', schema_version: 1, instrument_count: 2, bar_count: 10, data_start: '2024-01-01', data_end: '2024-01-10', last_online_sync_at: null } }), { status: 200 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ data: { job_id: 'online-1', status: 'completed', progress: 1, total_candidates: 1, total_scanned: 1, errors: 0, error: null, result: null } }), { status: 200 }))
 
     await expect(createOnlineSync({ universe: 'all' })).resolves.toMatchObject({ job_id: 'online-1' })

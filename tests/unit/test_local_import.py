@@ -1,4 +1,4 @@
-"""Local TongDaXin day-file import into the DuckDB store."""
+"""Local TongDaXin day-file import into the PostgreSQL store."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from aquest.market_data.local_import import (
     LocalDayImportService,
     _ParsedFile,
 )
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 
 _DAY_RECORD = struct.Struct("<IIIIIfII")
 
@@ -49,14 +49,14 @@ def _online_frame(market: str, code: str, days: list[str]) -> pd.DataFrame:
     )
 
 
-def _bars(store: DuckDbMarketDataStore, market: str, code: str) -> pd.DataFrame:
+def _bars(store: MarketDataStore, market: str, code: str) -> pd.DataFrame:
     # vipdoc 导入落的是不复权 raw 行，与研究默认口径一致；显式写出来是为了让
     # "这个 helper 只关心本地导入结果"这件事在阅读时一眼可见。
     return store.read_bars(market, code, price_basis="raw")
 
 
 def test_import_writes_day_file_bars(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     vipdoc = tmp_path / "vipdoc"
     _write_day_file(
         vipdoc / "sh" / "lday" / "sh600000.day",
@@ -84,7 +84,7 @@ def test_import_replaces_same_day_online_rows_and_keeps_the_rest(tmp_path: Path)
     必须能替换在线行；本地没覆盖到的那天仍然保留在线数据，不能整段覆盖掉。
     """
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.upsert_online_bars(
         _online_frame("SH", "600000", ["2026-09-16", "2026-09-17", "2026-09-18"]),
         provider="eastmoney",
@@ -112,7 +112,7 @@ def test_import_replaces_same_day_online_rows_and_keeps_the_rest(tmp_path: Path)
 def test_import_drops_bars_before_the_retained_history_start(tmp_path: Path) -> None:
     """通达信 .day 是全历史，导入必须截到保留起点，否则下载那条限制形同虚设。"""
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     vipdoc = tmp_path / "vipdoc"
     _write_day_file(
         vipdoc / "sh" / "lday" / "sh600000.day",
@@ -132,7 +132,7 @@ def test_import_drops_bars_before_the_retained_history_start(tmp_path: Path) -> 
 
 
 def test_import_skips_files_that_are_entirely_before_the_cutoff(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     vipdoc = tmp_path / "vipdoc"
     _write_day_file(
         vipdoc / "sh" / "lday" / "sh600000.day",
@@ -146,7 +146,7 @@ def test_import_skips_files_that_are_entirely_before_the_cutoff(tmp_path: Path) 
 
 
 def test_import_respects_type_and_board_scope(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     vipdoc = tmp_path / "vipdoc"
     _write_day_file(
         vipdoc / "sh" / "lday" / "sh600000.day",
@@ -168,14 +168,14 @@ def test_import_respects_type_and_board_scope(tmp_path: Path) -> None:
 
 
 def test_import_rejects_missing_directory(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     service = LocalDayImportService(store, max_workers=1)
     with pytest.raises(LocalDayImportError):
         service.import_vipdoc(tmp_path / "missing")
 
 
 def test_import_reports_progress_and_detail(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     vipdoc = tmp_path / "vipdoc"
     _write_day_file(
         vipdoc / "sh" / "lday" / "sh600000.day",
@@ -269,7 +269,7 @@ def test_map_host_path_ignores_unprefixed_path(
 
 
 def test_import_error_mentions_container_mount(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
 
     with pytest.raises(LocalDayImportError, match="容器"):
         LocalDayImportService(store, max_workers=1).import_vipdoc(tmp_path / "missing")
@@ -289,7 +289,7 @@ def _tree_with(tmp_path: Path, count: int, day: int = 20260915) -> Path:
 def test_import_stops_parsing_after_abort(tmp_path: Path) -> None:
     """取消必须真的停：旧实现退出时 wait=True，排队的文件照样全部解析完。"""
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     vipdoc = _tree_with(tmp_path, 40)
     seen: list[str] = []
 
@@ -318,7 +318,7 @@ def test_import_keeps_going_when_one_frame_has_bad_numbers(tmp_path: Path) -> No
     且超过 64 个文件时前面的批次已经提交了。
     """
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     vipdoc = _tree_with(tmp_path, 3)
     service = LocalDayImportService(store, max_workers=1)
     original_parse = service._parse
@@ -343,7 +343,7 @@ def test_import_keeps_going_when_one_frame_has_bad_numbers(tmp_path: Path) -> No
 def test_import_reports_a_truncated_file(tmp_path: Path) -> None:
     """尾部不足一条记录说明文件没下载完，必须出现在报告里而不是静默丢弃。"""
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     vipdoc = _tree_with(tmp_path, 1)
     target = vipdoc / "sh" / "lday" / "sh600000.day"
     with target.open("ab") as handle:
@@ -358,7 +358,7 @@ def test_import_reports_a_truncated_file(tmp_path: Path) -> None:
 def test_import_report_carries_panel_keys(tmp_path: Path) -> None:
     """结果面板读的是在线同步那套键名，本地导入必须也能对上。"""
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     vipdoc = _tree_with(tmp_path, 2)
 
     report = LocalDayImportService(store, max_workers=1).import_vipdoc(vipdoc)

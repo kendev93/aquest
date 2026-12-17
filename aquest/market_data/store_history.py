@@ -5,11 +5,10 @@ from __future__ import annotations
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 
-from aquest.market_data.legacy_duckdb import duckdb
-
+from .postgres_state import PostgresStateSession
 from .store_base import (
     STATE_TABLES,
-    _DuckDbStoreBase,
+    _StoreBase,
 )
 from .store_history_candidates import CandidateHistoryMixin
 from .store_history_common import (
@@ -58,7 +57,7 @@ __all__ = [
     "CANDIDATE_STATUS_PENDING",
     "CANDIDATE_STATUS_PUBLISHED",
     "CANDIDATE_STATUS_REJECTED",
-    "DuckDbHistoryStore",
+    "HistoryStore",
     "PRESET_NAME_MAX_LENGTH",
     "PRESET_NOTE_MAX_LENGTH",
     "RESEARCH_PRESET_TABLE",
@@ -85,7 +84,7 @@ __all__ = [
 ]
 
 
-class DuckDbHistoryStore(
+class HistoryStore(
     HistoryRecordsMixin,
     StrategyTrackingHistoryMixin,
     PresetHistoryMixin,
@@ -94,7 +93,7 @@ class DuckDbHistoryStore(
 ):
     """Persist and retrieve user-facing screening and backtest history."""
 
-    def __init__(self, store: _DuckDbStoreBase) -> None:
+    def __init__(self, store: _StoreBase) -> None:
         self._store = store
 
     def history_table_columns(self, table: str) -> tuple[str, ...]:
@@ -105,7 +104,7 @@ class DuckDbHistoryStore(
             rows = connection.execute(
                 """
                 SELECT column_name FROM information_schema.columns
-                WHERE table_name = ?
+                WHERE table_schema = current_schema() AND table_name = ?
                 ORDER BY ordinal_position
                 """,
                 [table],
@@ -197,8 +196,8 @@ class DuckDbHistoryStore(
         return inserted, attempted
 
     @contextmanager
-    def _asset_read(self, table: str) -> Iterator[duckdb.DuckDBPyConnection]:
-        """资产表的读连接：拆到状态库的那几张走 state.duckdb，其余仍读行情库。"""
+    def _asset_read(self, table: str) -> Iterator[PostgresStateSession]:
+        """资产表的读连接；PostgreSQL 模式下所有表都在同一 schema。"""
 
         if table in {"strategy_pool_focus_groups", "strategy_pool_focus_members"}:
             self._ensure_focus_group_tables()
@@ -211,14 +210,10 @@ class DuckDbHistoryStore(
             yield connection
 
     @contextmanager
-    def _asset_write(self, table: str) -> Iterator[duckdb.DuckDBPyConnection]:
+    def _asset_write(self, table: str) -> Iterator[PostgresStateSession]:
         if table in {"strategy_pool_focus_groups", "strategy_pool_focus_members"}:
             self._ensure_focus_group_tables()
-        if table in STATE_TABLES or self._store.postgres_history_enabled:
-            with self._store.state_write_transaction() as connection:
-                yield connection
-            return
-        with self._store.locked_write_connection() as connection:
+        with self._store.state_write_transaction() as connection:
             yield connection
 
     def _ensure_focus_group_tables(self) -> None:
@@ -240,6 +235,6 @@ class DuckDbHistoryStore(
         self._focus_tables_ready = True
 
 
-def _count_rows(connection: duckdb.DuckDBPyConnection, statement: str) -> int:
+def _count_rows(connection: PostgresStateSession, statement: str) -> int:
     row = connection.execute(statement).fetchone()
     return int(row[0]) if row is not None else 0

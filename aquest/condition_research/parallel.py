@@ -22,11 +22,11 @@ from typing import Literal, Protocol, cast
 from aquest.backtest.service import BacktestMarketDataAdapter, BacktestService
 from aquest.condition_research.models import ConditionResearchConfig
 from aquest.condition_research.samples import MiningSamples
-from aquest.market_data.adapter import DuckDbMarketDataAdapter
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.adapter import StoreMarketDataAdapter
+from aquest.market_data.store import MarketDataStore
 from aquest.screening.models import ScreenCondition
 
-AdapterKind = Literal["duckdb"]
+AdapterKind = Literal["postgres"]
 
 
 class WorkerPlanLike(Protocol):
@@ -147,8 +147,8 @@ def worker_payload() -> object:
 def adapter_worker_target(adapter: object) -> tuple[AdapterKind, str] | None:
     """Describe how to rebuild ``adapter`` inside a worker, if possible."""
 
-    if isinstance(adapter, DuckDbMarketDataAdapter):
-        return "duckdb", str(adapter.database_path)
+    if isinstance(adapter, StoreMarketDataAdapter):
+        return "postgres", str(adapter.database_path)
     return None
 
 
@@ -173,10 +173,10 @@ def research_executor(
         executor.shutdown(wait=True, cancel_futures=True)
 
 
-def _build_adapter(adapter_kind: str, database_path: str) -> DuckDbMarketDataAdapter:
-    if adapter_kind == "duckdb":
-        return DuckDbMarketDataAdapter(
-            DuckDbMarketDataStore(database_path, read_only=True, pool_read_connections=True)
+def _build_adapter(adapter_kind: str, database_path: str) -> StoreMarketDataAdapter:
+    if adapter_kind == "postgres":
+        return StoreMarketDataAdapter(
+            MarketDataStore(database_path, read_only=True, pool_read_connections=True)
         )
     raise ValueError(f"不支持的买卖条件研究行情适配器: {adapter_kind}")
 

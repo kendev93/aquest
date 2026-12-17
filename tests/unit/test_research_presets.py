@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 from aquest.research_presets.service import (
     MAX_RESEARCH_PRESETS,
     ResearchPresetService,
@@ -29,7 +29,7 @@ _PAYLOAD: dict[str, object] = {
 
 
 def _service(tmp_path) -> ResearchPresetService:
-    return ResearchPresetService(DuckDbMarketDataStore(tmp_path / "market.duckdb"))
+    return ResearchPresetService(MarketDataStore(tmp_path / "market-db"))
 
 
 def test_create_then_read_returns_the_payload_unchanged(tmp_path) -> None:

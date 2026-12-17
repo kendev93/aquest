@@ -55,18 +55,6 @@ services:
       - aquest-postgres-credentials:/run/aquest-db:ro
     restart: unless-stopped
 
-  migration:
-    profiles: ["migration"]
-    image: ${AQUEST_MIGRATION_IMAGE:-aquest-migration:local}
-    build:
-      context: .
-      dockerfile: Dockerfile
-      target: migration
-      args:
-        PIP_INDEX_URL: "${PIP_INDEX_URL:-https://pypi.org/simple}"
-    volumes:
-      - aquest-data:/data/market:ro
-
   backend:
     image: ${AQUEST_IMAGE:?请设置 AQUEST_IMAGE 为已发布的镜像标签}
     build:
@@ -81,8 +69,6 @@ services:
     environment:
       PYTHONUNBUFFERED: "1"
       AQUEST_DATA_DIR: /data/market
-      AQUEST_POSTGRES_HISTORY_ENABLED: "1"
-      AQUEST_POSTGRES_MARKET_ENABLED: "1"
       AQUEST_POSTGRES_PASSWORD_FILE: /run/aquest-db/password
       AQUEST_AUTO_SYNC_ENABLED: "${AQUEST_AUTO_SYNC_ENABLED:-1}"
       AQUEST_POOL_RESEARCH_ENABLED: "${AQUEST_POOL_RESEARCH_ENABLED:-0}"
@@ -126,8 +112,6 @@ services:
     environment:
       PYTHONUNBUFFERED: "1"
       AQUEST_DATA_DIR: /data/market
-      AQUEST_POSTGRES_HISTORY_ENABLED: "1"
-      AQUEST_POSTGRES_MARKET_ENABLED: "1"
       AQUEST_POSTGRES_PASSWORD_FILE: /run/aquest-db/password
       AQUEST_DISCOVERY_WORKERS: "${AQUEST_DISCOVERY_WORKERS:-1}"
       AQUEST_DISCOVERY_MEMORY_BUDGET_MB: "${AQUEST_DISCOVERY_MEMORY_BUDGET_MB:-auto}"

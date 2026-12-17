@@ -6,9 +6,9 @@ from datetime import date, datetime, time
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from aquest.market_data.legacy_duckdb import duckdb
 from aquest.market_data.pool_simulation_schema import ARCHIVE_DDL
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.postgres_state import PostgresStateSession
+from aquest.market_data.store import MarketDataStore
 from aquest.market_data.sync_session import shanghai_now
 
 from .signal_session import execution_cutoff
@@ -45,13 +45,13 @@ def required_rank_version(ranking: str) -> int:
 
 
 def archive_simulation_signals(
-    connection: duckdb.DuckDBPyConnection,
+    connection: PostgresStateSession,
     job_id: str,
     request: Mapping[str, Any],
     result: Mapping[str, object],
     *,
     finished_at: datetime | None = None,
-    market_store: DuckDbMarketDataStore | None = None,
+    market_store: MarketDataStore | None = None,
 ) -> None:
     payload = request.get("payload")
     boards = result.get("results_by_objective")
@@ -164,7 +164,7 @@ def archive_simulation_signals(
                 snapshots = dict(
                     connection.execute(
                         "SELECT version_id, summary_json FROM pool_tracking_versions "
-                        "WHERE version_id IN (SELECT unnest(?))",
+                        "WHERE version_id = ANY(?::text[])",
                         [versions],
                     ).fetchall()
                 )
@@ -294,7 +294,7 @@ def _holding_snapshot(board: Mapping[str, object]) -> list[dict[str, object]] | 
     ]
 
 
-def enrich_archive_holdings(connection: duckdb.DuckDBPyConnection) -> None:
+def enrich_archive_holdings(connection: PostgresStateSession) -> None:
     """给近期旧归档补上当日持仓快照。
 
     模拟盘要从归档判断「策略池是否还持有」；本字段上线前写入的归档没有快照，
@@ -338,7 +338,7 @@ def enrich_archive_holdings(connection: duckdb.DuckDBPyConnection) -> None:
         )
 
 
-def backfill_simulation_signals(connection: duckdb.DuckDBPyConnection) -> None:
+def backfill_simulation_signals(connection: PostgresStateSession) -> None:
     """启动时尝试恢复仍有完整结果和同日跟踪摘要的最近信号。"""
 
     rows = connection.execute(

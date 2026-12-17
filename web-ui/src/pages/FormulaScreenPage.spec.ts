@@ -757,7 +757,7 @@ describe('FormulaScreenPage', () => {
 
     vi.mocked(api.getJob).mockResolvedValueOnce({
       job_id: 'job-1', status: 'failed', progress: 1, total_candidates: 2, total_scanned: 0,
-      total_signals: 0, errors: 1, skipped: 0, error: 'DuckDB 读取失败',
+      total_signals: 0, errors: 1, skipped: 0, error: 'PostgreSQL 读取失败',
     })
     await wrapper.get('[data-testid="mode-preset"]').trigger('click')
     await wrapper.get('[data-testid="signal-indicator_three.prepare_rally"]').setValue(true)
@@ -765,7 +765,7 @@ describe('FormulaScreenPage', () => {
     await wrapper.get('[data-testid="minimum-matches"]').setValue(1)
     await wrapper.get('[data-testid="screen-config"]').trigger('submit')
     await flushPromises()
-    expect(wrapper.get('[data-testid="screen-message"]').text()).toContain('DuckDB 读取失败')
+    expect(wrapper.get('[data-testid="screen-message"]').text()).toContain('PostgreSQL 读取失败')
 
     vi.mocked(api.createSyncJob).mockRejectedValueOnce(new ApiError('行情服务拒绝', 503))
     await wrapper.get('[data-testid="sync-market-data"]').trigger('click')

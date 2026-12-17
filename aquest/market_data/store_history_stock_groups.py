@@ -7,7 +7,7 @@ from collections.abc import Mapping, Sequence, Sized
 from datetime import datetime
 from typing import cast
 
-from .store_base import _DuckDbStoreBase, _now
+from .store_base import _now, _StoreBase
 from .store_history_common import (
     _STOCK_GROUP_COLUMNS,
     _STOCK_GROUP_CRITERIA_COLUMNS,
@@ -26,7 +26,7 @@ from .store_history_common import (
 
 
 class StockGroupHistoryMixin:
-    _store: _DuckDbStoreBase
+    _store: _StoreBase
 
     def stock_group_name_taken(self, name: str, *, exclude_group_id: str = "") -> bool:
         """Whether a group name is already used by another group."""

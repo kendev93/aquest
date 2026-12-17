@@ -11,8 +11,8 @@ from typing import cast
 from .store_base import (
     STRATEGY_DISCOVERY_HISTORY_LIMIT,
     MarketDataStoreError,
-    _DuckDbStoreBase,
     _now,
+    _StoreBase,
 )
 from .store_history_common import (
     _int_or_zero,
@@ -21,7 +21,7 @@ from .store_history_common import (
 
 
 class StrategyDiscoveryHistoryMixin:
-    _store: _DuckDbStoreBase
+    _store: _StoreBase
 
     def save_strategy_discovery_history(
         self,

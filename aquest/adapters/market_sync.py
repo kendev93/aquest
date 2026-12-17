@@ -30,7 +30,7 @@ class MarketDataCancelledError(RuntimeError):
 
 @dataclass(frozen=True)
 class MarketSyncConfig:
-    """Configuration for one online-to-DuckDB synchronization run."""
+    """Configuration for one online-to-database synchronization run."""
 
     universe: SyncUniverse = "all"
     # 兼容保留：早期按"最近 N 根"拉取用过它，现在没人读。每只标的实际请求的区间由

@@ -1,4 +1,4 @@
-"""DuckDB-backed strategy task records, written only by the API process."""
+"""PostgreSQL-backed strategy task records, written only by the API process."""
 
 from __future__ import annotations
 
@@ -11,9 +11,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import cast
 
-from aquest.market_data.legacy_duckdb import duckdb
 from aquest.market_data.pool_simulation_schema import ARCHIVE_DDL
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.postgres_state import PostgresStateSession
+from aquest.market_data.store import MarketDataStore
 from aquest.market_data.store_base import STATE_WRITE_LOCK
 from aquest.market_data.sync_session import shanghai_now
 from aquest.strategy_pool.simulation_archive import (
@@ -60,14 +60,14 @@ _WORKER_PROGRESS_FIELDS = frozenset(
 )
 
 
-class DuckDbStrategyJobStore:
+class PostgresStrategyJobStore:
     """Persist job envelopes, progress, cancellation and results in the app DB."""
 
-    def __init__(self, store: DuckDbMarketDataStore) -> None:
+    def __init__(self, store: MarketDataStore) -> None:
         self._store = store
 
     def initialize(self, legacy_root: str | Path | None = None) -> int:
-        """Initialize the DuckDB schema and idempotently import legacy JSON jobs."""
+        """Initialize the schema and idempotently import legacy JSON jobs."""
 
         with self._transaction() as connection:
             connection.execute(ARCHIVE_DDL)
@@ -457,46 +457,11 @@ class DuckDbStrategyJobStore:
                 replay_state = _load_object(replay_row[1])
                 if replay_state.get("renewed_at") is None:
                     return str(replay_row[0])
-            if self._store.postgres_state_enabled:
-                claimed = connection.execute(
-                    "SELECT public.aquest_claim_strategy_job(?, ?, ?)",
-                    [selected_worker, operations or [], now],
-                ).fetchone()
-                return str(claimed[0]) if claimed and claimed[0] else None
-            row = connection.execute(
-                "SELECT job_id,state_json FROM strategy_jobs WHERE status='queued'"
-                + operation_clause
-                + " ORDER BY created_at,job_id LIMIT 1",
-                operations or [],
+            claimed = connection.execute(
+                "SELECT aquest_claim_strategy_job(?, ?, ?)",
+                [selected_worker, operations or [], now],
             ).fetchone()
-            if row is None:
-                return None
-            job_id = str(row[0])
-            state = _load_object(row[1])
-            # ``claimed_at`` 记下这次认领的时刻；``renewed_at`` 只有在 worker 真的回来说过话
-            # （心跳或进度）才会被填上。stale 回收靠「认领后从未续租」区分"响应丢在网络上"
-            # 的孤儿任务与"跑一半 worker 死了"的任务，前者退回队列，后者照旧判死。
-            state.update(
-                status="running",
-                phase="running",
-                heartbeat_at=now,
-                claimed_at=now,
-                renewed_at=None,
-            )
-            if _optional_float(state.get("started_at")) is None:
-                # 认领时刻就是研究起点：created_at 起算会把排队等 worker 的时间
-                # 也算进任务时长，自动跟踪任务堆在全市场研究后面时能虚高几小时。
-                state["started_at"] = now
-            connection.execute(
-                """
-                UPDATE strategy_jobs
-                SET status = 'running', worker_id = ?, state_json = ?,
-                    heartbeat_at = ?, updated_at = ?
-                WHERE job_id = ? AND status = 'queued'
-                """,
-                [selected_worker, _dump_json(state), now, now, job_id],
-            )
-            return job_id
+            return str(claimed[0]) if claimed and claimed[0] else None
 
     def read_claimed_job(self, job_id: str, worker_id: str) -> dict[str, object]:
         StrategyJobStore._validate_job_id(job_id)
@@ -643,8 +608,7 @@ class DuckDbStrategyJobStore:
             rows = connection.execute(
                 "SELECT job_id, state_json, heartbeat_at FROM strategy_jobs "
                 "WHERE status = 'running' AND heartbeat_at < ? "
-                "ORDER BY created_at, job_id"
-                + (" FOR UPDATE SKIP LOCKED" if self._store.postgres_state_enabled else ""),
+                "ORDER BY created_at, job_id FOR UPDATE SKIP LOCKED",
                 [cutoff],
             ).fetchall()
             for raw_job_id, raw_state, heartbeat_at in rows:
@@ -757,37 +721,16 @@ class DuckDbStrategyJobStore:
         selected_worker = _validate_worker_id(worker_id)
         now = time.time()
         with self._store.state_write_transaction(operation="策略任务进度或心跳") as connection:
-            if self._store.postgres_state_enabled:
-                progress = {
-                    key: value
-                    for key, value in fields.items()
-                    if key not in {"status", "heartbeat_at"}
-                }
-                updated = connection.execute(
-                    "SELECT state_json FROM "
-                    "public.aquest_update_strategy_progress(?, ?, ?::jsonb, ?)",
-                    [job_id, selected_worker, _dump_json(progress), now],
-                ).fetchone()
-                if updated is None:
-                    raise ValueError("策略任务 worker 不匹配或任务已结束")
-                return _load_object(updated[0])
-            row = self._select_state(connection, job_id)
-            if row is None or row[3] != selected_worker or row[1] != "running":
-                raise ValueError("策略任务 worker 不匹配或任务已结束")
-            # 能走到这一行就说明 worker 还活着、并且在做这个任务：把续租痕迹写进状态，
-            # stale 回收据此区分"真的开始跑过"与"认领响应根本没回到 worker"。
-            self._save_state(
-                connection,
-                job_id,
-                row,
-                {**fields, "renewed_at": now},
-                guarded=True,
-            )
-        state = self.read_state(job_id)
-        if state is None:
-            raise ValueError("策略任务不存在")
-        state["heartbeat_at"] = now
-        return state
+            progress = {
+                key: value for key, value in fields.items() if key not in {"status", "heartbeat_at"}
+            }
+            updated = connection.execute(
+                "SELECT state_json FROM aquest_update_strategy_progress(?, ?, ?::jsonb, ?)",
+                [job_id, selected_worker, _dump_json(progress), now],
+            ).fetchone()
+            if updated is None:
+                raise ValueError("策略任务 worker（owner）不匹配或状态已变化，已丢弃本次心跳")
+            return _load_object(updated[0])
 
     def _finish_from_worker(
         self,
@@ -916,7 +859,7 @@ class DuckDbStrategyJobStore:
                 WITH candidates AS (
                     -- 交易日从提交时的 payload 读：那里写的就是这次回放的目标日，而且只有
                     -- 几十字节。早先版本这里解析 result_json（一份约 2 MB、全表 2.58 GB），
-                    -- 线上第一次查询就把 DuckDB 的内存吃爆了（500）。
+                    -- 线上第一次查询就把数据库内存吃爆了（500）。
                     SELECT job_id,
                         TRY_CAST(
                             json_extract_string(request_json, '$.payload.as_of_date') AS DATE
@@ -957,20 +900,19 @@ class DuckDbStrategyJobStore:
 
     def _select_state(
         self,
-        connection: duckdb.DuckDBPyConnection,
+        connection: PostgresStateSession,
         job_id: str,
     ) -> tuple[object, ...] | None:
         row = connection.execute(
             "SELECT state_json, status, cancel_requested, worker_id, operation "
-            "FROM strategy_jobs WHERE job_id = ?"
-            + (" FOR UPDATE" if self._store.postgres_state_enabled else ""),
+            "FROM strategy_jobs WHERE job_id = ? FOR UPDATE",
             [job_id],
         ).fetchone()
         return cast(tuple[object, ...] | None, row)
 
     @staticmethod
     def _save_state(
-        connection: duckdb.DuckDBPyConnection,
+        connection: PostgresStateSession,
         job_id: str,
         row: tuple[object, ...],
         updates: Mapping[str, object],
@@ -1018,7 +960,7 @@ class DuckDbStrategyJobStore:
             raise ValueError("策略任务 owner 或状态已变化，已丢弃本次写入")
 
     @contextmanager
-    def _read_connection(self) -> Iterator[duckdb.DuckDBPyConnection]:
+    def _read_connection(self) -> Iterator[PostgresStateSession]:
         """读策略只有一份：市场库的 `read_session`（只读优先 + 被自己打回就退回读写）。
 
         以前这里只重试、不退路：研究进程占着库时，池表读能退回读写继续服务，而任务
@@ -1029,7 +971,7 @@ class DuckDbStrategyJobStore:
             yield connection
 
     @contextmanager
-    def _transaction(self) -> Iterator[duckdb.DuckDBPyConnection]:
+    def _transaction(self) -> Iterator[PostgresStateSession]:
         with self._store.state_write_transaction() as connection:
             yield connection
 
@@ -1050,9 +992,9 @@ def _load_object(raw: object) -> dict[str, object]:
     try:
         value = json.loads(str(raw))
     except (TypeError, json.JSONDecodeError) as exc:
-        raise ValueError("DuckDB 策略任务 JSON 无效") from exc
+        raise ValueError("策略任务 JSON 无效") from exc
     if not isinstance(value, Mapping):
-        raise ValueError("DuckDB 策略任务 JSON 格式无效")
+        raise ValueError("策略任务 JSON 格式无效")
     return {str(key): cast(object, item) for key, item in value.items()}
 
 
@@ -1107,7 +1049,7 @@ def _pool_history_summary(
     }
 
 
-def _pool_mode_stats(connection: duckdb.DuckDBPyConnection) -> dict[str, object]:
+def _pool_mode_stats(connection: PostgresStateSession) -> dict[str, object]:
     """Summarize recent terminal pool tasks per mode without loading every result blob."""
 
     modes: dict[str, object] = {}
@@ -1328,4 +1270,4 @@ def _validate_worker_id(value: str) -> str:
     return selected
 
 
-__all__ = ["DuckDbStrategyJobStore"]
+__all__ = ["PostgresStrategyJobStore"]

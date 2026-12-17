@@ -6,7 +6,7 @@ import json
 from collections.abc import Mapping
 from datetime import datetime
 
-from .store_base import _DuckDbStoreBase, _now
+from .store_base import _now, _StoreBase
 from .store_history_common import (
     _PRESET_COLUMNS,
     PRESET_NAME_MAX_LENGTH,
@@ -20,7 +20,7 @@ from .store_history_common import (
 
 
 class PresetHistoryMixin:
-    _store: _DuckDbStoreBase
+    _store: _StoreBase
 
     def screen_preset_name_taken(self, name: str, *, exclude_preset_id: str = "") -> bool:
         """Whether a preset name is already used by another record."""

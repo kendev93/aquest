@@ -47,5 +47,5 @@ Windows：
 
 - PostgreSQL 固定与 Docker Compose 一致的 19.x 大版本；跨大版本升级数据目录需要单独迁移，启动器会拒绝直接启动。
 - `desktop/webdist/dist` 是构建时复制的前端产物，不要提交真实内容，只保留 `.gitkeep` 占位。
-- 后端打包强制排除 DuckDB，运行时只走 PostgreSQL。
+- 后端运行时只走 PostgreSQL，schema 由 `aquest.market_data.postgres_schema` 幂等初始化。
 - macOS dmg 的拖拽背景图位于 `packaging/macos/dmg-background.png`，卷图标复用 `AQuest.app/Contents/Resources/AQuest.icns`；`packaging/macos/sign_and_notarize.sh` 会写入 `.background/background.png`、`.VolumeIcon.icns` 与 Finder 布局 `.DS_Store`。无 GUI 的 CI 环境如果 Finder 自动化失败会跳过布局，但仍生成带背景与卷图标的 dmg。

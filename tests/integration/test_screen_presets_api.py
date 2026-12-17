@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from fastapi.testclient import TestClient
 
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 from aquest.screen_presets.service import ScreenPresetService
 from aquest.web.app import create_app
 
@@ -28,14 +28,14 @@ _PAYLOAD = {
 }
 
 
-def _client(store: DuckDbMarketDataStore) -> TestClient:
+def _client(store: MarketDataStore) -> TestClient:
     return TestClient(
         create_app(market_data_store=store, screen_preset_service=ScreenPresetService(store))
     )
 
 
 def test_list_is_empty_before_anything_is_saved(tmp_path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
 
     response = _client(store).get("/api/v1/screen-presets")
 
@@ -44,7 +44,7 @@ def test_list_is_empty_before_anything_is_saved(tmp_path) -> None:
 
 
 def test_create_then_read_returns_the_payload(tmp_path) -> None:
-    client = _client(DuckDbMarketDataStore(tmp_path / "market.duckdb"))
+    client = _client(MarketDataStore(tmp_path / "market-db"))
 
     created = client.post(
         "/api/v1/screen-presets", json={"name": "主力进场低位", "payload": _PAYLOAD}
@@ -60,7 +60,7 @@ def test_create_then_read_returns_the_payload(tmp_path) -> None:
 
 
 def test_duplicate_name_is_rejected_with_422(tmp_path) -> None:
-    client = _client(DuckDbMarketDataStore(tmp_path / "market.duckdb"))
+    client = _client(MarketDataStore(tmp_path / "market-db"))
     client.post("/api/v1/screen-presets", json={"name": "甲", "payload": _PAYLOAD})
 
     response = client.post("/api/v1/screen-presets", json={"name": "甲", "payload": _PAYLOAD})
@@ -70,7 +70,7 @@ def test_duplicate_name_is_rejected_with_422(tmp_path) -> None:
 
 
 def test_invalid_payload_is_clipped_and_reported(tmp_path) -> None:
-    client = _client(DuckDbMarketDataStore(tmp_path / "market.duckdb"))
+    client = _client(MarketDataStore(tmp_path / "market-db"))
 
     created = client.post(
         "/api/v1/screen-presets",
@@ -88,7 +88,7 @@ def test_invalid_payload_is_clipped_and_reported(tmp_path) -> None:
 
 
 def test_rename_and_overwrite(tmp_path) -> None:
-    client = _client(DuckDbMarketDataStore(tmp_path / "market.duckdb"))
+    client = _client(MarketDataStore(tmp_path / "market-db"))
     preset_id = client.post(
         "/api/v1/screen-presets", json={"name": "甲", "payload": _PAYLOAD}
     ).json()["data"]["preset_id"]
@@ -105,7 +105,7 @@ def test_rename_and_overwrite(tmp_path) -> None:
 
 
 def test_updating_a_missing_preset_is_404(tmp_path) -> None:
-    client = _client(DuckDbMarketDataStore(tmp_path / "market.duckdb"))
+    client = _client(MarketDataStore(tmp_path / "market-db"))
 
     response = client.patch("/api/v1/screen-presets/missing", json={"name": "甲"})
 
@@ -113,7 +113,7 @@ def test_updating_a_missing_preset_is_404(tmp_path) -> None:
 
 
 def test_delete_removes_the_preset(tmp_path) -> None:
-    client = _client(DuckDbMarketDataStore(tmp_path / "market.duckdb"))
+    client = _client(MarketDataStore(tmp_path / "market-db"))
     preset_id = client.post(
         "/api/v1/screen-presets", json={"name": "甲", "payload": _PAYLOAD}
     ).json()["data"]["preset_id"]
@@ -125,7 +125,7 @@ def test_delete_removes_the_preset(tmp_path) -> None:
 
 
 def test_empty_name_is_rejected_with_422(tmp_path) -> None:
-    client = _client(DuckDbMarketDataStore(tmp_path / "market.duckdb"))
+    client = _client(MarketDataStore(tmp_path / "market-db"))
 
     response = client.post("/api/v1/screen-presets", json={"name": "  ", "payload": _PAYLOAD})
 

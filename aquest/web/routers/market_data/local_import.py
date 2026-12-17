@@ -6,7 +6,6 @@ from fastapi import APIRouter, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 
 from aquest.market_data.auto_sync import MARKET_SYNC_EXCLUSIVE_GROUP
-from aquest.market_data.legacy_duckdb import duckdb
 from aquest.market_data.local_adapter import detect_vipdoc_roots, host_mount_prefix
 from aquest.market_data.local_import import (
     LocalDayImportCancelled,
@@ -90,7 +89,7 @@ def create_local_import_job(payload: LocalImportRequest, request: Request) -> JS
             raise TaskCancelledError(str(exc)) from exc
         except LocalDayImportError as exc:
             raise TaskUserError(str(exc)) from exc
-        except (MarketDataStoreError, duckdb.Error) as exc:
+        except MarketDataStoreError as exc:
             raise TaskUserError(_storage_error_message(exc)) from exc
         except OSError as exc:
             raise TaskUserError(f"读取本地行情文件失败: {exc}") from exc

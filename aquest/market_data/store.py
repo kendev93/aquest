@@ -1,12 +1,10 @@
-"""Compatibility facade for the embedded DuckDB market-data store."""
+"""PostgreSQL 行情存储门面。"""
 
 from __future__ import annotations
 
-import os
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from datetime import date, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, TypeAlias
 
 import pandas as pd
 
@@ -14,7 +12,7 @@ from .adjustment import CorporateAction
 from .health import DEFAULT_EXAMPLE_LIMIT, HealthReport
 from .models import InstrumentBoard, InstrumentRef, InstrumentType, StockRef
 from .staging import StageMergeReport
-from .store_bars import DuckDbBarsStore
+from .store_bars import BarsStore
 from .store_base import (
     BACKTEST_HISTORY_LIMIT,
     DEFAULT_PRICE_BASIS,
@@ -22,51 +20,20 @@ from .store_base import (
     SCREEN_HISTORY_LIMIT,
     STRATEGY_DISCOVERY_HISTORY_LIMIT,
     MarketDataStoreError,
-    _DuckDbStoreBase,
+    _StoreBase,
     default_data_dir,
     default_database_path,
 )
-from .store_health import DuckDbHealthStore, build_report
+from .store_health import HealthStore, build_report
 from .store_history import (
     STOCK_GROUP_SOURCE_MANUAL,
-    DuckDbHistoryStore,
+    HistoryStore,
 )
-from .store_indicator_cache import DuckDbIndicatorCacheStore
-
-#: 派生指标缓存有两条后端可选：DuckDB（原实现）和独立的 SQLite 文件。
-#: SQLite 落库实测快 22.5 倍、点查快 107 倍，批量读只是持平，所以默认走它；
-#: 留环境变量是为了出问题时能一键退回旧实现，不用改代码重新发版。
-INDICATOR_CACHE_BACKEND_ENV = "INDICATOR_CACHE_BACKEND"
-SQLITE_INDICATOR_CACHE = "sqlite"
-DUCKDB_INDICATOR_CACHE = "duckdb"
-
-if TYPE_CHECKING:
-    from .store_indicator_cache_sqlite import SqliteIndicatorCacheStore
-
-_IndicatorCacheStore: TypeAlias = "DuckDbIndicatorCacheStore | SqliteIndicatorCacheStore"
+from .store_indicator_cache import IndicatorCacheStore
 
 
-def resolve_indicator_cache_backend(requested: str | None = None) -> str:
-    """Pick the derived-cache backend from the explicit argument or the env."""
-
-    raw = requested
-    if raw is None:
-        raw = os.environ.get(INDICATOR_CACHE_BACKEND_ENV) or SQLITE_INDICATOR_CACHE
-    normalized = raw.strip().lower()
-    if normalized not in (SQLITE_INDICATOR_CACHE, DUCKDB_INDICATOR_CACHE):
-        raise ValueError(
-            f"指标缓存后端必须是 {SQLITE_INDICATOR_CACHE} 或 {DUCKDB_INDICATOR_CACHE}，收到 {raw!r}"
-        )
-    return normalized
-
-
-class DuckDbMarketDataStore(_DuckDbStoreBase):
-    """Stable facade over focused DuckDB repositories.
-
-    Callers keep the historical store API while each persistence concern lives
-    in its own repository.  Shared connection, migration, locking, and frame
-    normalization logic remains in :mod:`store_base`.
-    """
+class MarketDataStore(_StoreBase):
+    """面向调用方的稳定存储门面，内部按领域拆分仓储。"""
 
     def __init__(
         self,
@@ -74,47 +41,23 @@ class DuckDbMarketDataStore(_DuckDbStoreBase):
         *,
         read_only: bool = False,
         pool_read_connections: bool = False,
-        indicator_cache_backend: str | None = None,
     ) -> None:
         super().__init__(
             database_path, read_only=read_only, pool_read_connections=pool_read_connections
         )
-        self._bars = DuckDbBarsStore(self)
-        self._history = DuckDbHistoryStore(self)
-        self._health = DuckDbHealthStore(self)
-        self._indicator_cache_backend = (
-            "postgres"
-            if self.postgres_market_enabled
-            else resolve_indicator_cache_backend(indicator_cache_backend)
-        )
-        self._indicator_cache: _IndicatorCacheStore
-        if self._indicator_cache_backend == SQLITE_INDICATOR_CACHE:
-            from .store_indicator_cache_sqlite import SqliteIndicatorCacheStore
-
-            self._indicator_cache = SqliteIndicatorCacheStore(self)
-        else:
-            self._indicator_cache = DuckDbIndicatorCacheStore(self)
+        self._bars = BarsStore(self)
+        self._history = HistoryStore(self)
+        self._health = HealthStore(self)
+        self._indicator_cache = IndicatorCacheStore(self)
 
     @property
     def indicator_cache_backend(self) -> str:
-        """Which backend holds the derived indicator caches."""
+        """派生指标缓存的存储后端，固定为 PostgreSQL。"""
 
-        return self._indicator_cache_backend
-
-    def maintain_indicator_cache(self) -> dict[str, object]:
-        """清理过期指标缓存并回收文件空间；后端不支持维护时返回空。
-
-        SQLite 后端把每天新指纹的缓存都留在文件里（旧指纹永远查不到），启动时清一次、
-        必要时 VACUUM；DuckDB 后端的空间由全库压缩负责，这里不重复做。
-        """
-
-        maintain = getattr(self._indicator_cache, "maintain", None)
-        if not callable(maintain):
-            return {}
-        return dict(maintain())
+        return "postgres"
 
     @property
-    def health(self) -> DuckDbHealthStore:
+    def health(self) -> HealthStore:
         """Read-only health scan over the stored daily bars."""
 
         return self._health
@@ -1203,7 +1146,7 @@ __all__ = [
     "SCREEN_HISTORY_LIMIT",
     "SCHEMA_VERSION",
     "STRATEGY_DISCOVERY_HISTORY_LIMIT",
-    "DuckDbMarketDataStore",
+    "MarketDataStore",
     "MarketDataStoreError",
     "default_data_dir",
     "default_database_path",

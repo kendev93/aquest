@@ -5,15 +5,14 @@ from dataclasses import replace
 from datetime import date
 from pathlib import Path
 
-import duckdb
 import numpy as np
 import pandas as pd
 
 from aquest.formulas.registry import FORMULA_REGISTRY
 from aquest.indicators.cache import IndicatorCache
-from aquest.market_data.adapter import DuckDbMarketDataAdapter
+from aquest.market_data.adapter import StoreMarketDataAdapter
 from aquest.market_data.models import StockRef
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 from aquest.portfolio_backtest.service import PortfolioBacktestService
 from aquest.screening.models import ScreenCondition
 from aquest.screening.rules import RuleGroup
@@ -139,8 +138,8 @@ def test_snapshot_warms_price_scale_values_used_by_conditions(tmp_path: Path) ->
 
     dates = pd.date_range("2024-01-01", periods=100, freq="D")
     close = np.linspace(10.0, 14.0, len(dates))
-    store_path = tmp_path / "market.duckdb"
-    store = DuckDbMarketDataStore(store_path)
+    store_path = tmp_path / "market-db"
+    store = MarketDataStore(store_path)
     store.replace_local_bars(
         "SH",
         "600000",
@@ -171,7 +170,7 @@ def test_snapshot_warms_price_scale_values_used_by_conditions(tmp_path: Path) ->
 
 
 def test_snapshot_window_uses_all_discovery_split_boundaries(tmp_path: Path) -> None:
-    window = snapshot_window(_experiment(tmp_path / "market.duckdb"))
+    window = snapshot_window(_experiment(tmp_path / "market-db"))
 
     assert window.start == date(2024, 1, 1)
     assert window.end == date(2024, 3, 20)
@@ -232,8 +231,8 @@ def test_required_mask_keeps_required_conditions_and_ors_generated_conditions() 
 def test_snapshot_replay_matches_ordinary_portfolio_backtest(tmp_path: Path) -> None:
     dates = pd.date_range("2024-01-01", periods=100, freq="D")
     close = np.linspace(10.0, 14.0, len(dates))
-    store_path = tmp_path / "market.duckdb"
-    store = DuckDbMarketDataStore(store_path)
+    store_path = tmp_path / "market-db"
+    store = MarketDataStore(store_path)
     store.replace_local_bars(
         "SH",
         "600000",
@@ -294,7 +293,7 @@ def test_snapshot_replay_matches_ordinary_portfolio_backtest(tmp_path: Path) -> 
         }
     ).to_config()
     portfolio = PortfolioBacktestService(
-        adapter=DuckDbMarketDataAdapter(store),
+        adapter=StoreMarketDataAdapter(store),
         indicator_cache=IndicatorCache(),
     )
 
@@ -329,8 +328,8 @@ def test_snapshot_replay_matches_ordinary_portfolio_backtest(tmp_path: Path) -> 
 def test_single_security_snapshot_needs_no_ranking_and_matches_direct_run(tmp_path: Path) -> None:
     dates = pd.date_range("2024-01-01", periods=120, freq="D")
     close = 10.0 + np.linspace(0.0, 2.0, len(dates)) + np.sin(np.arange(len(dates)) / 3.0)
-    store_path = tmp_path / "market.duckdb"
-    store = DuckDbMarketDataStore(store_path)
+    store_path = tmp_path / "market-db"
+    store = MarketDataStore(store_path)
     store.replace_local_bars(
         "SH",
         "600000",
@@ -402,7 +401,7 @@ def test_single_security_snapshot_needs_no_ranking_and_matches_direct_run(tmp_pa
         multifidelity_enabled=False,
     )
     config = PortfolioBacktestRequest.model_validate(payload).to_config()
-    portfolio = PortfolioBacktestService(adapter=DuckDbMarketDataAdapter(store))
+    portfolio = PortfolioBacktestService(adapter=StoreMarketDataAdapter(store))
 
     ordinary = portfolio.run(config)
     with build_discovery_snapshot(store, experiment) as snapshot:
@@ -426,7 +425,7 @@ def test_single_security_snapshot_needs_no_ranking_and_matches_direct_run(tmp_pa
 def test_snapshot_reuses_persistent_indicator_cache_on_repeated_builds(tmp_path: Path) -> None:
     dates = pd.date_range("2024-01-01", periods=80, freq="D")
     close = np.linspace(10.0, 14.0, len(dates))
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars(
         "SH",
         "600000",
@@ -552,7 +551,7 @@ def test_snapshot_reuses_persistent_indicator_cache_on_repeated_builds(tmp_path:
 def test_worker_snapshot_can_skip_all_persistent_indicator_cache_io(tmp_path: Path) -> None:
     dates = pd.date_range("2024-01-01", periods=80, freq="D")
     close = np.linspace(10.0, 14.0, len(dates))
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars(
         "SH",
         "600000",
@@ -583,7 +582,7 @@ def test_worker_snapshot_can_skip_all_persistent_indicator_cache_io(tmp_path: Pa
     ) as snapshot:
         assert snapshot.build_metadata["indicator_computed"] > 0
 
-    with duckdb.connect(str(store.database_path), read_only=True) as connection:
+    with store.read_session() as connection:
         row = connection.execute("SELECT COUNT(*) FROM indicator_cache").fetchone()
     assert row == (0,)
 
@@ -591,7 +590,7 @@ def test_worker_snapshot_can_skip_all_persistent_indicator_cache_io(tmp_path: Pa
 def test_snapshot_reuses_base_contexts_for_repeated_candidate_evaluations(tmp_path: Path) -> None:
     dates = pd.date_range("2024-01-01", periods=80, freq="D")
     close = np.linspace(10.0, 14.0, len(dates))
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars(
         "SH",
         "600000",

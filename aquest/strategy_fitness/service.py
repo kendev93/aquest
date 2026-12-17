@@ -19,7 +19,7 @@ from aquest.formulas.common import validate_market_data
 from aquest.formulas.custom import ParsedFormula, parse_formula
 from aquest.formulas.registry import FORMULA_REGISTRY, FormulaRegistry
 from aquest.indicators.cache import IndicatorCache, frame_fingerprint
-from aquest.market_data.adapter import DuckDbMarketDataAdapter
+from aquest.market_data.adapter import StoreMarketDataAdapter
 from aquest.market_data.adjustment import CorporateAction
 from aquest.market_data.day_format import classify_board, classify_instrument
 from aquest.market_data.models import (
@@ -29,7 +29,7 @@ from aquest.market_data.models import (
     StockRef,
 )
 from aquest.market_data.scope import InstrumentScope
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 from aquest.portfolio_backtest.models import PortfolioBacktestReport
 from aquest.portfolio_backtest.service import PortfolioBacktestService
 
@@ -124,7 +124,7 @@ class StrategyFitnessService:
         registry: FormulaRegistry | None = None,
         indicator_cache: IndicatorCache | None = None,
     ) -> None:
-        self._adapter = adapter or DuckDbMarketDataAdapter(DuckDbMarketDataStore())
+        self._adapter = adapter or StoreMarketDataAdapter(MarketDataStore())
         self._registry = registry or FORMULA_REGISTRY
         self._indicator_cache = indicator_cache
 

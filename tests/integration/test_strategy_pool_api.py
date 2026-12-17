@@ -6,12 +6,12 @@ import pytest
 from fastapi.testclient import TestClient
 
 from aquest.backtest.service import BacktestService
-from aquest.market_data.adapter import DuckDbMarketDataAdapter
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.adapter import StoreMarketDataAdapter
+from aquest.market_data.store import MarketDataStore
 from aquest.portfolio_backtest.service import PortfolioBacktestService
-from aquest.strategy_discovery.duckdb_job_store import DuckDbStrategyJobStore
+from aquest.strategy_discovery.postgres_job_store import PostgresStrategyJobStore
 from aquest.strategy_pool.service import MarketStrategyPoolService
-from aquest.strategy_pool.store import FOCUS_LIMIT, DuckDbStrategyPoolStore
+from aquest.strategy_pool.store import FOCUS_LIMIT, StrategyPoolStore
 from aquest.strategy_pool.tracking_store import PoolTrackingStore, encode_snapshot
 from aquest.web.app import create_app
 
@@ -20,14 +20,14 @@ TOKEN = "pool-worker-test-token"
 
 def _store(
     tmp_path, *, tail: tuple[tuple[float, float, float, float], ...] = ()
-) -> DuckDbMarketDataStore:
+) -> MarketDataStore:
     """120 根上涨日线，最后一根砸到止损线以下；``tail`` 用来再追加几根。
 
     风控卖出与规则卖出一样要等下一根开盘成交，所以「触发当日」和「次日成交」是两条
     不同的断言，靠 ``tail`` 把回放终点推到成交那天。
     """
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     close = np.linspace(10.0, 15.0, 120)
     bars = pd.DataFrame(
         {
@@ -383,7 +383,7 @@ def _signal_scan(tmp_path, *, tail: tuple[tuple[float, float, float, float], ...
             }
         ),
     )
-    pool = DuckDbStrategyPoolStore(market_store)
+    pool = StrategyPoolStore(market_store)
     pool.initialize()
     pool.set_manual_override(
         "SH",
@@ -422,7 +422,7 @@ def _signal_scan(tmp_path, *, tail: tuple[tuple[float, float, float, float], ...
             "config": {"stop_loss_pct": 0.05},
         },
     )
-    adapter = DuckDbMarketDataAdapter(market_store)
+    adapter = StoreMarketDataAdapter(market_store)
     service = MarketStrategyPoolService(
         store=market_store,
         adapter=adapter,
@@ -482,7 +482,7 @@ def test_risk_exit_fills_at_the_next_completed_bar_open(tmp_path) -> None:
 
 def test_signal_status_stays_flat_when_simulated_portfolio_holds_the_symbol(tmp_path) -> None:
     market_store = _store(tmp_path)
-    pool = DuckDbStrategyPoolStore(market_store)
+    pool = StrategyPoolStore(market_store)
     pool.initialize()
     pool.set_manual_override(
         "SH",
@@ -510,7 +510,7 @@ def test_signal_status_stays_flat_when_simulated_portfolio_holds_the_symbol(tmp_
             "config": {},
         },
     )
-    adapter = DuckDbMarketDataAdapter(market_store)
+    adapter = StoreMarketDataAdapter(market_store)
     service = MarketStrategyPoolService(
         store=market_store,
         adapter=adapter,
@@ -543,7 +543,7 @@ def test_signal_status_stays_flat_when_simulated_portfolio_holds_the_symbol(tmp_
 
 def test_signal_scan_reports_independent_current_holding(tmp_path) -> None:
     market_store = _store(tmp_path)
-    pool = DuckDbStrategyPoolStore(market_store)
+    pool = StrategyPoolStore(market_store)
     pool.initialize()
     pool.set_manual_override(
         "SH",
@@ -571,7 +571,7 @@ def test_signal_scan_reports_independent_current_holding(tmp_path) -> None:
             "config": {},
         },
     )
-    adapter = DuckDbMarketDataAdapter(market_store)
+    adapter = StoreMarketDataAdapter(market_store)
     service = MarketStrategyPoolService(
         store=market_store,
         adapter=adapter,
@@ -793,7 +793,7 @@ def test_list_shows_the_daily_replayed_metrics_with_their_end_date(tmp_path) -> 
     import json
 
     store = _store(tmp_path)
-    pool = DuckDbStrategyPoolStore(store)
+    pool = StrategyPoolStore(store)
     pool.upsert_automatic(
         market="SH",
         code="600000",
@@ -847,7 +847,7 @@ def test_list_falls_back_to_research_metrics_for_old_summaries(tmp_path) -> None
     import json
 
     store = _store(tmp_path)
-    pool = DuckDbStrategyPoolStore(store)
+    pool = StrategyPoolStore(store)
     pool.upsert_automatic(
         market="SH",
         code="600000",
@@ -886,7 +886,7 @@ def test_worker_can_save_tracking_snapshots_in_one_batch(tmp_path) -> None:
     from aquest.strategy_pool.tracking_store import PoolTrackingStore
 
     store = _store(tmp_path)
-    pool = DuckDbStrategyPoolStore(store)
+    pool = StrategyPoolStore(store)
     for code in ("600000", "600001"):
         pool.upsert_automatic(
             market="SH",
@@ -903,7 +903,7 @@ def test_worker_can_save_tracking_snapshots_in_one_batch(tmp_path) -> None:
             config_fingerprint="y",
             source_job_id="job",
         )
-    jobs = DuckDbStrategyJobStore(store)
+    jobs = PostgresStrategyJobStore(store)
     jobs.create(
         "track-1",
         operation="market_strategy_pool_tracking",
@@ -956,7 +956,7 @@ def test_signal_days_offer_only_the_last_scan_of_each_trading_day(tmp_path) -> N
     """
 
     store = _store(tmp_path)
-    jobs = DuckDbStrategyJobStore(store)
+    jobs = PostgresStrategyJobStore(store)
     days = ("2026-09-14", "2026-09-15", "2026-09-16")
     for index, as_of in enumerate(days, start=1):
         for attempt in (1, 2):
@@ -1007,7 +1007,7 @@ def test_pool_entry_list_carries_only_what_the_table_reads(tmp_path, monkeypatch
         "replayable": True,
         "data_fingerprint": "candidate-data-fingerprint",
     }
-    DuckDbStrategyPoolStore(store).upsert_automatic(
+    StrategyPoolStore(store).upsert_automatic(
         market="SH",
         code="600000",
         name="浦发银行",
@@ -1073,7 +1073,7 @@ def test_pool_detail_lists_versions_without_candidates(tmp_path) -> None:
     """详情下拉只要摘要：历史版本的 candidate_json 留给选中版本的单行接口。"""
 
     store = _store(tmp_path)
-    DuckDbStrategyPoolStore(store).upsert_automatic(
+    StrategyPoolStore(store).upsert_automatic(
         market="SH",
         code="600000",
         name="浦发银行",
@@ -1295,7 +1295,7 @@ def test_single_symbol_initialization_is_deduplicated_by_version(tmp_path) -> No
     """连点「初始化」不能往队列里塞多份同一策略版本的回放。"""
 
     store = _store(tmp_path)
-    pool = DuckDbStrategyPoolStore(store)
+    pool = StrategyPoolStore(store)
     pool.initialize()
     pool.upsert_automatic(
         market="SH",
@@ -1332,10 +1332,10 @@ def test_single_symbol_initialization_is_deduplicated_by_version(tmp_path) -> No
 
 
 def test_pool_entry_batch_rolls_back_when_a_later_entry_is_invalid(tmp_path) -> None:
-    from aquest.strategy_pool.store import DuckDbStrategyPoolStore
+    from aquest.strategy_pool.store import StrategyPoolStore
 
     store = _store(tmp_path)
-    pool = DuckDbStrategyPoolStore(store)
+    pool = StrategyPoolStore(store)
     first = {"market": "SH", "code": "600000"}
     second = {"market": "SZ", "code": "000001"}
     with pytest.raises(ValueError, match="错误状态"):

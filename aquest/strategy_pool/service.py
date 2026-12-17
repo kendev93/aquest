@@ -40,7 +40,7 @@ from aquest.market_data.adjustment import CorporateAction, mark_adjusted
 from aquest.market_data.dates import parse_iso_date
 from aquest.market_data.models import StockRef
 from aquest.market_data.risk_warning import is_risk_warning_symbol
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 from aquest.market_data.store_base import RESEARCH_START, MarketDataStoreError
 from aquest.portfolio_backtest.benchmark import curve_performance
 from aquest.portfolio_backtest.models import HOLDING_RISK_FIELDS, PortfolioBacktestConfig
@@ -83,7 +83,7 @@ from .resources import (
 )
 from .selection import common_calendar_windows, summarize_objective_winners
 from .signal_session import resolve_signal_session
-from .store import DuckDbStrategyPoolStore
+from .store import StrategyPoolStore
 from .tracking_store import PoolTrackingStore
 
 PoolObjective = Literal["annual_return", "sharpe"]
@@ -502,11 +502,11 @@ class MarketStrategyPoolService:
     def __init__(
         self,
         *,
-        store: DuckDbMarketDataStore,
+        store: MarketDataStore,
         adapter: BatchMarketDataAdapter,
         individual_service: IndividualStockResearchService | None = None,
         backtest_service: BacktestService | None = None,
-        pool_store: DuckDbStrategyPoolStore | None = None,
+        pool_store: StrategyPoolStore | None = None,
         portfolio_service: PortfolioBacktestService | None = None,
         individual_service_factory: Callable[[], IndividualStockResearchService] | None = None,
         max_pool_workers: int | None = None,
@@ -2817,7 +2817,7 @@ def _symbol_corporate_actions(
 
     取不到事件就用不复权价：基准算不出来只是少一个参考数，不该把策略研究整个拖垮。
     ``getattr`` 探测是因为 ``BatchMarketDataAdapter`` 协议没声明这个方法——生产注入
-    的 ``DuckDbMarketDataAdapter`` 有，测试替身没有。
+    的 ``StoreMarketDataAdapter`` 有，测试替身没有。
     """
 
     reader = getattr(adapter, "read_corporate_actions", None)

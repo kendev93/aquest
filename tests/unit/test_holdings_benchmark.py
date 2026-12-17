@@ -5,8 +5,8 @@ from datetime import date, datetime
 import pandas as pd
 import pytest
 
-from aquest.market_data.store import DuckDbMarketDataStore
-from aquest.strategy_discovery.duckdb_job_store import DuckDbStrategyJobStore
+from aquest.market_data.store import MarketDataStore
+from aquest.strategy_discovery.postgres_job_store import PostgresStrategyJobStore
 from aquest.strategy_pool.holdings_benchmark import (
     HOLDINGS_BENCHMARK_LABEL,
     holdings_benchmark,
@@ -32,7 +32,7 @@ def _bars(days: list[str], closes: list[float]) -> pd.DataFrame:
 
 
 def _archive(
-    store: DuckDbMarketDataStore,
+    store: MarketDataStore,
     day: str,
     *,
     buys: list[str],
@@ -60,11 +60,11 @@ def _archive(
 
 
 def test_holdings_benchmark_walks_archives_back_from_the_latest_snapshot(tmp_path):
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", _bars(_DAYS, [10.0, 11.0, 12.0, 13.0]))
     store.replace_local_bars("SH", "600001", "stock", _bars(_DAYS, [20.0, 20.0, 22.0, 22.0]))
     store.replace_local_bars("SH", "600002", "stock", _bars(_DAYS, [5.0, 5.0, 5.0, 6.0]))
-    jobs = DuckDbStrategyJobStore(store)
+    jobs = PostgresStrategyJobStore(store)
     job = "anchor"
     jobs.create(
         job,
@@ -111,7 +111,7 @@ def test_holdings_benchmark_walks_archives_back_from_the_latest_snapshot(tmp_pat
 
 
 def test_holdings_benchmark_reads_archived_snapshots_without_scanning_jobs(tmp_path):
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", _bars(_DAYS, [10.0, 11.0, 12.0, 13.0]))
     store.replace_local_bars("SH", "600001", "stock", _bars(_DAYS, [20.0, 20.0, 22.0, 22.0]))
     store.replace_local_bars("SH", "600002", "stock", _bars(_DAYS, [5.0, 5.0, 5.0, 6.0]))
@@ -130,7 +130,7 @@ def test_holdings_benchmark_reads_archived_snapshots_without_scanning_jobs(tmp_p
 
 
 def test_holdings_benchmark_needs_a_snapshot_and_two_dates(tmp_path):
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", _bars(_DAYS, [10.0, 11.0, 12.0, 13.0]))
 
     assert holdings_benchmark(store, objective="annual_return", equity_dates=_DAYS[:1]) is None

@@ -5,8 +5,8 @@ from aquest.backtest.service import BacktestService
 from aquest.indicators.cache import IndicatorCache
 from aquest.individual_research.models import IndividualResearchConfig
 from aquest.individual_research.service import IndividualStockResearchService
-from aquest.market_data.adapter import DuckDbMarketDataAdapter
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.adapter import StoreMarketDataAdapter
+from aquest.market_data.store import MarketDataStore
 from aquest.portfolio_backtest.service import PortfolioBacktestService
 from aquest.screening.models import ScreenCondition
 from aquest.screening.rules import RuleGroup
@@ -14,7 +14,7 @@ from aquest.strategy_discovery.evaluation_budget import EvaluationWorkerBudget
 
 
 def test_parallel_rule_validation_matches_serial_metrics_and_preserves_pair_order(tmp_path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     close = 10 + np.sin(np.arange(140) / 5) + np.arange(140) / 100
     dates = pd.date_range("2020-01-01", periods=140, freq="B")
     store.replace_local_bars(
@@ -34,7 +34,7 @@ def test_parallel_rule_validation_matches_serial_metrics_and_preserves_pair_orde
             }
         ),
     )
-    adapter = DuckDbMarketDataAdapter(store)
+    adapter = StoreMarketDataAdapter(store)
     cache = IndicatorCache(store)
     common = dict(
         adapter=adapter,

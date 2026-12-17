@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from fastapi.testclient import TestClient
 
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 from aquest.research_presets.service import ResearchPresetService
 from aquest.web.app import create_app
 
@@ -23,14 +23,14 @@ _PAYLOAD = {
 }
 
 
-def _client(store: DuckDbMarketDataStore) -> TestClient:
+def _client(store: MarketDataStore) -> TestClient:
     return TestClient(
         create_app(market_data_store=store, research_preset_service=ResearchPresetService(store))
     )
 
 
 def test_list_is_empty_before_anything_is_saved(tmp_path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
 
     response = _client(store).get("/api/v1/research-presets")
 
@@ -39,7 +39,7 @@ def test_list_is_empty_before_anything_is_saved(tmp_path) -> None:
 
 
 def test_create_then_read_returns_the_payload(tmp_path) -> None:
-    client = _client(DuckDbMarketDataStore(tmp_path / "market.duckdb"))
+    client = _client(MarketDataStore(tmp_path / "market-db"))
 
     created = client.post(
         "/api/v1/research-presets", json={"name": "低位进场", "payload": _PAYLOAD}
@@ -54,7 +54,7 @@ def test_create_then_read_returns_the_payload(tmp_path) -> None:
 
 
 def test_duplicate_name_is_rejected_with_422(tmp_path) -> None:
-    client = _client(DuckDbMarketDataStore(tmp_path / "market.duckdb"))
+    client = _client(MarketDataStore(tmp_path / "market-db"))
     client.post("/api/v1/research-presets", json={"name": "甲", "payload": _PAYLOAD})
 
     response = client.post("/api/v1/research-presets", json={"name": "甲", "payload": _PAYLOAD})
@@ -66,7 +66,7 @@ def test_duplicate_name_is_rejected_with_422(tmp_path) -> None:
 def test_unknown_fields_are_rejected_rather_than_clipped(tmp_path) -> None:
     """研究请求的字段互相咬合，裁剪会把整套规则的语义改掉，所以只能拒。"""
 
-    client = _client(DuckDbMarketDataStore(tmp_path / "market.duckdb"))
+    client = _client(MarketDataStore(tmp_path / "market-db"))
 
     response = client.post(
         "/api/v1/research-presets",
@@ -79,7 +79,7 @@ def test_unknown_fields_are_rejected_rather_than_clipped(tmp_path) -> None:
 def test_payload_that_cannot_run_is_rejected(tmp_path) -> None:
     """买卖两侧同时留空的研究请求跑不起来，方案里也不许存。"""
 
-    client = _client(DuckDbMarketDataStore(tmp_path / "market.duckdb"))
+    client = _client(MarketDataStore(tmp_path / "market-db"))
 
     response = client.post(
         "/api/v1/research-presets",
@@ -90,7 +90,7 @@ def test_payload_that_cannot_run_is_rejected(tmp_path) -> None:
 
 
 def test_rename_and_overwrite(tmp_path) -> None:
-    client = _client(DuckDbMarketDataStore(tmp_path / "market.duckdb"))
+    client = _client(MarketDataStore(tmp_path / "market-db"))
     preset_id = client.post(
         "/api/v1/research-presets", json={"name": "甲", "payload": _PAYLOAD}
     ).json()["data"]["preset_id"]
@@ -108,7 +108,7 @@ def test_rename_and_overwrite(tmp_path) -> None:
 
 
 def test_updating_a_missing_preset_is_404(tmp_path) -> None:
-    client = _client(DuckDbMarketDataStore(tmp_path / "market.duckdb"))
+    client = _client(MarketDataStore(tmp_path / "market-db"))
 
     response = client.patch("/api/v1/research-presets/missing", json={"name": "甲"})
 
@@ -116,7 +116,7 @@ def test_updating_a_missing_preset_is_404(tmp_path) -> None:
 
 
 def test_delete_removes_the_preset(tmp_path) -> None:
-    client = _client(DuckDbMarketDataStore(tmp_path / "market.duckdb"))
+    client = _client(MarketDataStore(tmp_path / "market-db"))
     preset_id = client.post(
         "/api/v1/research-presets", json={"name": "甲", "payload": _PAYLOAD}
     ).json()["data"]["preset_id"]
@@ -128,7 +128,7 @@ def test_delete_removes_the_preset(tmp_path) -> None:
 
 
 def test_empty_name_is_rejected_with_422(tmp_path) -> None:
-    client = _client(DuckDbMarketDataStore(tmp_path / "market.duckdb"))
+    client = _client(MarketDataStore(tmp_path / "market-db"))
 
     response = client.post("/api/v1/research-presets", json={"name": "  ", "payload": _PAYLOAD})
 

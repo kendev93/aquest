@@ -9,8 +9,8 @@ from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from typing import Literal, cast
 
-from aquest.market_data.legacy_duckdb import duckdb
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.postgres_state import PostgresStateSession
+from aquest.market_data.store import MarketDataStore
 
 from .tracking_store import PoolTrackingStore, launch_data_date, launch_data_dates
 
@@ -25,10 +25,10 @@ FOCUS_LIMIT = 100
 FOCUS_NAME_MAX_LENGTH = 60
 
 
-class DuckDbStrategyPoolStore:
+class StrategyPoolStore:
     """Store compact winners, hand edits, and per-symbol research status."""
 
-    def __init__(self, store: DuckDbMarketDataStore) -> None:
+    def __init__(self, store: MarketDataStore) -> None:
         self._store = store
 
     def initialize(self) -> None:
@@ -383,7 +383,7 @@ class DuckDbStrategyPoolStore:
         source_job_id: str,
         market_fingerprint: str = "",
         benchmark: Mapping[str, object] | None = None,
-        _connection: duckdb.DuckDBPyConnection | None = None,
+        _connection: PostgresStateSession | None = None,
         _data_date: str | None = None,
     ) -> None:
         _validate_symbol(market, code)
@@ -445,7 +445,7 @@ class DuckDbStrategyPoolStore:
         code: str,
         benchmark: Mapping[str, object],
         *,
-        _connection: duckdb.DuckDBPyConnection | None = None,
+        _connection: PostgresStateSession | None = None,
     ) -> None:
         """Backfill benchmark metrics without rewriting saved strategy choices."""
 
@@ -473,7 +473,7 @@ class DuckDbStrategyPoolStore:
         data_fingerprint: str | None = None,
         market_fingerprint: str | None = None,
         config_fingerprint: str | None = None,
-        _connection: duckdb.DuckDBPyConnection | None = None,
+        _connection: PostgresStateSession | None = None,
         _data_date: str | None = None,
     ) -> None:
         _validate_symbol(market, code)
@@ -543,7 +543,7 @@ class DuckDbStrategyPoolStore:
         entry: Mapping[str, object],
         *,
         source_job_id: str,
-        _connection: duckdb.DuckDBPyConnection | None = None,
+        _connection: PostgresStateSession | None = None,
         _data_date: str | None = None,
     ) -> None:
         if entry.get("reset") is True:
@@ -689,11 +689,11 @@ class DuckDbStrategyPoolStore:
         return dict(candidate) if isinstance(candidate, Mapping) else None
 
     @contextmanager
-    def _read_connection(self) -> Iterator[duckdb.DuckDBPyConnection]:
+    def _read_connection(self) -> Iterator[PostgresStateSession]:
         """读策略只有一份：市场库的 `read_session`（只读优先 + 被自己打回就退回读写）。
 
         这里以前自己决定退路，而任务表的同名方法只重试、不退路——同一个锁压力下
-        一个能读一个硬失败。策略收口到 `store_base` 之后，卫星库不再各自理解 DuckDB
+        一个能读一个硬失败。策略收口到 `store_base` 之后，卫星仓储不再各自理解底层锁
         的锁语义。
         """
 
@@ -701,7 +701,7 @@ class DuckDbStrategyPoolStore:
             yield connection
 
     @contextmanager
-    def _transaction(self) -> Iterator[duckdb.DuckDBPyConnection]:
+    def _transaction(self) -> Iterator[PostgresStateSession]:
         with self._store.state_write_transaction() as connection:
             yield connection
 
@@ -763,4 +763,4 @@ def _validate_objective(objective: str) -> None:
         raise ValueError("策略池优化目标无效")
 
 
-__all__ = ["DuckDbStrategyPoolStore", "Objective"]
+__all__ = ["StrategyPoolStore", "Objective"]

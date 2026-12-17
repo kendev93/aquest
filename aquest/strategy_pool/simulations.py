@@ -16,7 +16,7 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from aquest.backtest.profiles import profile_from_config
-from aquest.market_data.adapter import DuckDbMarketDataAdapter
+from aquest.market_data.adapter import StoreMarketDataAdapter
 from aquest.market_data.benchmark import (
     BENCHMARK_LABEL,
     BENCHMARK_START_DATE,
@@ -25,7 +25,7 @@ from aquest.market_data.benchmark import (
 from aquest.market_data.models import MarketCode
 from aquest.market_data.pool_simulation_schema import ARCHIVE_DDL, SIMULATION_DDL
 from aquest.market_data.risk_warning import is_risk_warning_name
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 from aquest.market_data.store_base import STATE_WRITE_LOCK
 from aquest.market_data.sync_session import shanghai_now
 from aquest.portfolio_backtest.models import PortfolioBacktestConfig
@@ -38,7 +38,7 @@ from .holdings_benchmark import holdings_benchmark
 from .signal_session import EXECUTION_OPEN_TIME, execution_cutoff
 from .simulation_archive import SIGNAL_METRICS, required_rank_version
 from .simulation_metrics import day_return, detail_metrics, series_return
-from .store import DuckDbStrategyPoolStore
+from .store import StrategyPoolStore
 from .tracking_store import dumps
 
 logger = logging.getLogger(__name__)
@@ -418,9 +418,9 @@ def execute_orders(
 
 
 class PoolSimulations:
-    def __init__(self, store: DuckDbMarketDataStore) -> None:
+    def __init__(self, store: MarketDataStore) -> None:
         self.store = store
-        self.adapter = DuckDbMarketDataAdapter(store)
+        self.adapter = StoreMarketDataAdapter(store)
         self.engine = PortfolioBacktestService(adapter=self.adapter)
         self.lock = Lock()
         # 持仓等权基准要反推成员、读整段收盘价；列表每 30 秒轮询一次，按净值日期缓存。
@@ -894,7 +894,7 @@ class PoolSimulations:
         candidates = _fresh_buys(rows)
         if not candidates:
             return candidates
-        settings = DuckDbStrategyPoolStore(self.store).read_research_settings()
+        settings = StrategyPoolStore(self.store).read_research_settings()
         if not (settings or {}).get("exclude_st"):
             return candidates
         names = self.store.instrument_names((row["market"], row["code"]) for row in candidates)

@@ -11,7 +11,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import replace
 
 from aquest.coercion import as_mapping as _mapping
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 
 from .extract import extract_curve, extract_date_range, extract_label, extract_metrics
 from .models import (
@@ -38,7 +38,7 @@ def _text(value: object) -> str | None:
 class HistoryCompareService:
     """Compare archived research runs without rerunning anything."""
 
-    def __init__(self, store: DuckDbMarketDataStore) -> None:
+    def __init__(self, store: MarketDataStore) -> None:
         self._store = store
 
     def candidates(

@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 from aquest.strategy_discovery.replay_service import REPLAY_EVALUATION_WORKERS
 from aquest.strategy_discovery.resources import resolve_discovery_workers
 from aquest.strategy_discovery.service import StrategyDiscoveryService
@@ -117,7 +117,7 @@ class FakePortfolioService:
 
 
 def test_replay_selects_ten_candidates_and_extends_to_latest_local_date(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", _bars())
     portfolio = FakePortfolioService()
     service = StrategyDiscoveryService(portfolio_service=portfolio, store=store)
@@ -168,7 +168,7 @@ def test_real_replay_uses_the_shared_snapshot_process_pool(tmp_path: Path) -> No
             "bar_status": "completed",
         }
     )
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", frame)
     strategy_config = {
         "vipdoc_path": str(tmp_path),

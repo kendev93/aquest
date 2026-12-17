@@ -25,7 +25,7 @@ test('user can browse local instruments and switch chart periods', async ({ page
   // 页面就会进入"有任务在跑"的状态，列表被清空、同步按钮禁用，测试红的还不是自己的代码。
   await page.route('**/api/v1/market-data/jobs/active*', (route) => route.fulfill({ json: { data: [] } }))
   await page.route('**/api/v1/market-data/store', (route) => route.fulfill({ json: { data: {
-    database_path: '/data/market/market.duckdb', schema_version: 1, instrument_count: 2,
+    database_path: '/data/market/aquest-primary', schema_version: 1, instrument_count: 2,
     bar_count: 620, data_start: '2020-01-01', data_end: '2024-12-31',
     last_online_sync_at: null,
   } } }))
@@ -48,7 +48,7 @@ test('user can start a market-data sync', async ({ page }) => {
   let syncRequest: unknown
   await page.route('**/api/v1/market-data/jobs/active*', (route) => route.fulfill({ json: { data: [] } }))
   await page.route('**/api/v1/market-data/store', (route) => route.fulfill({ json: { data: {
-    database_path: '/data/market/market.duckdb', schema_version: 12, instrument_count: 1,
+    database_path: '/data/market/aquest-primary', schema_version: 12, instrument_count: 1,
     bar_count: 100, data_start: '2010-01-01', data_end: '2026-09-10',
     last_online_sync_at: null,
   } } }))
@@ -88,7 +88,7 @@ test('user can see and cancel an active market-data job', async ({ page }) => {
   let cancelReads = 0
   let cancelRequest: unknown
   await page.route('**/api/v1/market-data/store', (route) => route.fulfill({ json: { data: {
-    database_path: '/data/market/market.duckdb', schema_version: 12, instrument_count: 1,
+    database_path: '/data/market/aquest-primary', schema_version: 12, instrument_count: 1,
     bar_count: 100, data_start: '2010-01-01', data_end: '2026-09-10',
     last_online_sync_at: null,
   } } }))
@@ -147,7 +147,7 @@ test('a repair discloses its stages, its cost and the symbols that never got a t
   const base = { description: '行情修复', errors: 0, error: null, worker_count: 8, cancel_requested: false, result: null }
   await page.route('**/api/v1/market-data/jobs/active*', (route) => route.fulfill({ json: { data: [] } }))
   await page.route('**/api/v1/market-data/store', (route) => route.fulfill({ json: { data: {
-    database_path: '/data/market/market.duckdb', schema_version: 12, instrument_count: 2,
+    database_path: '/data/market/aquest-primary', schema_version: 12, instrument_count: 2,
     bar_count: 6180000, data_start: '2015-01-01', data_end: '2026-10-16', last_online_sync_at: null,
   } } }))
   await page.route('**/api/v1/market-data/local/instruments**', (route) => route.fulfill({ json: instruments }))

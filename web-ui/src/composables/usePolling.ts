@@ -162,7 +162,7 @@ export function useBackgroundPoll(
   let timer: number | null = null
   let stopped = false
   // KeepAlive 只会 deactivated，不会 unmount。切走的页面继续 1s/5s 轮询会把
-  // 后端连接和 DuckDB 查询线程一起占着，所以离开时暂停、回来时续上。
+  // 后端连接和数据库连接池一起占着，所以离开时暂停、回来时续上。
   let active = true
 
   function schedule(): void {

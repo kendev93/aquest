@@ -397,7 +397,7 @@ def test_auto_sync_does_not_use_day_files_as_an_online_sync_source(tmp_path) -> 
             return False
 
         def submit_callable(self, *args, **kwargs):
-            raise AssertionError("没有 DuckDB 标的时，自动在线同步不应读取或导入 .day 文件")
+            raise AssertionError("没有 PostgreSQL 标的时，自动在线同步不应读取或导入 .day 文件")
 
     scheduler = AutomaticMarketSyncScheduler(
         store=EmptyStore(),
@@ -415,7 +415,7 @@ def test_auto_sync_submits_one_online_refresh_per_day() -> None:
 
     The same scenario used to be asserted through the running web app, which
     took ~29s because the scheduler polls store status on every tick while
-    holding the DuckDB write lock, starving the sync's own metadata write.
+    holding the PostgreSQL write lock, starving the sync's own metadata write.
     """
 
     today = datetime(2026, 9, 1, 9, 0, tzinfo=SHANGHAI)

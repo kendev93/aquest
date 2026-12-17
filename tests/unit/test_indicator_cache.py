@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-import sqlite3
 import time
 import warnings
 from dataclasses import replace
-from datetime import date, datetime
+from datetime import date
 from pathlib import Path
 from threading import Lock
 
@@ -23,19 +22,9 @@ from aquest.indicators.precompute import (
     PrecomputeCancelledError,
     _year_windows,
 )
-from aquest.market_data.adapter import DuckDbMarketDataAdapter
-from aquest.market_data.store import (
-    DuckDbMarketDataStore,
-    resolve_indicator_cache_backend,
-)
-from aquest.market_data.store_indicator_cache import (
-    DuckDbIndicatorCacheStore,
-    _fingerprint_matches_revision,
-)
-from aquest.market_data.store_indicator_cache_sqlite import (
-    SqliteIndicatorCacheStore,
-    default_indicator_cache_path,
-)
+from aquest.market_data.adapter import StoreMarketDataAdapter
+from aquest.market_data.store import MarketDataStore
+from aquest.market_data.store_indicator_cache import _fingerprint_matches_revision
 from aquest.portfolio_backtest.models import PortfolioBacktestConfig
 from aquest.portfolio_backtest.service import PortfolioBacktestService
 from aquest.screening.engine import ScreenEngine
@@ -44,34 +33,16 @@ from aquest.strategy_fitness.models import StrategyFitnessConfig
 from aquest.strategy_fitness.service import StrategyFitnessService
 
 
-def _cache_rows(store: DuckDbMarketDataStore, sql: str) -> list[tuple[object, ...]]:
-    """查询缓存表本身，不关心当前挂的是 DuckDB 还是 SQLite 后端。
+def _cache_rows(store: MarketDataStore, sql: str) -> list[tuple[object, ...]]:
+    """查询缓存表本身。"""
 
-    两个后端只差在 blob 长度函数名上（``octet_length`` vs ``length``），
-    其余 SQL 完全一致，所以这里做一次替换就能共用断言。
-    """
-
-    backend = store._indicator_cache
-    if isinstance(backend, SqliteIndicatorCacheStore):
-        return backend._query(sql.replace("octet_length", "length"))
     with store._connect(read_only=True) as connection:
         return connection.execute(sql).fetchall()
 
 
-def _cache_row(store: DuckDbMarketDataStore, sql: str) -> tuple[object, ...] | None:
+def _cache_row(store: MarketDataStore, sql: str) -> tuple[object, ...] | None:
     rows = _cache_rows(store, sql)
     return rows[0] if rows else None
-
-
-@pytest.fixture(params=["duckdb", "sqlite"])
-def backend(request: pytest.FixtureRequest) -> str:
-    """让每个持久化用例在两条缓存后端上都跑一遍。
-
-    派生缓存既能留在 DuckDB 也能挪到 SQLite，两条实现必须给出同样的结果；
-    参数化比写两遍断言更能保证它们不会各自漂移。
-    """
-
-    return str(request.param)
 
 
 def _bars(length: int = 80, *, start: str = "2024-01-01") -> pd.DataFrame:
@@ -103,9 +74,8 @@ def _counting_registry(calls: dict[str, int]) -> FormulaRegistry:
 
 def test_persistent_cache_reuses_formula_result_without_recalculating(
     tmp_path: Path,
-    backend: str,
 ) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb", indicator_cache_backend=backend)
+    store = MarketDataStore(tmp_path / "market-db")
     frame = _bars()
     calls: dict[str, int] = {}
     registry = _counting_registry(calls)
@@ -130,9 +100,8 @@ def test_persistent_cache_reuses_formula_result_without_recalculating(
 
 def test_cache_fingerprint_invalidates_after_market_data_changes(
     tmp_path: Path,
-    backend: str,
 ) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb", indicator_cache_backend=backend)
+    store = MarketDataStore(tmp_path / "market-db")
     frame = _bars()
     calls: dict[str, int] = {}
     registry = _counting_registry(calls)
@@ -147,8 +116,8 @@ def test_cache_fingerprint_invalidates_after_market_data_changes(
     assert calls["indicator_three"] == 2
 
 
-def test_formula_version_and_corrupt_payload_are_cache_misses(tmp_path: Path, backend: str) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb", indicator_cache_backend=backend)
+def test_formula_version_and_corrupt_payload_are_cache_misses(tmp_path: Path) -> None:
+    store = MarketDataStore(tmp_path / "market-db")
     frame = _bars()
     calls: dict[str, int] = {}
     version_one = _counting_registry(calls)
@@ -199,10 +168,10 @@ def test_formula_version_and_corrupt_payload_are_cache_misses(tmp_path: Path, ba
     assert calls["indicator_three"] == 3
 
 
-def test_screen_engine_uses_shared_indicator_cache(tmp_path: Path, backend: str) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb", indicator_cache_backend=backend)
+def test_screen_engine_uses_shared_indicator_cache(tmp_path: Path) -> None:
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", _bars())
-    adapter = DuckDbMarketDataAdapter(store)
+    adapter = StoreMarketDataAdapter(store)
     calls: dict[str, int] = {}
     registry = _counting_registry(calls)
     cache = IndicatorCache(store, registry=registry)
@@ -230,11 +199,10 @@ def test_screen_engine_uses_shared_indicator_cache(tmp_path: Path, backend: str)
 
 def test_backtest_and_portfolio_reuse_the_same_persistent_result(
     tmp_path: Path,
-    backend: str,
 ) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb", indicator_cache_backend=backend)
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", _bars(120))
-    adapter = DuckDbMarketDataAdapter(store)
+    adapter = StoreMarketDataAdapter(store)
     calls: dict[str, int] = {}
     registry = _counting_registry(calls)
     cache = IndicatorCache(store, registry=registry)
@@ -281,11 +249,10 @@ def test_backtest_and_portfolio_reuse_the_same_persistent_result(
 
 def test_strategy_fitness_reuses_cached_formula_across_time_windows(
     tmp_path: Path,
-    backend: str,
 ) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb", indicator_cache_backend=backend)
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", _bars(120))
-    adapter = DuckDbMarketDataAdapter(store)
+    adapter = StoreMarketDataAdapter(store)
     calls: dict[str, int] = {}
     registry = _counting_registry(calls)
     cache = IndicatorCache(store, registry=registry)
@@ -322,10 +289,10 @@ def test_strategy_fitness_reuses_cached_formula_across_time_windows(
     assert len(report.results[0].data_fingerprint) == 64
 
 
-def test_precompute_service_materializes_all_builtin_formulas(tmp_path: Path, backend: str) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb", indicator_cache_backend=backend)
+def test_precompute_service_materializes_all_builtin_formulas(tmp_path: Path) -> None:
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", _bars(120))
-    adapter = DuckDbMarketDataAdapter(store)
+    adapter = StoreMarketDataAdapter(store)
     cache = IndicatorCache(store)
 
     report = IndicatorPrecomputeService(adapter=adapter, cache=cache).run(
@@ -350,7 +317,7 @@ def test_precompute_service_materializes_all_builtin_formulas(tmp_path: Path, ba
     assert cold_cache.metrics()["computed"] == 0
 
 
-def test_precompute_offsets_are_history_relative(tmp_path: Path, backend: str) -> None:
+def test_precompute_offsets_are_history_relative(tmp_path: Path) -> None:
     """历史比预计算窗口长时，块偏移必须落在全历史坐标系里。
 
     读取端要求块链的链尾等于 ``instruments.bar_count``（``IndicatorCache._decode_chunks``）。
@@ -358,10 +325,10 @@ def test_precompute_offsets_are_history_relative(tmp_path: Path, backend: str) -
     下一轮预计算自己报 ``cache_hits``，把浪费藏得看不见。
     """
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb", indicator_cache_backend=backend)
+    store = MarketDataStore(tmp_path / "market-db")
     # 2023-01-01 ~ 2024-12-31 共 731 根，只预计算 2024 年：窗口前有 365 根历史。
     store.replace_local_bars("SH", "600000", "stock", _bars(731, start="2023-01-01"))
-    adapter = DuckDbMarketDataAdapter(store)
+    adapter = StoreMarketDataAdapter(store)
 
     report = IndicatorPrecomputeService(adapter=adapter, cache=IndicatorCache(store)).run(
         vipdoc_path=str(tmp_path),
@@ -383,11 +350,10 @@ def test_precompute_offsets_are_history_relative(tmp_path: Path, backend: str) -
 
 def test_precompute_cancellation_during_compute_drains_workers_without_persisting(
     tmp_path: Path,
-    backend: str,
 ) -> None:
     from threading import Event
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb", indicator_cache_backend=backend)
+    store = MarketDataStore(tmp_path / "market-db")
     for code in ("600000", "600001", "600002"):
         store.replace_local_bars("SH", code, "stock", _bars(120))
     cancelled = Event()
@@ -401,7 +367,7 @@ def test_precompute_cancellation_during_compute_drains_workers_without_persistin
 
     registry = FormulaRegistry((replace(definition, calculate=calculate),))
     service = IndicatorPrecomputeService(
-        adapter=DuckDbMarketDataAdapter(store),
+        adapter=StoreMarketDataAdapter(store),
         cache=IndicatorCache(store, registry=registry),
         registry=registry,
     )
@@ -412,10 +378,10 @@ def test_precompute_cancellation_during_compute_drains_workers_without_persistin
     assert _cache_row(store, "SELECT COUNT(*) FROM indicator_cache")[0] == 0
 
 
-def test_cache_persists_one_chunk_per_calendar_year(tmp_path: Path, backend: str) -> None:
+def test_cache_persists_one_chunk_per_calendar_year(tmp_path: Path) -> None:
     """缓存按自然年分块，块之间首尾相接且覆盖整个序列。"""
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb", indicator_cache_backend=backend)
+    store = MarketDataStore(tmp_path / "market-db")
     frame = _bars(800)  # 2024-01-01 起 800 天，跨 2024 / 2025 / 2026 三个自然年
     store.replace_local_bars("SH", "600000", "stock", frame)
     IndicatorCache(store).get_or_compute(
@@ -433,10 +399,10 @@ def test_cache_persists_one_chunk_per_calendar_year(tmp_path: Path, backend: str
     assert cursor == len(frame)
 
 
-def test_window_request_reuses_cache_without_recomputing(tmp_path: Path, backend: str) -> None:
+def test_window_request_reuses_cache_without_recomputing(tmp_path: Path) -> None:
     """请求最近若干根时命中缓存，且不必把整个序列重算一遍。"""
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb", indicator_cache_backend=backend)
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", _bars(800))
     calls: dict[str, int] = {}
     registry = _counting_registry(calls)
@@ -456,10 +422,8 @@ def test_window_request_reuses_cache_without_recomputing(tmp_path: Path, backend
     assert result.data_length == 60
 
 
-def test_partial_request_does_not_persist_or_poison_complete_history(
-    tmp_path: Path, backend: str
-) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb", indicator_cache_backend=backend)
+def test_partial_request_does_not_persist_or_poison_complete_history(tmp_path: Path) -> None:
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", _bars(800))
     full = store.read_bars("SH", "600000")
     partial = full.iloc[-60:].reset_index(drop=True)
@@ -477,10 +441,10 @@ def test_partial_request_does_not_persist_or_poison_complete_history(
     assert sum(int(length) for _, length in rows) == len(full)  # type: ignore[call-overload]
 
 
-def test_partial_poisoned_persistent_entry_is_rejected(tmp_path: Path, backend: str) -> None:
+def test_partial_poisoned_persistent_entry_is_rejected(tmp_path: Path) -> None:
     """Older window writes sharing the full revision are treated as cache misses."""
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb", indicator_cache_backend=backend)
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", _bars(800))
     full = store.read_bars("SH", "600000")
     partial = full.iloc[-60:].reset_index(drop=True)
@@ -506,10 +470,8 @@ def test_partial_poisoned_persistent_entry_is_rejected(tmp_path: Path, backend: 
     ) == len(full)  # type: ignore[call-overload]
 
 
-def test_preload_rejects_poisoned_window_and_accepts_complete_year_chunks(
-    tmp_path: Path, backend: str
-) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb", indicator_cache_backend=backend)
+def test_preload_rejects_poisoned_window_and_accepts_complete_year_chunks(tmp_path: Path) -> None:
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", _bars(800))
     full = store.read_bars("SH", "600000")
     formula_ids = ("indicator_three",)
@@ -544,7 +506,7 @@ def test_preload_rejects_poisoned_window_and_accepts_complete_year_chunks(
     assert calls["indicator_three"] == 2
 
     # A correctly complete annual chunk set still preloads and serves tail windows.
-    store2 = DuckDbMarketDataStore(tmp_path / "complete.duckdb", indicator_cache_backend=backend)
+    store2 = MarketDataStore(tmp_path / "complete-db")
     store2.replace_local_bars("SH", "600000", "stock", full)
     complete_writer = IndicatorCache(store2, registry=registry)
     complete_writer.get_or_compute(full, formula_ids, market="SH", code="600000")
@@ -559,18 +521,22 @@ def test_preload_rejects_poisoned_window_and_accepts_complete_year_chunks(
     assert complete_reader.metrics()["computed"] == 0
 
 
-def test_values_blob_is_persisted_as_float32(tmp_path: Path, backend: str) -> None:
+def test_values_blob_is_persisted_as_float32(tmp_path: Path) -> None:
     """落库用 float32：体积约为 float64 的一半，读回来仍是 float64。"""
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb", indicator_cache_backend=backend)
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", _bars(400))
     cache = IndicatorCache(store)
     frame = store.read_bars("SH", "600000")
     computed = cache.get_or_compute(frame, ("technical",), market="SH", code="600000")["technical"]
 
     columns = len(FORMULA_REGISTRY.formula("technical").value_names)
-    bars, blob_bytes = _cache_row(
-        store, "SELECT SUM(data_length), SUM(octet_length(values_blob)) FROM indicator_cache"
+    bars, blob_bytes = (
+        int(value)
+        for value in _cache_row(
+            store,
+            "SELECT SUM(data_length), SUM(octet_length(values_blob)) FROM indicator_cache",
+        )
     )
     expected_float32 = bars * columns * 4
     # 每块有 .npy 头，留一点余量；关键是明显小于 float64 的两倍体积。
@@ -579,13 +545,13 @@ def test_values_blob_is_persisted_as_float32(tmp_path: Path, backend: str) -> No
     assert np.asarray(next(iter(computed.values.values()))).dtype == np.float64
 
 
-def test_precompute_only_changed_skips_fresh_instruments(tmp_path: Path, backend: str) -> None:
+def test_precompute_only_changed_skips_fresh_instruments(tmp_path: Path) -> None:
     """只补算缓存缺失或过期的标的：第二轮不应重复处理已经算过的。"""
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb", indicator_cache_backend=backend)
+    store = MarketDataStore(tmp_path / "market-db")
     for code in ("600000", "600001"):
         store.replace_local_bars("SH", code, "stock", _bars(400))
-    adapter = DuckDbMarketDataAdapter(store)
+    adapter = StoreMarketDataAdapter(store)
     cache = IndicatorCache(store)
     service = IndicatorPrecomputeService(adapter=adapter, cache=cache)
 
@@ -607,7 +573,6 @@ def test_precompute_only_changed_skips_fresh_instruments(tmp_path: Path, backend
 
 def test_precompute_uses_eight_workers_for_independent_instruments(
     tmp_path: Path,
-    backend: str,
 ) -> None:
     refs = [
         StockRef(
@@ -650,7 +615,6 @@ def test_precompute_uses_eight_workers_for_independent_instruments(
 
 def test_precompute_stitches_yearly_segments_into_full_history(
     tmp_path: Path,
-    backend: str,
 ) -> None:
     """Year-by-year segments must rejoin into one series equal to a full run."""
 
@@ -700,7 +664,7 @@ def test_precompute_stitches_yearly_segments_into_full_history(
         def read_stock(self, _ref):
             return frame
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb", indicator_cache_backend=backend)
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", frame)
     with warnings.catch_warnings():
         warnings.simplefilter("error", DeprecationWarning)
@@ -735,9 +699,8 @@ def test_precompute_stitches_yearly_segments_into_full_history(
 
 def test_custom_formula_cache_is_separated_by_source_and_parameters(
     tmp_path: Path,
-    backend: str,
 ) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb", indicator_cache_backend=backend)
+    store = MarketDataStore(tmp_path / "market-db")
     frame = _bars(120)
     parsed = parse_formula("N:=5; BUY:CROSS(C,REF(C,N)); RANK:MA(C,N);")
     cache = IndicatorCache(store)
@@ -783,9 +746,8 @@ def test_custom_formula_cache_is_separated_by_source_and_parameters(
 
 def test_cache_can_preload_persistent_rows_for_multiple_symbols(
     tmp_path: Path,
-    backend: str,
 ) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb", indicator_cache_backend=backend)
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", _bars(120))
     store.replace_local_bars("SH", "600001", "stock", _bars(120))
     ids = FORMULA_REGISTRY.all_formula_ids()
@@ -848,7 +810,6 @@ def test_year_windows_anchor_on_the_stored_data_not_the_wall_clock() -> None:
 
 def test_replacing_bars_on_the_same_dates_needs_an_explicit_cache_reset(
     tmp_path: Path,
-    backend: str,
 ) -> None:
     """日期不变、数值变了：缓存不会自己察觉，必须靠调用方失效。
 
@@ -859,7 +820,7 @@ def test_replacing_bars_on_the_same_dates_needs_an_explicit_cache_reset(
     调它的原因。
     """
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb", indicator_cache_backend=backend)
+    store = MarketDataStore(tmp_path / "market-db")
     cache = IndicatorCache(store)
     first = _bars(80)
     store.replace_local_bars("SH", "600000", "stock", first)
@@ -878,100 +839,8 @@ def test_replacing_bars_on_the_same_dates_needs_an_explicit_cache_reset(
     assert np.allclose(fresh.values["close"], np.asarray(second["close"], dtype=float))
 
 
-def test_default_indicator_cache_backend_is_sqlite(tmp_path: Path) -> None:
-    """派生缓存默认落在 SQLite：落库快 22.5 倍，批量读只是持平。"""
-
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
-    assert store.indicator_cache_backend == "sqlite"
-    assert isinstance(store._indicator_cache, SqliteIndicatorCacheStore)
-    expected = default_indicator_cache_path(tmp_path / "market.duckdb")
-    assert store._indicator_cache.database_path == expected
-    # 建表是惰性的：构造 store 不该凭空落一个文件，第一次读缓存才建。
-    assert not expected.exists()
-    store.indicator_cache_status()
-    assert expected.exists()
-
-
-def test_backend_can_be_pinned_back_to_duckdb(tmp_path: Path) -> None:
-    """出问题时要能不改代码退回旧实现。"""
-
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb", indicator_cache_backend="duckdb")
-    assert store.indicator_cache_backend == "duckdb"
-    assert isinstance(store._indicator_cache, DuckDbIndicatorCacheStore)
-
-
-def test_unknown_indicator_cache_backend_is_rejected() -> None:
-    """拼错的后端名必须立刻报错，而不是悄悄退回默认值。"""
-
-    with pytest.raises(ValueError, match="sqlite 或 duckdb"):
-        resolve_indicator_cache_backend("postgres")
-
-
-def test_sqlite_rows_carry_real_dates_not_iso_strings(tmp_path: Path) -> None:
-    """SQLite 存的是 ISO 文本，读出来必须还原成 date。
-
-    `_row_ends_at` 现在既认 date 也认字符串，所以这里错了也不会立刻报错——
-    它属于那种「今天能跑、明天加个调用方就静默失效」的坑。和 DuckDB 保持
-    一致的类型，将来任何新代码都拿得到同一形态。
-    """
-
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
-    store.replace_local_bars("SH", "600000", "stock", _bars(80), price_basis="raw")
-    IndicatorCache(store).get_or_compute(
-        store.read_bars("SH", "600000"), ("indicator_three",), market="SH", code="600000"
-    )
-
-    # 库里确实是文本，类型转换发生在读取层。
-    raw = _cache_row(store, "SELECT data_end FROM indicator_cache")
-    assert raw is not None and isinstance(raw[0], str)
-
-    rows = store.read_indicator_cache(
-        market="SH",
-        code="600000",
-        timeframe="daily",
-        price_basis="raw",
-        formula_id="indicator_three",
-        formula_version=FORMULA_REGISTRY.formula("indicator_three").cache_version,
-        data_fingerprint=store.data_revision("SH", "600000") or "",
-    )
-    assert rows
-    assert isinstance(rows[0]["data_end"], date)
-    assert not isinstance(rows[0]["data_end"], str)
-    assert isinstance(rows[0]["computed_at"], datetime)
-
-
-def test_sqlite_backend_reports_status_and_stale_symbols(tmp_path: Path) -> None:
-    """运维用到的 status / stale_symbols 在 SQLite 后端上同样成立。"""
-
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
-    store.replace_local_bars("SH", "600000", "stock", _bars(80), price_basis="raw")
-    IndicatorCache(store).get_or_compute(
-        store.read_bars("SH", "600000"), ("indicator_three",), market="SH", code="600000"
-    )
-
-    status = store.indicator_cache_status()
-    assert status["builtin_entries"] >= 1
-    assert status["bytes"] > 0
-    assert status["latest_computed_at"]
-
-    assert (
-        store.stale_indicator_symbols(
-            {"indicator_three": FORMULA_REGISTRY.formula("indicator_three").cache_version}
-        )
-        == set()
-    )
-    assert store.stale_indicator_symbols(
-        {"technical": FORMULA_REGISTRY.formula("technical").cache_version}
-    ) == {("SH", "600000")}
-
-    removed = store.clear_indicator_caches()
-    assert removed["builtin_entries"] >= 1
-    assert store.indicator_cache_status()["total_entries"] == 0
-
-
 def test_stale_symbols_compare_formula_version_not_just_fingerprint(
     tmp_path: Path,
-    backend: str,
 ) -> None:
     """改了指标口径（bump `cache_version`）而行情没变，标的必须仍算过期。
 
@@ -980,7 +849,7 @@ def test_stale_symbols_compare_formula_version_not_just_fingerprint(
     改完口径的预热白跑。
     """
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb", indicator_cache_backend=backend)
+    store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", _bars(80), price_basis="raw")
     IndicatorCache(store).get_or_compute(
         store.read_bars("SH", "600000"), ("indicator_three",), market="SH", code="600000"
@@ -991,41 +860,6 @@ def test_stale_symbols_compare_formula_version_not_just_fingerprint(
     assert store.stale_indicator_symbols({"indicator_three": f"{current}-next"}) == {
         ("SH", "600000")
     }
-
-
-def test_a_sqlite_outage_degrades_to_computing_instead_of_failing(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """SQLite 后端的锁冲突/表缺失属于派生缓存故障，不能打断同步或回测。
-
-    ``sqlite3.Error`` 不是 ``RuntimeError`` 的子类，只捕 RuntimeError 会让
-    "database is locked" 一路冒到调用方。
-    """
-
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
-    cache = IndicatorCache(store)
-    frame = _bars(80)
-
-    def locked(*_args: object, **_kwargs: object) -> None:
-        raise sqlite3.OperationalError("database is locked")
-
-    monkeypatch.setattr(store._indicator_cache, "write_indicator_caches", locked)
-    monkeypatch.setattr(store._indicator_cache, "read_indicator_caches", locked)
-
-    result = cache.get_or_compute(frame, ("price",), market="SH", code="600000")["price"]
-
-    assert np.allclose(result.values["close"], np.asarray(frame["close"], dtype=float))
-
-    # 自定义公式走另一条读写路径，同样要能降级。
-    custom = cache.get_or_compute_custom(
-        frame,
-        parse_formula("N:=5; BUY:CROSS(C,REF(C,N)); RANK:MA(C,N);"),
-        None,
-        market="SH",
-        code="600000",
-    )
-    assert "custom" in custom
 
 
 def test_fingerprint_matches_revision_across_adjust_version_suffix() -> None:
@@ -1046,201 +880,3 @@ def test_fingerprint_matches_revision_across_adjust_version_suffix() -> None:
     assert not _fingerprint_matches_revision(chunked, f"{revision}~other")
     # 没有块标记的指纹（帧指纹降级路径）不该被误判成命中。
     assert not _fingerprint_matches_revision("unrelated-fingerprint", revision)
-
-
-def test_sqlite_cache_maintenance_prunes_stale_generations_and_vacuums(tmp_path: Path) -> None:
-    """过期指纹的缓存行自动清掉、空页多时回收文件；最新一代与别的标的原样不动。
-
-    写入路径只清「这次重算过」的标的；数据变了却没再被重算的标的会留着旧指纹的行，
-    而旧指纹永远查不到（读取按当前指纹精确匹配）——所以这里按每个分组的指纹判定过期代。
-    同代的各分块各写各的 computed_at，必须整代一起留下。
-    """
-
-    from aquest.market_data.store import DuckDbMarketDataStore
-    from aquest.market_data.store_indicator_cache_sqlite import SqliteIndicatorCacheStore
-
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
-    cache = SqliteIndicatorCacheStore(store, tmp_path / "cache.sqlite")
-    connection = cache._connection()
-    columns = (
-        "market, code, timeframe, price_basis, formula_id, formula_version, "
-        "data_fingerprint, bar_offset, data_start, data_end, data_length, "
-        "values_blob, signals_blob, computed_at"
-    )
-
-    def row(
-        code: str,
-        fingerprint: str,
-        offset: int,
-        computed_at: str,
-        formula_version: str = "v1",
-    ) -> tuple:
-        return (
-            "SH",
-            code,
-            "1d",
-            "raw",
-            "technical.ma5",
-            formula_version,
-            fingerprint,
-            offset,
-            "2015-01-05",
-            "2026-10-19",
-            2065,
-            b"values",
-            b"signals",
-            computed_at,
-        )
-
-    rows = [
-        # 过期代：两块，时间戳相同
-        row("600000", "old", 0, "2026-10-01T00:00:00"),
-        row("600000", "old", 1, "2026-10-01T00:00:00"),
-        # 当前代：三块，每块各写各的 computed_at——只看时间戳会只剩最后一块
-        row("600000", "new", 0, "2026-10-02T00:00:00.100000"),
-        row("600000", "new", 1, "2026-10-02T00:00:00.200000"),
-        row("600000", "new", 2, "2026-10-02T00:00:00.300000"),
-        # 旧公式版本按自己的代判定，不该被新版本连带删掉
-        row("600000", "v2only", 0, "2026-09-01T00:00:00", formula_version="v2"),
-        row("600001", "only", 0, "2026-10-02T00:00:00"),
-    ]
-    connection.executemany(
-        f"INSERT INTO indicator_cache ({columns}) VALUES ({','.join('?' * 14)})", rows
-    )
-
-    stats = cache.maintain(vacuum_min_free_ratio=0.0)
-
-    assert stats["pruned_indicator_cache"] == 2
-    assert stats["vacuumed"] is True
-    # VACUUM 重建的库页写在 WAL 里，维护结束必须截断，否则文件系统上的占用收不回来。
-    assert stats["wal_size_after"] == 0
-    remaining = connection.execute(
-        "SELECT code, formula_version, data_fingerprint, bar_offset FROM indicator_cache "
-        "ORDER BY code, formula_version, data_fingerprint, bar_offset"
-    ).fetchall()
-    assert remaining == [
-        ("600000", "v1", "new", 0),
-        ("600000", "v1", "new", 1),
-        ("600000", "v1", "new", 2),
-        ("600000", "v2", "v2only", 0),
-        ("600001", "v1", "only", 0),
-    ]
-
-    # 再跑一次没有可清的行，也不该出错
-    again = cache.maintain(vacuum_min_free_ratio=0.0)
-    assert again["pruned_indicator_cache"] == 0
-
-
-def test_sqlite_cache_prune_keeps_every_chunk_of_the_current_generation(tmp_path: Path) -> None:
-    """同一条序列按年分块，块的指纹逐块不同；清理必须按行情版本整代保留。
-
-    以前按行指纹挑最新，只会留下最后写的那一块，把同代其它年份全删掉：启动维护后
-    缓存缩水到 1/5，下一次日更整段重算（2026-10-25 实测删 139,031 行、2.8 GB → 495 MB，
-    两天后的日更重算了 175,495 段、18 分钟）。
-    """
-
-    from aquest.market_data.store import DuckDbMarketDataStore
-    from aquest.market_data.store_indicator_cache_sqlite import SqliteIndicatorCacheStore
-
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
-    cache = SqliteIndicatorCacheStore(store, tmp_path / "cache.sqlite")
-    connection = cache._connection()
-    columns = (
-        "market, code, timeframe, price_basis, formula_id, formula_version, "
-        "data_fingerprint, bar_offset, data_start, data_end, data_length, "
-        "values_blob, signals_blob, computed_at"
-    )
-
-    def row(fingerprint: str, offset: int, computed_at: str) -> tuple:
-        return (
-            "SH",
-            "600000",
-            "1d",
-            "raw",
-            "technical.ma5",
-            "v1",
-            fingerprint,
-            offset,
-            "2015-01-05",
-            "2026-10-27",
-            2065,
-            b"values",
-            b"signals",
-            computed_at,
-        )
-
-    rows = [
-        # 当前代：同一行情版本的两块（2025 / 2026），都该留。
-        row("rev2|chunk:aaa", 0, "2026-10-27T00:00:00.100000"),
-        row("rev2|chunk:bbb", 1, "2026-10-27T00:00:00.200000"),
-        # 上一代：两块都该删。
-        row("rev1|chunk:ccc", 0, "2026-10-25T00:00:00"),
-        row("rev1|chunk:ddd", 1, "2026-10-25T00:00:00"),
-    ]
-    connection.executemany(
-        f"INSERT INTO indicator_cache ({columns}) VALUES ({','.join('?' * 14)})", rows
-    )
-
-    stats = cache.prune_stale_generations()
-
-    assert stats["indicator_cache"] == 2
-    remaining = connection.execute(
-        "SELECT data_fingerprint FROM indicator_cache ORDER BY data_fingerprint"
-    ).fetchall()
-    assert remaining == [("rev2|chunk:aaa",), ("rev2|chunk:bbb",)]
-    # 当前代再跑一次不许动。
-    assert cache.prune_stale_generations()["indicator_cache"] == 0
-
-
-def test_sqlite_cache_prune_scales_with_rows(tmp_path: Path) -> None:
-    """清理的工作量必须随行数线性增长。
-
-    早先的写法 ``rowid IN (窗口子查询)`` 被 SQLite 当成关联子查询，对每一行重跑一次
-    全表窗口；5 GB 生产缓存一小时删不完，容器健康检查直接判死。这里用两万行卡住：
-    线性扫描是毫秒级，平方级实现会远超 10 秒。
-    """
-
-    import time
-
-    from aquest.market_data.store import DuckDbMarketDataStore
-    from aquest.market_data.store_indicator_cache_sqlite import SqliteIndicatorCacheStore
-
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
-    cache = SqliteIndicatorCacheStore(store, tmp_path / "cache.sqlite")
-    connection = cache._connection()
-    columns = (
-        "market, code, timeframe, price_basis, formula_id, formula_version, "
-        "data_fingerprint, bar_offset, data_start, data_end, data_length, "
-        "values_blob, signals_blob, computed_at"
-    )
-    rows = []
-    for instrument in range(10_000):
-        code = f"{600000 + instrument}"
-        for generation in ("old", "new"):
-            rows.append(
-                (
-                    "SH",
-                    code,
-                    "1d",
-                    "raw",
-                    "technical.ma5",
-                    "v1",
-                    generation,
-                    0,
-                    "2015-01-05",
-                    "2026-10-19",
-                    2065,
-                    b"x" * 64,
-                    b"y" * 64,
-                    "2026-10-01T00:00:00" if generation == "old" else "2026-10-02T00:00:00",
-                )
-            )
-    connection.executemany(
-        f"INSERT INTO indicator_cache ({columns}) VALUES ({','.join('?' * 14)})", rows
-    )
-
-    started = time.monotonic()
-    stats = cache.prune_stale_generations()
-    elapsed = time.monotonic() - started
-    assert stats["indicator_cache"] == 10_000
-    assert elapsed < 10

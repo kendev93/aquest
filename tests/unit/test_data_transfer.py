@@ -11,7 +11,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from aquest.market_data.store import DuckDbMarketDataStore
+from aquest.market_data.store import MarketDataStore
 from aquest.market_data.store_base import SCHEMA_VERSION, MarketDataStoreError
 from aquest.market_data.store_history import ASSET_TABLES
 from aquest.market_data.transfer import (
@@ -25,7 +25,7 @@ from aquest.market_data.transfer import (
     import_user_assets,
     read_manifest,
 )
-from aquest.strategy_pool.store import DuckDbStrategyPoolStore
+from aquest.strategy_pool.store import StrategyPoolStore
 
 
 def _bars() -> pd.DataFrame:
@@ -43,7 +43,7 @@ def _bars() -> pd.DataFrame:
     )
 
 
-def _seed(store: DuckDbMarketDataStore, tag: str) -> None:
+def _seed(store: MarketDataStore, tag: str) -> None:
     store.replace_local_bars("SH", "600000", "stock", _bars())
     store.save_backtest_history(
         f"bt-{tag}",
@@ -85,7 +85,7 @@ def test_asset_tables_never_include_market_or_cache_data() -> None:
 
 
 def test_export_contains_only_asset_entries(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "src.duckdb")
+    store = MarketDataStore(tmp_path / "src-db")
     _seed(store, "alpha")
 
     summary = export_user_assets(store, tmp_path / "backup.zip")
@@ -98,11 +98,11 @@ def test_export_contains_only_asset_entries(tmp_path: Path) -> None:
 
 
 def test_round_trip_moves_assets_and_leaves_market_data_behind(tmp_path: Path) -> None:
-    source = DuckDbMarketDataStore(tmp_path / "src.duckdb")
+    source = MarketDataStore(tmp_path / "src-db")
     _seed(source, "alpha")
     archive = export_user_assets(source, tmp_path / "backup.zip").path
 
-    target = DuckDbMarketDataStore(tmp_path / "dst.duckdb")
+    target = MarketDataStore(tmp_path / "dst-db")
     summary = import_user_assets(target, archive)
 
     assert summary.imported_total == 1
@@ -116,8 +116,8 @@ def test_round_trip_moves_assets_and_leaves_market_data_behind(tmp_path: Path) -
 def test_round_trip_carries_focus_list(tmp_path: Path) -> None:
     """特别关注是用户逐只勾出来的，重跑研究补不回来，必须随资产一起搬走。"""
 
-    source = DuckDbMarketDataStore(tmp_path / "src.duckdb")
-    pool = DuckDbStrategyPoolStore(source)
+    source = MarketDataStore(tmp_path / "src-db")
+    pool = StrategyPoolStore(source)
     pool.initialize()
     pool.add_focus("SH", "600000", "浦发银行")
     pool.add_focus("SZ", "000001", "平安银行")
@@ -125,29 +125,29 @@ def test_round_trip_carries_focus_list(tmp_path: Path) -> None:
     pool.set_focus_groups("SH", "600000", "浦发银行", ["default", group_id])
     archive = export_user_assets(source, tmp_path / "backup.zip").path
 
-    target = DuckDbMarketDataStore(tmp_path / "dst.duckdb")
+    target = MarketDataStore(tmp_path / "dst-db")
     summary = import_user_assets(target, archive)
 
     assert summary.imported["strategy_pool_focus"] == 2
     assert summary.imported["strategy_pool_focus_groups"] == 1
     assert summary.imported["strategy_pool_focus_members"] == 1
-    assert DuckDbStrategyPoolStore(target).read_focus_groups()[1]["items"][0]["code"] == "600000"
-    assert DuckDbStrategyPoolStore(target).read_focus() == [
+    assert StrategyPoolStore(target).read_focus_groups()[1]["items"][0]["code"] == "600000"
+    assert StrategyPoolStore(target).read_focus() == [
         {"market": "SH", "code": "600000", "name": "浦发银行"},
         {"market": "SZ", "code": "000001", "name": "平安银行"},
     ]
 
 
 def test_focus_group_import_merges_same_name_without_orphans(tmp_path: Path) -> None:
-    source = DuckDbMarketDataStore(tmp_path / "src.duckdb")
-    source_pool = DuckDbStrategyPoolStore(source)
+    source = MarketDataStore(tmp_path / "src-db")
+    source_pool = StrategyPoolStore(source)
     source_pool.initialize()
     source_group = str(source_pool.create_focus_group("银行")["id"])
     source_pool.set_focus_groups("SH", "600000", "浦发银行", [source_group])
     archive = export_user_assets(source, tmp_path / "backup.zip").path
 
-    target = DuckDbMarketDataStore(tmp_path / "dst.duckdb")
-    target_pool = DuckDbStrategyPoolStore(target)
+    target = MarketDataStore(tmp_path / "dst-db")
+    target_pool = StrategyPoolStore(target)
     target_pool.initialize()
     target_group = str(target_pool.create_focus_group("银行")["id"])
     target_pool.set_focus_groups("SZ", "000001", "平安银行", [target_group])
@@ -160,7 +160,7 @@ def test_focus_group_import_merges_same_name_without_orphans(tmp_path: Path) -> 
 
 
 def test_round_trip_keeps_tracking_snapshots_and_trade_costs(tmp_path: Path) -> None:
-    source = DuckDbMarketDataStore(tmp_path / "src.duckdb")
+    source = MarketDataStore(tmp_path / "src-db")
     source.save_strategy(
         "tracked-1", name="追踪策略", request={"end_date": "2026-09-01"}, summary={}
     )
@@ -195,7 +195,7 @@ def test_round_trip_keeps_tracking_snapshots_and_trade_costs(tmp_path: Path) -> 
     )
     archive = export_user_assets(source, tmp_path / "backup.zip").path
 
-    target = DuckDbMarketDataStore(tmp_path / "dst.duckdb")
+    target = MarketDataStore(tmp_path / "dst-db")
     import_user_assets(target, archive)
 
     strategy = target.read_strategy("tracked-1")
@@ -213,11 +213,11 @@ def test_round_trip_keeps_tracking_snapshots_and_trade_costs(tmp_path: Path) -> 
 
 
 def test_importing_the_same_archive_twice_changes_nothing(tmp_path: Path) -> None:
-    source = DuckDbMarketDataStore(tmp_path / "src.duckdb")
+    source = MarketDataStore(tmp_path / "src-db")
     _seed(source, "alpha")
     archive = export_user_assets(source, tmp_path / "backup.zip").path
 
-    target = DuckDbMarketDataStore(tmp_path / "dst.duckdb")
+    target = MarketDataStore(tmp_path / "dst-db")
     first = import_user_assets(target, archive)
     second = import_user_assets(target, archive)
 
@@ -228,11 +228,11 @@ def test_importing_the_same_archive_twice_changes_nothing(tmp_path: Path) -> Non
 
 
 def test_import_merges_rather_than_replaces(tmp_path: Path) -> None:
-    source = DuckDbMarketDataStore(tmp_path / "src.duckdb")
+    source = MarketDataStore(tmp_path / "src-db")
     _seed(source, "alpha")
     archive = export_user_assets(source, tmp_path / "backup.zip").path
 
-    target = DuckDbMarketDataStore(tmp_path / "dst.duckdb")
+    target = MarketDataStore(tmp_path / "dst-db")
     _seed(target, "beta")
     summary = import_user_assets(target, archive)
 
@@ -242,7 +242,7 @@ def test_import_merges_rather_than_replaces(tmp_path: Path) -> None:
 
 
 def test_empty_database_exports_an_empty_but_valid_archive(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "empty.duckdb")
+    store = MarketDataStore(tmp_path / "empty-db")
 
     summary = export_user_assets(store, tmp_path / "backup.zip")
 
@@ -253,7 +253,7 @@ def test_empty_database_exports_an_empty_but_valid_archive(tmp_path: Path) -> No
 def test_export_does_not_leave_a_partial_file_when_it_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "src.duckdb")
+    store = MarketDataStore(tmp_path / "src-db")
     _seed(store, "alpha")
 
     def _boom(_table: str, **_kwargs: object):
@@ -271,7 +271,7 @@ def test_export_does_not_leave_a_partial_file_when_it_fails(
 
 class TestManifest:
     def test_reports_counts_and_source(self, tmp_path: Path) -> None:
-        store = DuckDbMarketDataStore(tmp_path / "src.duckdb")
+        store = MarketDataStore(tmp_path / "src-db")
         _seed(store, "alpha")
         archive = export_user_assets(store, tmp_path / "backup.zip").path
 
@@ -343,20 +343,20 @@ def test_import_rejects_columns_this_schema_does_not_have(tmp_path: Path) -> Non
         )
         bundle.writestr("backtest_history.jsonl", "")
 
-    store = DuckDbMarketDataStore(tmp_path / "dst.duckdb")
+    store = MarketDataStore(tmp_path / "dst-db")
     with pytest.raises(MarketDataStoreError, match="不认识的字段"):
         import_user_assets(store, archive)
 
 
 def test_import_rejects_a_missing_file(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "dst.duckdb")
+    store = MarketDataStore(tmp_path / "dst-db")
 
     with pytest.raises(MarketDataStoreError, match="不存在"):
         import_user_assets(store, tmp_path / "nope.zip")
 
 
 def test_export_rejects_non_asset_tables(tmp_path: Path) -> None:
-    store = DuckDbMarketDataStore(tmp_path / "src.duckdb")
+    store = MarketDataStore(tmp_path / "src-db")
 
     with pytest.raises(MarketDataStoreError, match="不支持的资产表"):
         store.history_table_columns("daily_bars")
@@ -378,7 +378,7 @@ def test_export_rejects_non_asset_tables(tmp_path: Path) -> None:
         (b"\x00\x01", "AAE="),
     ],
 )
-def test_json_default_encodes_duckdb_types(value: object, expected: object) -> None:
+def test_json_default_encodes_postgres_types(value: object, expected: object) -> None:
     assert _json_default(value) == expected
 
 

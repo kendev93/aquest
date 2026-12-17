@@ -92,8 +92,6 @@ func TestBackendEnvContainsRuntimeSettings(t *testing.T) {
 	expectations := []string{
 		"AQUEST_DATA_DIR=" + dataDir,
 		"AQUEST_POSTGRES_STATE_DSN=postgresql://aquest:secret@127.0.0.1:55432/aquest",
-		"AQUEST_POSTGRES_HISTORY_ENABLED=1",
-		"AQUEST_POSTGRES_MARKET_ENABLED=1",
 		"AQUEST_STRATEGY_WORKER_TOKEN_FILE=" + filepath.Join(dataDir, tokenFileName),
 		"AQUEST_STRATEGY_WORKER_TOKEN_AUTOGENERATE=1",
 		"AQUEST_STRATEGY_WORKER_API_URL=" + instance.apiURL(),

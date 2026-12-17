@@ -65,7 +65,7 @@ python scripts/build_desktop.py --output-dir dist/desktop
 - `--unsigned`：强制产出未签名包。
 - `--require-signing`：缺少签名凭据时直接失败（发布流水线使用）。
 - 前端产物会复制到 `desktop/webdist/dist` 并由 Go 启动器嵌入；该目录的真实内容不提交。
-- 后端使用 PyInstaller onedir 打包（排除 DuckDB，运行时只走 PostgreSQL）；PostgreSQL 二进制由 `packaging/desktop/fetch_postgres.py` 按 `postgres-binaries.lock` 下载并校验 SHA-256。
+- 后端使用 PyInstaller onedir 打包，运行时只走 PostgreSQL；PostgreSQL 二进制由 `packaging/desktop/fetch_postgres.py` 按 `postgres-binaries.lock` 下载并校验 SHA-256。
 
 ### 签名环境变量
 

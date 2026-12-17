@@ -287,32 +287,33 @@ def load_bars_csv(path: Path, keys: Iterable[tuple[str, str]]) -> Bars:
     return bars
 
 
-def load_bars_duckdb(
-    database: Path,
+def load_bars_store(
+    database_path: Path | None,
     keys: Sequence[tuple[str, str]],
     start: str,
     end: str,
 ) -> Bars:
-    import duckdb
+    from aquest.market_data.store import MarketDataStore
 
-    connection = duckdb.connect(str(database), read_only=True)
+    store = MarketDataStore(database_path, read_only=True)
     try:
         placeholders = ", ".join("(?, ?)" for _ in keys)
         parameters: list[object] = []
         for market, code in keys:
             parameters.extend([market, code])
-        rows = connection.execute(
-            f"""
-            SELECT market, code, trade_date, open, high, low, close
-            FROM daily_bars
-            WHERE (market, code) IN ({placeholders})
-              AND trade_date BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)
-            ORDER BY market, code, trade_date
-            """,
-            [*parameters, start, end],
-        ).fetchall()
+        with store.read_session() as connection:
+            rows = connection.execute(
+                f"""
+                SELECT market, code, trade_date, open, high, low, close
+                FROM daily_bars
+                WHERE (market, code) IN ({placeholders})
+                  AND trade_date BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)
+                ORDER BY market, code, trade_date
+                """,
+                [*parameters, start, end],
+            ).fetchall()
     finally:
-        connection.close()
+        store.close_postgres_state()
     bars: Bars = {}
     for market, code, trade_date, open_, high, low, close in rows:
         bars.setdefault(_key(market, code), []).append(
@@ -484,7 +485,7 @@ def default_rules() -> list[Rule]:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="模拟最长持仓天数与移动止损对盈亏的影响")
     parser.add_argument("--result-json", help="组合回测结果 JSON（不给则从库里取最新一条）")
-    parser.add_argument("--database", help="行情库路径，容器内默认 /data/market/market.duckdb")
+    parser.add_argument("--database", help="逻辑数据库标识路径（默认使用当前 PostgreSQL 配置）")
     parser.add_argument("--bars", help="日线 CSV（market,code,trade_date,open,high,low,close）")
     parser.add_argument("--request-json", help="回测请求 JSON，用来取真实费率")
     parser.add_argument("--hold-days", help="自定义最长持仓交易日数，逗号分隔")
@@ -497,15 +498,17 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     result_path = args.result_json
     if not result_path:
-        import duckdb
+        from aquest.market_data.store import MarketDataStore
 
-        database = args.database or "/data/market/market.duckdb"
-        connection = duckdb.connect(database, read_only=True)
-        row = connection.execute(
-            "SELECT result_json FROM backtest_history WHERE backtest_type = 'portfolio' "
-            "ORDER BY created_at DESC LIMIT 1"
-        ).fetchone()
-        connection.close()
+        store = MarketDataStore(args.database, read_only=True)
+        try:
+            with store.read_session() as connection:
+                row = connection.execute(
+                    "SELECT result_json FROM backtest_history WHERE backtest_type = 'portfolio' "
+                    "ORDER BY created_at DESC LIMIT 1"
+                ).fetchone()
+        finally:
+            store.close_postgres_state()
         if row is None:
             print("库里没有组合回测历史。")
             return 1
@@ -544,8 +547,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.bars:
         bars = load_bars_csv(Path(args.bars), keys)
     else:
-        database = args.database or "/data/market/market.duckdb"
-        bars = load_bars_duckdb(Path(database), keys, "2000-01-01", "2100-01-01")
+        database = Path(args.database).expanduser() if args.database else None
+        bars = load_bars_store(database, keys, "2000-01-01", "2100-01-01")
     missing = [key for key in keys if key not in bars]
     if missing:
         print(f"行情库里没有这些标的的日线，模拟会跳过：{missing[:10]}")

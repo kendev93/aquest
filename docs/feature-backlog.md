@@ -95,7 +95,7 @@
 | 分段绩效模型 | `StrategyPeriodMetrics`（年化/夏普/回撤/胜率/trades，已带 start_date/end_date）；`build_period_windows` 目前生成的是"近1月/近3月/今年"这类固定窗口，上线日切分需自己构造 `PeriodWindow` |
 | 每日调度 | `market_data/auto_sync.py::AutomaticMarketSyncScheduler`（已挂在收盘后） |
 | **增量重算** | ✅ **引擎已自带**：`simulation.py` 接受 `SimulationCheckpoint`，从上次 `last_date` 恢复 cash/positions/pending 订单/回撤/已出的 equity·trades·states 行继续跑，产出的报告与全量跑一致；带 `data_fingerprint` 校验，历史数据被改写时自动退回全量重跑。**这意味着每日重算成本是 O(新增天数)，不是 O(全历史)** |
-| 重算速度 | 指标缓存刚做完（5344 只 × 5 年，SQLite 后端） |
+| 重算速度 | 指标缓存刚做完（5344 只 × 5 年，PostgreSQL 后端） |
 | 历史存储 | `backtest_history` 表（按 `backtest_type` 区分，加类型不用 bump schema） |
 | 净值/回撤图 | **前端无图表库**，需手写 SVG（已有 `MarketCandlestickChart.vue` 的写法可参考） |
 
@@ -369,7 +369,7 @@ qlib 把 "Checking the health of the data" 作为数据层的独立一节。**�
   时发的那个请求本身，所以校验**直接复用 `ConditionResearchRequest`、非法一律 422**——这与
   筛选方案"白名单裁剪"的做法相反，因为研究配置里 `position_mode` / `fixed_size`、排序指标与
   公式输出互相咬合，悄悄改一个会把整套规则的语义改掉。新表 `research_presets` 独立建
-  （不给 `screen_presets` 加 `kind` 列，DuckDB 加列不支持 NOT NULL / DEFAULT），不 bump
+  （不给 `screen_presets` 加 `kind` 列，避免为稀疏字段改动主表），不 bump
   `SCHEMA_VERSION`，已进 `ASSET_TABLES`。见 §9.19。
 
 - **2026-09-23 第十八次**：**#1 策略追踪补两块：下一交易日计划 + 成交明细分段**。用户拿
@@ -1054,7 +1054,7 @@ SCHEMA_VERSION**——bump 会让每个老库先整库备份一份（4.6GB），
 
 - 用 `CREATE TABLE IF NOT EXISTS`，**不 bump `SCHEMA_VERSION`**（bump 会触发 4.6GB 整库备份，
   而这里没有旧数据要迁移）。
-- **分开建表，而不是给 `screen_presets` 加一个 `kind` 列**：DuckDB 的
+- **分开建表，而不是给 `screen_presets` 加一个 `kind` 列**：早期数据库的
   `ALTER TABLE ADD COLUMN` 不支持 NOT NULL / DEFAULT，加列＝裸列 + UPDATE 回填，比新表麻烦。
 - 已进 `ASSET_TABLES`，否则导出导入会漏。
 - 上限 60 个、名字唯一（改名时排除自己）、覆盖保存不抹 `created_at`。
@@ -1225,14 +1225,14 @@ SCHEMA_VERSION**——bump 会让每个老库先整库备份一份（4.6GB），
 **已修**：三套后台调度（策略跟踪、池跟踪、自动同步）都挂到了 `owns_runner` 下，嵌入方传了执行器
 时不再重复起一套；`save_snapshot` 改走 `write_transaction()`，与批量版 `save_snapshots` 对齐。
 
-**剩余的判据**：真正的「多副本并发写」在这个部署里不会发生——DuckDB 对同一个库只允许一个写进程，
-第二个会直接拿不到写锁；库内的写又都套在进程内写锁上。状态表已拆到独立库（`state.duckdb`，见
+**剩余的判据**：真正的「多副本并发写」在这个部署里不会发生——PostgreSQL 事务与行锁负责并发控制，
+库内的写又都套在进程内写锁上。状态表与行情表统一在同一个 PostgreSQL 数据库中，见
 `docs/architecture.md`），但它同样是单写者，所以 SELECT→INSERT 的唯一约束和 reset 与 upsert 的先后
 仍然不需要补；只有换成多写者存储时才要重新设计。
 
 **附带观察（已核实为误报，2026-10-24）**：`get_or_compute` 只在 `full_history` 时才调
 `_persistent_put_many`，窗口请求既不写内存也不落库
-（`test_partial_request_does_not_persist_or_poison_complete_history`，sqlite/duckdb 两个后端各跑一遍）；
+（`test_partial_request_does_not_persist_or_poison_complete_history`）；
 读路径还会用 `bar_count` 把长度对不上的旧条目判成未命中
 （`test_partial_poisoned_persistent_entry_is_rejected`）。保护从 v0.1.0 起就在，无需改动。
 

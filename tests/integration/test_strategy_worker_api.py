@@ -7,9 +7,9 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 from fastapi.testclient import TestClient
 
-from aquest.market_data.store import DuckDbMarketDataStore
-from aquest.strategy_discovery.duckdb_job_store import DuckDbStrategyJobStore
-from aquest.strategy_pool.store import DuckDbStrategyPoolStore
+from aquest.market_data.store import MarketDataStore
+from aquest.strategy_discovery.postgres_job_store import PostgresStrategyJobStore
+from aquest.strategy_pool.store import StrategyPoolStore
 from aquest.web.app import create_app
 from aquest.web.routers import strategy_worker
 
@@ -18,7 +18,7 @@ TOKEN = "unit-test-worker-token"
 
 def _app(tmp_path, **kwargs):
     return create_app(
-        market_data_store=DuckDbMarketDataStore(tmp_path / "market.duckdb"),
+        market_data_store=MarketDataStore(tmp_path / "market-db"),
         strategy_worker_token=TOKEN,
         auto_sync_enabled=False,
         **kwargs,
@@ -229,7 +229,7 @@ def test_worker_api_still_requires_a_worker_token(tmp_path) -> None:
 
 def test_worker_api_is_unavailable_when_no_token_is_configured(tmp_path) -> None:
     app = create_app(
-        market_data_store=DuckDbMarketDataStore(tmp_path / "market.duckdb"),
+        market_data_store=MarketDataStore(tmp_path / "market-db"),
         auto_sync_enabled=False,
     )
     with TestClient(app) as client:
@@ -298,15 +298,15 @@ def test_research_followup_skips_signal_refresh_after_the_execution_window(
 ) -> None:
     """研究在盘中完成时不再自动刷新信号：上一交易日的执行窗口（次日 09:15）已过。"""
 
-    store = DuckDbMarketDataStore(tmp_path / "market.duckdb")
-    jobs = DuckDbStrategyJobStore(store)
+    store = MarketDataStore(tmp_path / "market-db")
+    jobs = PostgresStrategyJobStore(store)
     jobs.create(
         "research-1",
         operation="market_strategy_pool",
         payload={"mode": "full"},
         description="研究",
     )
-    DuckDbStrategyPoolStore(store).upsert_automatic(
+    StrategyPoolStore(store).upsert_automatic(
         market="SH",
         code="600000",
         name="浦发银行",
