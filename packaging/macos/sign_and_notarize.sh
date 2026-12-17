@@ -185,6 +185,36 @@ MOUNT_POINT=""
 rm -f "$DMG_PATH"
 hdiutil convert "$RW_DMG" -format UDZO -imagekey zlib-level=9 -o "$DMG_PATH" >/dev/null
 
+# 给 dmg 文件本身设置品牌图标（Finder 中看到的是这个图标，而不是通用磁盘映像图标）。
+# 通过 NSWorkspace 写入 FinderInfo/ResourceFork，且必须放在 codesign/公证之前。
+apply_dmg_file_icon() {
+  local icon_path="$APP_ICON"
+  if [ ! -f "$icon_path" ]; then
+    icon_path="$SCRIPT_DIR/../../assets/branding/aquest-mark.png"
+  fi
+  if [ ! -f "$icon_path" ]; then
+    echo "警告：找不到 dmg 图标资源" >&2
+    return 0
+  fi
+  if ! osascript -l JavaScript - "$icon_path" "$DMG_PATH" >/dev/null 2>&1 <<'JS'
+ObjC.import('AppKit');
+function run(argv) {
+  const image = $.NSImage.alloc.initWithContentsOfFile(argv[0]);
+  if (!image || image.isNil()) {
+    throw new Error('无法读取 dmg 图标');
+  }
+  if (!$.NSWorkspace.sharedWorkspace.setIconForFileOptions(image, argv[1], 0)) {
+    throw new Error('无法写入 dmg 图标');
+  }
+}
+JS
+  then
+    echo "警告：设置 dmg 文件图标失败" >&2
+  fi
+}
+
+apply_dmg_file_icon
+
 if [ "$SIGNED" -eq 0 ]; then
   exit 0
 fi
