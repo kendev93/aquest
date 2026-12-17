@@ -1,0 +1,26 @@
+AQuest __VERSION__（Windows 解压即用版）
+
+【运行方式】
+1. 将整个压缩包解压到任意可写目录（不要在压缩包内直接双击运行）。
+2. 双击 AQuest.exe。首次启动会自动初始化本机 PostgreSQL 数据库，随后自动打开浏览器。
+3. 托盘图标常驻；右键托盘图标可以选择“打开 AQuest”“打开数据目录”“打开日志目录”和“退出 AQuest”。
+
+【退出】
+关闭浏览器不会停止服务。需要彻底退出时，请右键托盘图标选择“退出 AQuest”，
+启动器会按 worker → 后端 → PostgreSQL 的顺序停止全部进程。
+
+【数据位置】
+默认数据目录：%LOCALAPPDATA%\Aquest
+包含 config.json、pgdata/、logs/、strategy-worker-token 与 cache/。
+替换解压目录或升级程序不会删除该数据目录。
+
+【升级】
+退出 AQuest 后，将新版本 zip 解压覆盖程序目录（或解压到新目录后替换），
+用户数据目录保持不变。
+
+【卸载】
+退出 AQuest 后删除 AQuest 程序目录即可；如需清理数据，再删除 %LOCALAPPDATA%\Aquest。
+
+【说明】
+- 服务只监听 127.0.0.1，不向局域网或公网开放。
+- 若启动失败，请查看数据目录下的 logs 文件夹。

@@ -1,0 +1,16 @@
+{
+  "version": "19.0.0",
+  "source": "io.zonky.test.postgres embedded-postgres-binaries",
+  "artifacts": {
+    "darwin-arm64": {
+      "artifact": "embedded-postgres-binaries-darwin-arm64v8",
+      "filename": "embedded-postgres-binaries-darwin-arm64v8-19.0.0.jar",
+      "sha256": "b1792b1bf3a8e36bd245e14095cdabb34eae93d8fe55e27a2d44938846efe1e7"
+    },
+    "windows-x64": {
+      "artifact": "embedded-postgres-binaries-windows-amd64",
+      "filename": "embedded-postgres-binaries-windows-amd64-19.0.0.jar",
+      "sha256": "538f61803fb19e959f57831af9e81102ba0e41f782387cfc60a8e55e2fec1bb1"
+    }
+  }
+}
