@@ -53,3 +53,11 @@ strategy-worker-token
 !.env.example
 
 .work-summary-state.json
+
+# 桌面端构建产物与嵌入前端的生成副本（只保留占位文件，真实 dist 由构建脚本复制）
+desktop/bin/
+desktop/desktop
+desktop/desktop.exe
+!desktop/webdist/dist/
+desktop/webdist/dist/*
+!desktop/webdist/dist/.gitkeep
