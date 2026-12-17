@@ -18,14 +18,15 @@ python3 -m pip install -e ".[dev,catalog]"
 `pip install -e .` 会注册统一的 `aquest` 命令（定义见 `pyproject.toml` 的 `[project.scripts]`），按子命令启动：
 
 ~~~text
-aquest server              启动 FastAPI backend
-aquest worker              启动 strategy-worker
-aquest export [-o 目标]    导出用户资产备份
-aquest import <zip>        合并导入用户资产备份
-aquest manifest <zip>      查看备份内容，不写入
+aquest serve           启动 FastAPI backend（兼容旧写法 server）
+aquest worker          启动 strategy-worker
+aquest init-db         初始化或校验 PostgreSQL 表结构
+aquest export [-o 目标] 导出用户资产备份
+aquest import <zip>    合并导入用户资产备份
+aquest manifest <zip>  查看备份内容，不写入
 ~~~
 
-不带子命令时等同于 `server`，旧的 `--host/--port` 调用方式继续可用。开发时也可以直接用 uvicorn 起热重载服务：
+不带子命令时等同于 `serve`，旧的 `--host/--port` 调用方式继续可用。开发时也可以直接用 uvicorn 起热重载服务：
 
 ~~~bash
 uvicorn aquest.web.app:app --reload --host 127.0.0.1 --port 8123
@@ -54,6 +55,15 @@ npm run build
 ~~~
 
 前端由 `Dockerfile` 的 node 构建阶段编出 `web-ui/dist`，运行时容器内的 nginx 提供静态文件并把 `/api` 代理到同容器的 uvicorn(8123)；本地开发直接 `npm run dev`，走 Vite 的代理配置即可。
+
+## 桌面端打包（macOS / Windows）
+
+面向最终用户的桌面端产物不依赖 Docker、Python、Node 或系统 PostgreSQL：
+
+- macOS：`AQuest-<version>-macos-arm64.dmg`（内含 `AQuest.app`）。
+- Windows：`AQuest-<version>-windows-x64.zip`（解压即用，双击 `AQuest.exe`）。
+
+统一构建入口为 `scripts/build_desktop.py`，打包配置在 `packaging/desktop/`，使用说明与签名环境变量见 [桌面端分发](desktop-distribution.md)。
 
 ## 发布前检查
 

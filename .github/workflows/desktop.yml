@@ -1,0 +1,191 @@
+name: 发布桌面端
+
+# 推送 v* 标签或手动触发时，在 macOS arm64 与 Windows x64 上分别构建桌面端产物：
+# - macOS：AQuest-<version>-macos-arm64.dmg（内含 AQuest.app）
+# - Windows：AQuest-<version>-windows-x64.zip（解压即用，内含 AQuest.exe）
+# 配置了签名 secrets 时自动签名/公证，否则产出带 -unsigned 后缀的包。
+# 标签构建完成后把产物上传到同一 tag 的 GitHub Release。
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # 通过 env 传递事件上下文，避免直接把 ${{ }} 拼进 shell（防脚本注入）。
+  REF_NAME: ${{ github.ref_name }}
+  EVENT_NAME: ${{ github.event_name }}
+
+jobs:
+  macos:
+    name: 构建 macOS 产物
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+
+      # 镜像里的 Python 版本就是 CI 实际验证的版本；桌面包也使用同一版本。
+      - name: 读取镜像的 Python 版本
+        id: python-version
+        run: |
+          version=$(sed -n 's|^FROM python:\([0-9][0-9.]*\).*|\1|p' Dockerfile | head -1)
+          case "$version" in
+            [0-9]*.[0-9]*) ;;
+            *)
+              echo "没能从 Dockerfile 读出 python 版本，得到：[$version]" >&2
+              exit 1
+              ;;
+          esac
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ steps.python-version.outputs.version }}
+
+      - name: 读取镜像的 Node 大版本
+        id: node-major
+        run: |
+          major=$(sed -n 's/^FROM node:\([0-9][0-9]*\)[.-].*/\1/p' Dockerfile | head -1)
+          case "$major" in
+            ''|*[!0-9]*)
+              echo "没能从 Dockerfile 读出 Node 主版本，得到：[$major]" >&2
+              exit 1
+              ;;
+          esac
+          printf 'major=%s\n' "$major" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ steps.node-major.outputs.major }}
+          cache: npm
+          cache-dependency-path: web-ui/package-lock.json
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: desktop/go.mod
+          cache-dependency-path: desktop/go.sum
+
+      - name: 安装 Python 运行依赖与打包工具
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --require-hashes -r requirements.txt
+          python -m pip install -r packaging/desktop/requirements-build.txt
+          python -m pip check
+
+      - name: 运行 Go 启动器测试
+        run: cd desktop && go test ./...
+
+      - name: 构建桌面端产物
+        env:
+          # 未配置时为空字符串，构建脚本会产出 -unsigned 包并继续。
+          AQUEST_SIGN_IDENTITY: ${{ secrets.AQUEST_SIGN_IDENTITY }}
+          AQUEST_NOTARY_PROFILE: ${{ secrets.AQUEST_NOTARY_PROFILE }}
+          AQUEST_APPLE_ID: ${{ secrets.AQUEST_APPLE_ID }}
+          AQUEST_APPLE_TEAM_ID: ${{ secrets.AQUEST_APPLE_TEAM_ID }}
+          AQUEST_APPLE_APP_PASSWORD: ${{ secrets.AQUEST_APPLE_APP_PASSWORD }}
+        run: python scripts/build_desktop.py --output-dir dist/desktop
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: desktop-macos
+          path: dist/desktop/*
+          if-no-files-found: error
+
+  windows:
+    name: 构建 Windows 产物
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: 读取镜像的 Python 版本
+        id: python-version
+        shell: bash
+        run: |
+          version=$(sed -n 's|^FROM python:\([0-9][0-9.]*\).*|\1|p' Dockerfile | head -1)
+          case "$version" in
+            [0-9]*.[0-9]*) ;;
+            *)
+              echo "没能从 Dockerfile 读出 python 版本，得到：[$version]" >&2
+              exit 1
+              ;;
+          esac
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ steps.python-version.outputs.version }}
+
+      - name: 读取镜像的 Node 大版本
+        id: node-major
+        shell: bash
+        run: |
+          major=$(sed -n 's/^FROM node:\([0-9][0-9]*\)[.-].*/\1/p' Dockerfile | head -1)
+          case "$major" in
+            ''|*[!0-9]*)
+              echo "没能从 Dockerfile 读出 Node 主版本，得到：[$major]" >&2
+              exit 1
+              ;;
+          esac
+          printf 'major=%s\n' "$major" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ steps.node-major.outputs.major }}
+          cache: npm
+          cache-dependency-path: web-ui/package-lock.json
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: desktop/go.mod
+          cache-dependency-path: desktop/go.sum
+
+      - name: 安装 Python 运行依赖与打包工具
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --require-hashes -r requirements.txt
+          python -m pip install -r packaging/desktop/requirements-build.txt
+          python -m pip check
+
+      - name: 运行 Go 启动器测试
+        run: cd desktop && go test ./...
+
+      - name: 构建桌面端产物
+        env:
+          AQUEST_WINDOWS_CERT_PFX: ${{ secrets.AQUEST_WINDOWS_CERT_PFX }}
+          AQUEST_WINDOWS_CERT_PASSWORD: ${{ secrets.AQUEST_WINDOWS_CERT_PASSWORD }}
+          AQUEST_WINDOWS_CERT_THUMBPRINT: ${{ secrets.AQUEST_WINDOWS_CERT_THUMBPRINT }}
+        run: python scripts/build_desktop.py --output-dir dist/desktop
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: desktop-windows
+          path: dist/desktop/*
+          if-no-files-found: error
+
+  release:
+    name: 上传桌面端到 Release
+    runs-on: ubuntu-24.04
+    needs: [macos, windows]
+    if: github.event_name == 'push'
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: /tmp/artifacts
+          merge-multiple: true
+
+      - name: 上传产物
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          # 镜像发布流水线也会在同一 tag 创建 Release，等待它出现后再追加桌面产物。
+          for _ in $(seq 1 30); do
+            if gh release view "$REF_NAME" >/dev/null 2>&1; then
+              break
+            fi
+            sleep 10
+          done
+          if ! gh release view "$REF_NAME" >/dev/null 2>&1; then
+            gh release create "$REF_NAME" --title "$REF_NAME" --generate-notes
+          fi
+          gh release upload "$REF_NAME" /tmp/artifacts/* --clobber

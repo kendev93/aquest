@@ -107,6 +107,15 @@ sh scripts/start.sh
 
 首次配置：`cp .env.example .env` 后按需修改（端口、并发数等都在里面）；部署细节、数据目录、备份恢复、行情数据源与通达信导入见 [docs/standalone-deployment.md](docs/standalone-deployment.md)。
 
+### 桌面端（macOS / Windows）
+
+不想安装 Docker、Python 或 PostgreSQL 时，可以直接下载桌面端产物：
+
+- macOS：`AQuest-<version>-macos-arm64.dmg`（拖入「应用程序」后双击运行）；
+- Windows：`AQuest-<version>-windows-x64.zip`（解压后双击 `AQuest.exe`）。
+
+桌面端已内置前端、后端、策略 worker 与 PostgreSQL，启动后自动打开浏览器，数据保存在用户目录。使用方式、数据目录、退出与构建说明见 [docs/desktop-distribution.md](docs/desktop-distribution.md)。
+
 ## 文档
 
 | 文档 | 内容 |

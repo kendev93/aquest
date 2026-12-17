@@ -98,6 +98,16 @@ def read_version(override: str | None) -> str:
     return version
 
 
+def npm_command(npm: str, *args: str) -> list[str]:
+    """构造可在 Windows 上直接执行的 npm 命令。"""
+
+    # Windows 上 npm 实际是 npm.cmd，CreateProcess 不能直接执行批处理文件，
+    # 需要经过 cmd.exe；否则 subprocess 会报 WinError 193。
+    if os.name == "nt":
+        return ["cmd.exe", "/c", npm, *args]
+    return [npm, *args]
+
+
 def build_frontend(skip: bool) -> None:
     """构建 Vue 前端并把产物复制到 desktop/webdist/dist 供 Go 嵌入。"""
 
@@ -106,8 +116,8 @@ def build_frontend(skip: bool) -> None:
         if not npm:
             raise SystemExit("找不到 npm，请先安装 Node.js 并确保 npm 在 PATH 中")
         if not (WEB_UI_DIR / "node_modules").is_dir():
-            run([npm, "ci"], cwd=WEB_UI_DIR)
-        run([npm, "run", "build"], cwd=WEB_UI_DIR)
+            run(npm_command(npm, "ci"), cwd=WEB_UI_DIR)
+        run(npm_command(npm, "run", "build"), cwd=WEB_UI_DIR)
 
     dist = WEB_UI_DIR / "dist"
     if not (dist / "index.html").is_file():
@@ -412,8 +422,8 @@ def package_windows(
         for path in sorted(stage.rglob("*")):
             if path.is_dir():
                 continue
-            relative = path.relative_to(stage)
-            zf.write(path, arcname=str(Path("AQuest") / relative))
+            relative = path.relative_to(stage).as_posix()
+            zf.write(path, arcname=f"AQuest/{relative}")
     return archive_path
 
 
