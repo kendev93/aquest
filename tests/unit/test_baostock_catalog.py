@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import subprocess
+import sys
+from datetime import date
 
 import pandas as pd
 import pytest
@@ -82,6 +84,30 @@ def test_the_trade_date_is_passed_through_to_the_backend() -> None:
 def test_a_non_positive_timeout_is_rejected() -> None:
     with pytest.raises(ValueError, match="大于 0"):
         fetch_all_securities(timeout=0, runner=lambda _day, _timeout: _SAMPLE)
+
+
+def test_frozen_runtime_reenters_executable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """冻结后不能用 ``python -c``，目录查询同样走同一个 exe 的隐藏子命令。"""
+
+    seen: dict[str, list[str]] = {}
+
+    def fake_run(command: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        seen["command"] = command
+        return subprocess.CompletedProcess(
+            args=command,
+            returncode=0,
+            stdout=_SAMPLE,
+            stderr="",
+        )
+
+    monkeypatch.setattr(catalog_module, "baostock_available", lambda: True)
+    monkeypatch.setattr(catalog_module.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(catalog_module.subprocess, "run", fake_run)
+
+    frame = fetch_all_securities(trade_date=date(2026, 9, 18))
+
+    assert seen["command"] == [sys.executable, "_baostock-child", "catalog", "2026-09-18"]
+    assert len(frame) == 5
 
 
 def test_a_hung_query_becomes_a_retryable_error(monkeypatch: pytest.MonkeyPatch) -> None:

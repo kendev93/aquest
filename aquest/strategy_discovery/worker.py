@@ -17,6 +17,7 @@ from threading import Event, Thread, get_ident
 from typing import Literal, Protocol, cast
 
 from aquest.errors import error_reason
+from aquest.runtime_control import install_stdin_control
 
 # BLAS/OpenMP 线程池默认按可见 CPU 数展开；研究负载里几乎没有它们能加速的运算，
 # 却足以让单个 worker 占满整机 CPU（多开股票并发反而互相踩踏）。numpy 首次导入
@@ -748,6 +749,9 @@ def main() -> None:
     store = DuckDbMarketDataStore(read_only=True)
     market_adapter = DuckDbMarketDataAdapter(store, cache_stock_reads=True)
     stop_event = Event()
+    # 桌面启动器通过 stdin 管道发送退出命令；管道关闭说明启动器已异常退出，
+    # 同样把 stop_event 置位，避免 worker 变成孤儿进程继续轮询。
+    install_stdin_control(stop_event.set)
 
     def stop(_signum: int, _frame: object) -> None:
         stop_event.set()

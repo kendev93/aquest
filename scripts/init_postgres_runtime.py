@@ -8,16 +8,33 @@ from pathlib import Path
 from urllib.parse import quote
 
 import psycopg
-from export_postgres_market import (
-    MARKET_TABLES,
-    OPERATION_TABLES,
-    write_market_schema,
-)
-from export_postgres_tracking import TABLES, write_state_schema
-from postgres_history_schema import HISTORY_TABLES
+
+if __package__:
+    from .export_postgres_market import (
+        MARKET_TABLES,
+        OPERATION_TABLES,
+        write_market_schema,
+    )
+    from .export_postgres_tracking import TABLES, write_state_schema
+    from .postgres_history_schema import HISTORY_TABLES
+else:
+    from export_postgres_market import (
+        MARKET_TABLES,
+        OPERATION_TABLES,
+        write_market_schema,
+    )
+    from export_postgres_tracking import TABLES, write_state_schema
+    from postgres_history_schema import HISTORY_TABLES
 
 
-def main() -> None:
+def initialize_postgres_runtime() -> None:
+    """在已连接的 PostgreSQL 上创建或校验运行时表结构。
+
+    已存在完整表集合时直接返回；检测到旧 DuckDB 文件或部分迁移时拒绝继续，
+    避免把半初始化状态当成正常启动。桌面启动器、``aquest init-db`` 和容器
+    启动命令都复用本函数。
+    """
+
     dsn = os.getenv("AQUEST_POSTGRES_STATE_DSN")
     if not dsn:
         secret = Path("/run/aquest-db/password").read_text(encoding="utf-8").strip()
@@ -43,6 +60,12 @@ def main() -> None:
         write_state_schema(None, schema)
         write_market_schema(None, schema, include_history=True, include_runtime=True)
         connection.execute(schema.getvalue())
+
+
+def main() -> None:
+    """脚本入口：直接执行 ``python scripts/init_postgres_runtime.py`` 时使用。"""
+
+    initialize_postgres_runtime()
 
 
 if __name__ == "__main__":

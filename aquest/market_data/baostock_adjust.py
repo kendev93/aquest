@@ -156,9 +156,15 @@ def baostock_available() -> bool:
 def _run_child(requests: Sequence[tuple[str, str, str]], timeout: float) -> str:
     if not baostock_available():
         raise BaostockAdjustUnavailable("未安装可选依赖 baostock，无法查询复权因子")
+    # 冻结成可执行文件后 sys.executable 是打包后的 exe，不能再执行 ``-c`` 源码；
+    # 改走同一个 exe 的隐藏子命令，由它在进程内执行 _CHILD_SCRIPT。
+    if getattr(sys, "frozen", False):
+        command = [sys.executable, "_baostock-child", "adjust"]
+    else:
+        command = [sys.executable, "-c", _CHILD_SCRIPT]
     try:
         completed = subprocess.run(
-            [sys.executable, "-c", _CHILD_SCRIPT],
+            command,
             input=json.dumps(list(requests)),
             capture_output=True,
             text=True,

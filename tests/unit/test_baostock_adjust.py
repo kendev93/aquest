@@ -152,6 +152,30 @@ def test_child_output_is_bare_json(tmp_path: Path) -> None:
     assert parsed == {"SZ|002713|2025-12-30": pytest.approx(1.3514)}
 
 
+def test_frozen_runtime_reenters_executable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """冻结后不能用 ``python -c``，必须通过同一个 exe 的隐藏子命令启动子进程。"""
+
+    seen: dict[str, list[str]] = {}
+
+    def fake_run(command: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        seen["command"] = command
+        return subprocess.CompletedProcess(
+            args=command,
+            returncode=0,
+            stdout=json.dumps({"SZ|002713|2025-12-30": 1.3514}),
+            stderr="",
+        )
+
+    monkeypatch.setattr(module, "baostock_available", lambda: True)
+    monkeypatch.setattr(module.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(module.subprocess, "run", fake_run)
+
+    answers = fetch_adjust_factors([KEY])
+
+    assert seen["command"] == [sys.executable, "_baostock-child", "adjust"]
+    assert answers == {KEY: pytest.approx(1.3514)}
+
+
 def test_login_failure_surfaces_as_unavailable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

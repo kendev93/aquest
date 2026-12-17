@@ -159,9 +159,15 @@ def fetch_all_securities(
 def _run_child(day: str, timeout: float) -> str:
     if not baostock_available():
         raise BaostockUnavailable("未安装可选依赖 baostock，无法使用该证券目录源")
+    # 冻结成可执行文件后 sys.executable 是打包后的 exe，不能再执行 ``-c`` 源码；
+    # 改走同一个 exe 的隐藏子命令，由它在进程内执行 _CHILD_SCRIPT。
+    if getattr(sys, "frozen", False):
+        command = [sys.executable, "_baostock-child", "catalog", day]
+    else:
+        command = [sys.executable, "-c", _CHILD_SCRIPT, day]
     try:
         completed = subprocess.run(
-            [sys.executable, "-c", _CHILD_SCRIPT, day],
+            command,
             capture_output=True,
             text=True,
             timeout=timeout,
