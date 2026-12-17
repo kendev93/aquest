@@ -53,8 +53,8 @@ func (m *postgresManager) binary(name string) string {
 }
 
 // env 构造 PostgreSQL 工具的运行环境。
-func (m *postgresManager) env(includePassword bool) []string {
-	env := make([]string, 0, 6)
+func (m *postgresManager) env() []string {
+	env := make([]string, 0, 4)
 	pathValue := m.binDir
 	if current := os.Getenv("PATH"); current != "" {
 		pathValue += string(os.PathListSeparator) + current
@@ -75,9 +75,6 @@ func (m *postgresManager) env(includePassword bool) []string {
 			value += ":" + current
 		}
 		env = append(env, "LD_LIBRARY_PATH="+value)
-	}
-	if includePassword && m.password != "" {
-		env = append(env, "PGPASSWORD="+m.password)
 	}
 	return env
 }
@@ -126,9 +123,23 @@ func (m *postgresManager) initialize(ctx context.Context) error {
 		"--auth-local=trust",
 		"--encoding=UTF8",
 		"--no-locale",
-	}, m.env(false), 2*time.Minute)
+	}, m.env(), 2*time.Minute)
 	if err != nil {
 		return fmt.Errorf("初始化 PostgreSQL 失败: %w%s", err, outputSuffix(output))
+	}
+
+	// 内嵌包只携带服务端二进制，没有 psql/createdb。初始化完成后用单用户模式
+	// 创建业务库 aquest，避免在启动阶段额外依赖客户端工具。
+	output, err = runCommandWithInput(
+		ctx,
+		m.binary("postgres"),
+		[]string{"--single", "-D", m.pgDataDir, "postgres"},
+		m.env(),
+		60*time.Second,
+		"CREATE DATABASE aquest;\n",
+	)
+	if err != nil {
+		return fmt.Errorf("创建 aquest 数据库失败: %w%s", err, outputSuffix(output))
 	}
 	return nil
 }
@@ -142,7 +153,7 @@ func (m *postgresManager) checkExistingVersion(ctx context.Context, existing str
 		ctx,
 		m.binary("postgres"),
 		[]string{"--version"},
-		m.env(false),
+		m.env(),
 		10*time.Second,
 	)
 	if err != nil {
@@ -200,7 +211,7 @@ func (m *postgresManager) start(ctx context.Context) error {
 			"-p", strconv.Itoa(m.port),
 			"-h", "127.0.0.1",
 		},
-		env:     m.env(false),
+		env:     m.env(),
 		logPath: logPath,
 	})
 	if err != nil {
@@ -218,10 +229,6 @@ func (m *postgresManager) start(ctx context.Context) error {
 			return fmt.Errorf("PostgreSQL 启动后立即退出，详见 %s", logPath)
 		}
 		if m.isReady(ctx) {
-			if err := m.ensureDatabase(ctx); err != nil {
-				_ = m.stop()
-				return err
-			}
 			return nil
 		}
 		select {
@@ -260,61 +267,28 @@ func (m *postgresManager) reuseExisting(ctx context.Context) bool {
 	return m.isReady(ctx)
 }
 
-// isReady 通过 pg_isready 检查 PostgreSQL 是否接受连接。
+// isReady 检查 postmaster 存活且本地 TCP 端口可连接。
+//
+// 内嵌 PostgreSQL 不包含 pg_isready，因此用 pg_ctl status 校验进程状态，
+// 再用一次 TCP 连接确认已经在监听 127.0.0.1 的专用端口。
 func (m *postgresManager) isReady(ctx context.Context) bool {
-	_, err := runCommand(
+	connection, err := net.DialTimeout(
+		"tcp",
+		net.JoinHostPort("127.0.0.1", strconv.Itoa(m.port)),
+		500*time.Millisecond,
+	)
+	if err != nil {
+		return false
+	}
+	_ = connection.Close()
+	_, err = runCommand(
 		ctx,
-		m.binary("pg_isready"),
-		[]string{
-			"-h", "127.0.0.1",
-			"-p", strconv.Itoa(m.port),
-			"-U", "aquest",
-			"-d", "postgres",
-		},
-		m.env(false),
+		m.binary("pg_ctl"),
+		[]string{"status", "-D", m.pgDataDir},
+		m.env(),
 		5*time.Second,
 	)
 	return err == nil
-}
-
-// ensureDatabase 保证 aquest 数据库存在。
-func (m *postgresManager) ensureDatabase(ctx context.Context) error {
-	output, err := runCommand(
-		ctx,
-		m.binary("psql"),
-		[]string{
-			"-X",
-			"-q",
-			"-h", "127.0.0.1",
-			"-p", strconv.Itoa(m.port),
-			"-U", "aquest",
-			"-d", "postgres",
-			"-tAc", "SELECT 1 FROM pg_database WHERE datname='aquest'",
-		},
-		m.env(true),
-		15*time.Second,
-	)
-	if err != nil {
-		return fmt.Errorf("检查 aquest 数据库失败: %w", err)
-	}
-	if strings.TrimSpace(output) == "1" {
-		return nil
-	}
-	if _, err := runCommand(
-		ctx,
-		m.binary("createdb"),
-		[]string{
-			"-h", "127.0.0.1",
-			"-p", strconv.Itoa(m.port),
-			"-U", "aquest",
-			"aquest",
-		},
-		m.env(true),
-		30*time.Second,
-	); err != nil {
-		return fmt.Errorf("创建 aquest 数据库失败: %w", err)
-	}
-	return nil
 }
 
 // dsn 返回后端与 worker 使用的本地 PostgreSQL 连接串。
@@ -348,7 +322,7 @@ func (m *postgresManager) stop() error {
 		ctx,
 		m.binary("pg_ctl"),
 		[]string{"-D", m.pgDataDir, "stop", "-m", "fast"},
-		m.env(false),
+		m.env(),
 		30*time.Second,
 	)
 	if err != nil {

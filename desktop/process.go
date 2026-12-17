@@ -167,6 +167,18 @@ func runCommand(
 	env []string,
 	timeout time.Duration,
 ) (string, error) {
+	return runCommandWithInput(ctx, executable, args, env, timeout, "")
+}
+
+// runCommandWithInput 执行一次性命令，可选地把 input 写入标准输入。
+func runCommandWithInput(
+	ctx context.Context,
+	executable string,
+	args []string,
+	env []string,
+	timeout time.Duration,
+	input string,
+) (string, error) {
 	commandCtx := ctx
 	var cancel context.CancelFunc
 	if timeout > 0 {
@@ -176,6 +188,9 @@ func runCommand(
 
 	cmd := exec.CommandContext(commandCtx, executable, args...)
 	cmd.Env = append(os.Environ(), env...)
+	if input != "" {
+		cmd.Stdin = strings.NewReader(input)
+	}
 	configureCommand(cmd)
 	output, err := cmd.CombinedOutput()
 	text := string(output)
