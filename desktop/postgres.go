@@ -122,9 +122,9 @@ func (m *postgresManager) initialize(ctx context.Context) error {
 	stagingData := filepath.Join(stagingDir, "data")
 	m.logf("首次运行：初始化 PostgreSQL 数据目录 %s", m.pgDataDir)
 	output, err := runCommand(ctx, m.binary("initdb"), []string{
-		"-D", stagingData,
+		"-D", shortPathArg(stagingData),
 		"-U", "aquest",
-		"--pwfile", passwordPath,
+		"--pwfile", shortPathArg(passwordPath),
 		"--auth-host=scram-sha-256",
 		"--auth-local=trust",
 		"--encoding=UTF8",
@@ -200,7 +200,7 @@ func (m *postgresManager) start(ctx context.Context) error {
 		name:       "postgres",
 		executable: m.binary("postgres"),
 		args: []string{
-			"-D", m.pgDataDir,
+			"-D", shortPathArg(m.pgDataDir),
 			"-p", strconv.Itoa(m.port),
 			"-h", "127.0.0.1",
 		},
@@ -251,7 +251,10 @@ func (m *postgresManager) reuseExisting(ctx context.Context) bool {
 		return false
 	}
 	if runtime.GOOS == "windows" {
-		if !strings.EqualFold(filepath.Clean(runningDir), filepath.Clean(m.pgDataDir)) {
+		// postmaster.pid 记录的是启动时传入的 8.3 短路径，需要与原始路径和转换后的路径都做比较。
+		cleaned := filepath.Clean(runningDir)
+		if !strings.EqualFold(cleaned, filepath.Clean(m.pgDataDir)) &&
+			!strings.EqualFold(cleaned, filepath.Clean(shortPathArg(m.pgDataDir))) {
 			return false
 		}
 	} else if filepath.Clean(runningDir) != filepath.Clean(m.pgDataDir) {
@@ -277,7 +280,7 @@ func (m *postgresManager) isReady(ctx context.Context) bool {
 	_, err = runCommand(
 		ctx,
 		m.binary("pg_ctl"),
-		[]string{"status", "-D", m.pgDataDir},
+		[]string{"status", "-D", shortPathArg(m.pgDataDir)},
 		m.env(),
 		5*time.Second,
 	)
@@ -314,7 +317,7 @@ func (m *postgresManager) stop() error {
 	output, err := runCommand(
 		ctx,
 		m.binary("pg_ctl"),
-		[]string{"-D", m.pgDataDir, "stop", "-m", "fast"},
+		[]string{"-D", shortPathArg(m.pgDataDir), "stop", "-m", "fast"},
 		m.env(),
 		30*time.Second,
 	)

@@ -32,3 +32,8 @@ func (h *platformHandle) killTree() {
 
 // close Unix 下没有额外的系统句柄需要释放。
 func (h *platformHandle) close() {}
+
+// shortPathArg 非 Windows 平台直接返回原路径。
+func shortPathArg(path string) string {
+	return path
+}

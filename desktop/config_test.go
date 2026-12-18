@@ -201,6 +201,36 @@ func TestPostgresDSNEscapesPassword(t *testing.T) {
 	}
 }
 
+func TestShortPathArgResolvesNonASCIIPaths(t *testing.T) {
+	base := filepath.Join(t.TempDir(), "测试 data")
+	if err := os.MkdirAll(base, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	passwordPath := filepath.Join(base, "pg-pass-1")
+	if err := os.WriteFile(passwordPath, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	got := shortPathArg(passwordPath)
+	if payload, err := os.ReadFile(got); err != nil || string(payload) != "secret" {
+		t.Fatalf("短路径应能读取原文件: %q %v", got, err)
+	}
+
+	// initdb 要创建的多级目录尚不存在，短路径应转换已存在的祖先并保留剩余片段。
+	staging := filepath.Join(base, "pgdata-init", "data")
+	converted := shortPathArg(staging)
+	if !strings.HasSuffix(converted, filepath.Join("pgdata-init", "data")) {
+		t.Fatalf("未创建目录的短路径后缀不正确: %q", converted)
+	}
+	if runtime.GOOS == "windows" {
+		for _, r := range converted {
+			if r > 127 {
+				t.Fatalf("Windows 短路径应只包含 ASCII 字符: %q", converted)
+			}
+		}
+	}
+}
+
 func TestExeSuffix(t *testing.T) {
 	suffix := exeSuffix()
 	if suffix != "" && suffix != ".exe" {
