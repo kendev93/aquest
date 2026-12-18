@@ -110,7 +110,7 @@ fi
 
 mkdir -p "$MOUNT_POINT/.background"
 cp "$BACKGROUND_IMAGE" "$MOUNT_POINT/.background/background.png"
-# 如果系统里已经挂载了同名卷，hdiutil 会把新卷命名为 "AQuest 0.4.4 1"，
+# 如果系统里已经挂载了同名卷，hdiutil 会把新卷命名为 "AQuest 0.5.0 1"，
 # Finder 脚本必须使用实际挂载卷名，否则会操作到旧卷上。
 MOUNTED_VOLUME_NAME=$(basename -- "$MOUNT_POINT")
 

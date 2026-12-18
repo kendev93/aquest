@@ -415,7 +415,7 @@ def create_app(
     app = FastAPI(
         title="AQuest",
         description="基于项目自有 PostgreSQL 行情仓库的指标筛选、组合与回测 API",
-        version="0.4.4",
+        version="0.5.0",
         lifespan=lifespan,
     )
     app.state.screen_job_runner = selected_runner
