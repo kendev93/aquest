@@ -103,13 +103,31 @@ func (m *postgresManager) startElevatedPostgres(ctx context.Context, logPath str
 	if err := logFile.Close(); err != nil {
 		return true, err
 	}
-	_, err = runCommand(ctx, m.binary("pg_ctl"), []string{
+	controlLog, err := os.OpenFile(filepath.Join(filepath.Dir(logPath), "pg_ctl.log"),
+		os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return true, err
+	}
+	defer controlLog.Close()
+
+	startCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(startCtx, m.binary("pg_ctl"),
 		"start", "-D", shortPathArg(m.pgDataDir), "-l", shortPathArg(logPath),
 		"-o", fmt.Sprintf("-h 127.0.0.1 -p %d", m.port), "-w", "-t", "30",
-	}, m.env(), 35*time.Second)
-	if err != nil {
+	)
+	cmd.Env = append(os.Environ(), m.env()...)
+	// PostgreSQL can inherit pg_ctl's output handles on Windows. A file lets
+	// Wait return when pg_ctl exits, even while the database remains running.
+	cmd.Stdout = controlLog
+	cmd.Stderr = controlLog
+	configureCommand(cmd)
+	if err := cmd.Run(); err != nil {
 		_ = m.stop()
-		return true, err
+		if startCtx.Err() != nil {
+			err = startCtx.Err()
+		}
+		return true, fmt.Errorf("pg_ctl 启动 PostgreSQL 失败，详见 %s: %w", controlLog.Name(), err)
 	}
 	pidFile, err := os.ReadFile(filepath.Join(m.pgDataDir, "postmaster.pid"))
 	if err == nil {
