@@ -1,0 +1,150 @@
+"""Exercise a packaged desktop runtime without opening a browser."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+import zipfile
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from urllib.parse import quote
+from urllib.request import urlopen
+
+from aquest.market_data.store import MarketDataStore
+from aquest.strategy_discovery.postgres_job_store import PostgresStrategyJobStore
+
+
+@contextmanager
+def package_executable(archive: Path, root: Path) -> Iterator[Path]:
+    if archive.suffix == ".zip":
+        with zipfile.ZipFile(archive) as package:
+            package.extractall(root)
+        yield root / "AQuest" / "AQuest.exe"
+    else:
+        mount = root / "mounted"
+        subprocess.run(
+            [
+                "hdiutil",
+                "attach",
+                str(archive),
+                "-readonly",
+                "-nobrowse",
+                "-mountpoint",
+                str(mount),
+            ],
+            check=True,
+        )
+        try:
+            yield mount / "AQuest.app" / "Contents" / "MacOS" / "AQuest"
+        finally:
+            subprocess.run(["hdiutil", "detach", str(mount)], check=True)
+
+
+@contextmanager
+def running_app(executable: Path, data: Path) -> Iterator[dict[str, int]]:
+    process = subprocess.Popen(
+        [str(executable), "--headless", "--data-dir", str(data)], stdin=subprocess.PIPE
+    )
+    try:
+        deadline = time.monotonic() + 180
+        while time.monotonic() < deadline:
+            if process.poll() is not None:
+                raise RuntimeError(f"桌面程序提前退出：{process.returncode}")
+            try:
+                config = json.loads((data / "config.json").read_text(encoding="utf-8"))
+                base = f"http://127.0.0.1:{config['web_port']}"
+                with urlopen(f"{base}/readyz", timeout=2) as response:
+                    if response.status == 200:
+                        break
+            except (OSError, ValueError, KeyError):
+                pass
+            time.sleep(0.5)
+        else:
+            raise TimeoutError("桌面程序未就绪")
+        with urlopen(f"{base}/aquest", timeout=5) as response:
+            if b"<html" not in response.read().lower():
+                raise RuntimeError("前端静态入口无效")
+        yield config
+    finally:
+        assert process.stdin is not None
+        process.stdin.close()
+        try:
+            if process.wait(timeout=60):
+                raise RuntimeError(f"桌面程序退出失败：{process.returncode}")
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+            raise
+
+
+def verify(executable: Path, data: Path) -> None:
+    job_id = uuid.uuid4().hex
+    with running_app(executable, data) as config:
+        password = quote((data / "postgres-password").read_text().strip(), safe="")
+        os.environ["AQUEST_POSTGRES_STATE_DSN"] = (
+            f"postgresql://aquest:{password}@127.0.0.1:{config['postgres_port']}/aquest"
+        )
+        market = MarketDataStore()
+        try:
+            store = PostgresStrategyJobStore(market)
+            # 故意提供无效任务，用稳定的错误结果验证 worker 领取、分发和上报，
+            # 无需从网络下载行情。
+            store.create(job_id, operation="discovery", payload={}, description="桌面包验证")
+            deadline = time.monotonic() + 60
+            while time.monotonic() < deadline:
+                state = store.read_state(job_id) or {}
+                if state.get("status") == "failed":
+                    if "策略实验请求内容无效" not in str(state.get("error")):
+                        raise RuntimeError(f"worker 返回了意外错误：{state}")
+                    break
+                time.sleep(0.5)
+            else:
+                raise TimeoutError("worker 未完成验证任务")
+        finally:
+            market.close_postgres_state()
+
+    for key in ("web_port", "api_port", "postgres_port"):
+        with socket.socket() as listener:
+            if listener.connect_ex(("127.0.0.1", config[key])) == 0:
+                raise RuntimeError(f"退出后端口仍在监听：{config[key]}")
+
+    with running_app(executable, data) as restarted:
+        if restarted != config:
+            raise RuntimeError("重启后配置发生变化")
+        market = MarketDataStore()
+        try:
+            state = PostgresStrategyJobStore(market).read_state(job_id) or {}
+            if state.get("status") != "failed":
+                raise RuntimeError("重启后验证任务未保留")
+        finally:
+            market.close_postgres_state()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", type=Path)
+    args = parser.parse_args()
+    suffix = "*.zip" if sys.platform == "win32" else "*.dmg"
+    (archive,) = args.directory.glob(suffix)
+    with tempfile.TemporaryDirectory(prefix="aquest-desktop-") as temporary:
+        root = Path(temporary)
+        data = root / "测试 data"
+        try:
+            with package_executable(archive.resolve(), root) as executable:
+                verify(executable, data)
+        except Exception:
+            for log in sorted((data / "logs").glob("*.log")):
+                print(f"\n{log.name}\n{log.read_text(encoding='utf-8', errors='replace')[-8000:]}")
+            raise
+
+
+if __name__ == "__main__":
+    main()

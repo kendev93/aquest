@@ -84,7 +84,6 @@
 ### 变更
 
 - **Docker 部署默认使用 PostgreSQL 19**：行情、指标缓存、策略状态、模拟盘和用户历史统一存储。全新安装由 Compose 自动初始化；应用镜像移除 DuckDB 依赖和 SQLite 缓存实现。
-- **0.3.0 升级**：拉取新应用镜像后运行一次 `./scripts/switch_postgres.sh --full`，脚本通过同版本迁移镜像停写、备份并导入旧库。已在 PostgreSQL 中的策略状态会保留，旧指标缓存按需重建。之后沿用普通 Compose 启动。
 
 ### 新增
 

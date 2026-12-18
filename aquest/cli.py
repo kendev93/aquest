@@ -33,7 +33,8 @@ def _build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--reload", action="store_true")
 
     subparsers.add_parser("worker", help="启动策略 worker")
-    subparsers.add_parser("init-db", help="初始化 PostgreSQL 数据库结构")
+    init_db = subparsers.add_parser("init-db", help="初始化 PostgreSQL 数据库结构")
+    init_db.add_argument("--create-database", action="store_true")
 
     # 冻结可执行文件内部使用：冻结后 sys.executable 是打包后的 exe，
     # 无法再用 ``python -c`` 启动 baostock 短命子进程，只能重新进入自身。
@@ -90,12 +91,15 @@ def _run_worker() -> None:
     worker_main()
 
 
-def _run_init_db() -> None:
+def _run_init_db(*, create_database: bool = False) -> None:
     """创建或校验 PostgreSQL 运行所需表结构。"""
 
     from scripts.init_postgres_runtime import initialize_postgres_runtime
 
-    initialize_postgres_runtime()
+    if create_database:
+        initialize_postgres_runtime(create_database=True)
+    else:
+        initialize_postgres_runtime()
 
 
 def _run_baostock_child(kind: str, day: str | None) -> None:
@@ -204,7 +208,10 @@ def main(argv: Sequence[str] | None = None) -> None:
         _run_worker()
         return
     if args.command == "init-db":
-        _run_init_db()
+        if args.create_database:
+            _run_init_db(create_database=True)
+        else:
+            _run_init_db()
         return
     if args.command == "_baostock-child":
         _run_baostock_child(args.kind, args.day)

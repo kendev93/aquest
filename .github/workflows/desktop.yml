@@ -85,6 +85,9 @@ jobs:
           AQUEST_APPLE_APP_PASSWORD: ${{ secrets.AQUEST_APPLE_APP_PASSWORD }}
         run: python scripts/build_desktop.py --output-dir dist/desktop
 
+      - name: 验证桌面分发包
+        run: python -m scripts.verify_desktop_package dist/desktop
+
       - uses: actions/upload-artifact@v7
         with:
           name: desktop-macos
@@ -153,6 +156,9 @@ jobs:
           AQUEST_WINDOWS_CERT_PASSWORD: ${{ secrets.AQUEST_WINDOWS_CERT_PASSWORD }}
           AQUEST_WINDOWS_CERT_THUMBPRINT: ${{ secrets.AQUEST_WINDOWS_CERT_THUMBPRINT }}
         run: python scripts/build_desktop.py --output-dir dist/desktop
+
+      - name: 验证桌面分发包
+        run: python -m scripts.verify_desktop_package dist/desktop
 
       - uses: actions/upload-artifact@v7
         with:

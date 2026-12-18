@@ -114,9 +114,15 @@ func (m *postgresManager) initialize(ctx context.Context) error {
 		return fmt.Errorf("关闭临时密码文件失败: %w", err)
 	}
 
+	stagingDir, err := os.MkdirTemp(m.dataDir, "pgdata-init-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(stagingDir)
+	stagingData := filepath.Join(stagingDir, "data")
 	m.logf("首次运行：初始化 PostgreSQL 数据目录 %s", m.pgDataDir)
 	output, err := runCommand(ctx, m.binary("initdb"), []string{
-		"-D", m.pgDataDir,
+		"-D", stagingData,
 		"-U", "aquest",
 		"--pwfile", passwordPath,
 		"--auth-host=scram-sha-256",
@@ -128,20 +134,7 @@ func (m *postgresManager) initialize(ctx context.Context) error {
 		return fmt.Errorf("初始化 PostgreSQL 失败: %w%s", err, outputSuffix(output))
 	}
 
-	// 内嵌包只携带服务端二进制，没有 psql/createdb。初始化完成后用单用户模式
-	// 创建业务库 aquest，避免在启动阶段额外依赖客户端工具。
-	output, err = runCommandWithInput(
-		ctx,
-		m.binary("postgres"),
-		[]string{"--single", "-D", m.pgDataDir, "postgres"},
-		m.env(),
-		60*time.Second,
-		"CREATE DATABASE aquest;\n",
-	)
-	if err != nil {
-		return fmt.Errorf("创建 aquest 数据库失败: %w%s", err, outputSuffix(output))
-	}
-	return nil
+	return os.Rename(stagingData, m.pgDataDir)
 }
 
 // checkExistingVersion 确保已有数据目录与当前内置 PostgreSQL 大版本一致。

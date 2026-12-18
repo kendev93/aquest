@@ -53,7 +53,7 @@ func TestResolvePathsUsesResourceLayout(t *testing.T) {
 	}
 }
 
-func TestLauncherCheckPortsRejectsOccupiedPort(t *testing.T) {
+func TestLauncherSelectPortsReplacesOccupiedPort(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -69,12 +69,15 @@ func TestLauncherCheckPortsRejectsOccupiedPort(t *testing.T) {
 		t.Fatal(err)
 	}
 	instance := newLauncher(launcherOptions{}, cfg, paths, nil)
-	err = instance.checkPorts()
-	if err == nil {
-		t.Fatal("端口被占用时应当报错")
+	if err := instance.selectPorts(); err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(err.Error(), "已被占用") {
-		t.Fatalf("错误信息不明确: %v", err)
+	if instance.cfg.WebPort == occupied {
+		t.Fatal("应当为前端选择空闲端口")
+	}
+	saved, err := loadConfig(dataDir)
+	if err != nil || saved != instance.cfg {
+		t.Fatalf("应当保存实际使用的端口: %v, %v", saved, err)
 	}
 }
 

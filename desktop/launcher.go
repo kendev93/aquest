@@ -166,18 +166,30 @@ func (l *launcher) validatePaths() error {
 }
 
 // checkPorts 检查前端与后端端口是否空闲；PostgreSQL 端口由管理器在启动时处理复用。
-func (l *launcher) checkPorts() error {
-	checks := []struct {
-		name string
-		port int
-	}{
-		{"前端", l.cfg.WebPort},
-		{"后端", l.cfg.APIPort},
+func (l *launcher) selectPorts() error {
+	cfg := l.cfg
+	used := make(map[int]bool)
+	pg := newPostgresManager(l.paths.postgresDir, l.paths.dataDir, cfg.PostgresPort, l.logger)
+	reusingPostgres := pg.reuseExisting(l.ctx)
+	if reusingPostgres {
+		used[cfg.PostgresPort] = true
 	}
-	for _, item := range checks {
-		if !portAvailable("127.0.0.1", item.port) {
-			return fmt.Errorf("%s端口 %d 已被占用，请修改 %s 后重试", item.name, item.port, l.paths.configPath)
+	for _, port := range []*int{&cfg.WebPort, &cfg.APIPort, &cfg.PostgresPort} {
+		if port == &cfg.PostgresPort && reusingPostgres {
+			continue
 		}
+		selected := nextAvailablePort(*port, used)
+		if selected == 0 {
+			return fmt.Errorf("找不到可用端口（默认 %d）", *port)
+		}
+		*port = selected
+		used[selected] = true
+	}
+	if cfg != l.cfg {
+		if err := saveConfig(l.paths.dataDir, cfg); err != nil {
+			return err
+		}
+		l.cfg = cfg
 	}
 	return nil
 }
@@ -226,9 +238,6 @@ func (l *launcher) start() error {
 		return errLauncherStopped
 	}
 	if err := l.validatePaths(); err != nil {
-		return err
-	}
-	if err := l.checkPorts(); err != nil {
 		return err
 	}
 
@@ -322,7 +331,7 @@ func (l *launcher) initializeDatabase() error {
 	output, err := runCommand(
 		l.ctx,
 		l.paths.runtimeExe,
-		[]string{"init-db"},
+		[]string{"init-db", "--create-database"},
 		l.backendEnv(),
 		2*time.Minute,
 	)
