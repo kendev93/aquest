@@ -73,6 +73,7 @@ def install_routers(app: FastAPI) -> None:
     from .routers.release import router as release_router
     from .routers.research_presets import router as research_presets_router
     from .routers.screen_presets import router as screen_presets_router
+    from .routers.settings import router as settings_router
     from .routers.stock_groups import router as stock_groups_router
     from .routers.strategies import router as strategies_router
     from .routers.strategy_discovery import router as strategy_discovery_router
@@ -103,4 +104,5 @@ def install_routers(app: FastAPI) -> None:
     app.include_router(strategies_router, prefix="/api/v1")
     app.include_router(swing_research_router, prefix="/api/v1")
     app.include_router(release_router, prefix="/api/v1")
+    app.include_router(settings_router, prefix="/api/v1")
     app.include_router(strategy_worker_router)

@@ -4,15 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from typing import cast
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from aquest import __version__
+from aquest import __version__, runtime_settings
 from aquest.adapters.market_data_sync import MarketDataSync
 from aquest.backtest.service import BacktestService
 from aquest.candidate_library.service import CandidateLibraryService
@@ -37,7 +36,6 @@ from aquest.portfolio_backtest.auto_tracking import StrategyTrackingScheduler
 from aquest.portfolio_backtest.service import PortfolioBacktestService
 from aquest.release_check import (
     ReleaseChecker,
-    release_check_enabled,
     release_repository,
 )
 from aquest.research_presets.service import ResearchPresetService
@@ -77,16 +75,18 @@ from .app_settings import (
     _resolve_auto_sync_enabled,
     _resolve_auto_sync_interval,
     _resolve_pool_research_enabled,
+    _resolve_pool_tracking_enabled,
     _resolve_strategy_tracking_enabled,
     _resolve_strategy_tracking_interval,
     _resolve_strategy_worker_token,
+    _resolve_update_check_enabled,
 )
 from .body_limit import BodySizeLimitMiddleware
 
 logger = logging.getLogger(__name__)
 
 
-async def _cancel_background_tasks(tasks: list[asyncio.Task[None] | None]) -> None:
+async def _cancel_background_tasks(tasks: Sequence[asyncio.Task[None] | None]) -> None:
     """Cancel and drain every lifespan task even if one already failed."""
 
     active = [task for task in tasks if task is not None]
@@ -185,13 +185,12 @@ def create_app(
     selected_tracking_interval = _resolve_strategy_tracking_interval(
         strategy_tracking_interval_seconds
     )
-    selected_pool_research_enabled = _resolve_pool_research_enabled(pool_research_enabled)
-    # 上游版本检查：默认每天查一次，AQUEST_UPDATE_CHECK=off 就彻底不出网。
+    # 上游版本检查：默认每天查一次，可在设置页或通过 AQUEST_UPDATE_CHECK=off 彻底关闭。
     # 它既不读行情库也不写任何东西，因此不参与"有没有任务在跑"那套互斥。
     selected_release_checker = release_checker or ReleaseChecker(
         current_version=__version__,
         repository=release_repository(),
-        enabled=release_check_enabled(),
+        enabled_provider=_resolve_update_check_enabled,
     )
     selected_runner = runner or ScreenJobRunner(
         engine=engine
@@ -265,7 +264,7 @@ def create_app(
         else DatabaseStrategyJobBackend(
             selected_store,
             selected_strategy_job_store,
-            worker_count=resolve_discovery_workers(),
+            worker_count=resolve_discovery_workers,
             market_data_adapter=cast(BatchMarketDataAdapter, selected_adapter),
         ),
     )
@@ -289,13 +288,12 @@ def create_app(
             connection.execute("SELECT 1 FROM strategy_jobs LIMIT 0")
         readiness["state_database"] = "ready"
         app.state.auto_sync_job_id = None
-        auto_sync_task: asyncio.Task[None] | None = None
-        tracking_task: asyncio.Task[None] | None = None
-        pool_tracking_task: asyncio.Task[None] | None = None
-        pool_research_task: asyncio.Task[None] | None = None
-        simulation_task: asyncio.Task[None] | None = None
-        release_task: asyncio.Task[None] | None = None
-        stale_job_task: asyncio.Task[None] | None = None
+        # 把旧版写在 data_meta 里的自动增量研究开关迁入统一设置文件（已有设置时不覆盖）。
+        legacy_research_value = selected_store.get_meta(AUTO_RESEARCH_SETTING_KEY)
+        if legacy_research_value in {"0", "1"}:
+            runtime_settings.save_legacy_value_if_absent(
+                "pool_research_enabled", legacy_research_value == "1"
+            )
         selected_store.status()
         readiness["market_store"] = "ready"
         selected_strategy_pool_store.initialize()
@@ -312,99 +310,120 @@ def create_app(
                 imported_strategy_jobs,
             )
         cleanup_stale_staging(staging_directory(selected_store.database_path))
-        # 后台调度只由「自己持有执行器」的那个进程起：嵌入方传了 runner 时调度归它管，
-        # 同一个库上再起一套只会在同一交易日重复提交。
-        if owns_runner and selected_auto_sync_enabled:
-            scheduler = AutomaticMarketSyncScheduler(
-                store=selected_store,
-                runner=selected_runner,
-                market_sync=selected_market_sync,
-                precomputer=selected_precompute_service,
-                interval_seconds=selected_auto_sync_interval,
-                indicator_cache=selected_indicator_cache,
-                indicator_caches=app.state.indicator_caches,
-            )
-            auto_sync_task = asyncio.create_task(
-                scheduler.run(
-                    on_job_submitted=lambda job_id: setattr(app.state, "auto_sync_job_id", job_id)
-                )
-            )
-        if owns_runner and selected_tracking_enabled:
-            tracking_task = asyncio.create_task(
-                StrategyTrackingScheduler(
-                    store=selected_store,
-                    runner=selected_runner,
-                    runner_service=selected_portfolio_service,
-                    interval_seconds=selected_tracking_interval,
-                ).run()
-            )
-        # 池跟踪（每日信号与持仓重算）默认关闭（2026-11-12 用户决策）：信号面板与持仓
-        # 只在点「刷新最新交易日信号」时更新，后台不再自动扫；显式设
-        # AQUEST_POOL_TRACKING_ENABLED=1 才恢复收盘后自动跟踪。
-        if owns_runner and (
-            pool_tracking_enabled is True
-            or (
-                pool_tracking_enabled is None
-                and auto_sync_enabled is not False
-                and os.getenv("AQUEST_POOL_TRACKING_ENABLED", "0").strip().lower()
-                not in {"0", "false", "off"}
-            )
-        ):
-            pool_tracking_task = asyncio.create_task(
-                PoolTrackingScheduler(
-                    selected_store, selected_strategy_backend, selected_runner
-                ).run()
-            )
 
         def automatic_pool_research_enabled() -> bool:
-            saved = selected_store.get_meta(AUTO_RESEARCH_SETTING_KEY)
-            return selected_pool_research_enabled if saved is None else saved == "1"
+            if runtime_settings.has_saved("pool_research_enabled"):
+                return runtime_settings.bool_setting("pool_research_enabled")
+            if pool_research_enabled is not None:
+                return bool(pool_research_enabled)
+            legacy = selected_store.get_meta(AUTO_RESEARCH_SETTING_KEY)
+            if legacy is not None:
+                return legacy == "1"
+            return runtime_settings.bool_setting("pool_research_enabled")
 
-        app.state.automatic_pool_research_default = selected_pool_research_enabled
-        if owns_runner and pool_research_enabled is not False:
-            pool_research_task = asyncio.create_task(
-                PoolResearchScheduler(
-                    selected_strategy_pool_store,
-                    selected_strategy_backend,
-                    selected_runner,
-                    lambda: MarketStrategyPoolService(
+        app.state.automatic_pool_research_default = _resolve_pool_research_enabled(
+            pool_research_enabled
+        )
+        background_tasks: dict[str, asyncio.Task[None]] = {}
+        scheduler_lock = asyncio.Lock()
+
+        async def reconcile_background_schedulers() -> None:
+            async with scheduler_lock:
+                previous_tasks = list(background_tasks.values())
+                background_tasks.clear()
+                await _cancel_background_tasks(previous_tasks)
+                if not owns_runner:
+                    return
+                auto_enabled = _resolve_auto_sync_enabled(auto_sync_enabled)
+                auto_interval = _resolve_auto_sync_interval(auto_sync_interval_seconds)
+                tracking_enabled = _resolve_strategy_tracking_enabled(strategy_tracking_enabled)
+                tracking_interval = _resolve_strategy_tracking_interval(
+                    strategy_tracking_interval_seconds
+                )
+                pool_tracking = _resolve_pool_tracking_enabled(pool_tracking_enabled)
+                app.state.auto_sync_enabled = auto_enabled
+                app.state.auto_sync_interval_seconds = auto_interval
+                app.state.strategy_tracking_enabled = tracking_enabled
+                app.state.strategy_tracking_interval_seconds = tracking_interval
+                if auto_enabled:
+                    auto_scheduler = AutomaticMarketSyncScheduler(
                         store=selected_store,
-                        adapter=cast(BatchMarketDataAdapter, selected_adapter),
-                        pool_store=selected_strategy_pool_store,
-                    ),
-                    enabled=automatic_pool_research_enabled,
-                    check_interval_seconds=HOURLY_RESEARCH_SECONDS,
-                    min_interval_seconds=HOURLY_RESEARCH_SECONDS,
-                    idle_interval_seconds=HOURLY_RESEARCH_SECONDS,
-                    busy_retry_seconds=HOURLY_RESEARCH_SECONDS,
-                    failure_retry_seconds=HOURLY_RESEARCH_SECONDS,
-                    research_params_loader=(
-                        selected_strategy_job_store.latest_full_research_payload
-                    ),
-                ).run()
-            )
+                        runner=selected_runner,
+                        market_sync=selected_market_sync,
+                        precomputer=selected_precompute_service,
+                        interval_seconds=auto_interval,
+                        indicator_cache=selected_indicator_cache,
+                        indicator_caches=app.state.indicator_caches,
+                    )
+                    background_tasks["auto_sync"] = asyncio.create_task(
+                        auto_scheduler.run(
+                            on_job_submitted=lambda job_id: setattr(
+                                app.state, "auto_sync_job_id", job_id
+                            )
+                        )
+                    )
+                if tracking_enabled:
+                    background_tasks["tracking"] = asyncio.create_task(
+                        StrategyTrackingScheduler(
+                            store=selected_store,
+                            runner=selected_runner,
+                            runner_service=selected_portfolio_service,
+                            interval_seconds=tracking_interval,
+                        ).run()
+                    )
+                if pool_tracking:
+                    background_tasks["pool_tracking"] = asyncio.create_task(
+                        PoolTrackingScheduler(
+                            selected_store, selected_strategy_backend, selected_runner
+                        ).run()
+                    )
+                if pool_research_enabled is not False:
+                    background_tasks["pool_research"] = asyncio.create_task(
+                        PoolResearchScheduler(
+                            selected_strategy_pool_store,
+                            selected_strategy_backend,
+                            selected_runner,
+                            lambda: MarketStrategyPoolService(
+                                store=selected_store,
+                                adapter=cast(BatchMarketDataAdapter, selected_adapter),
+                                pool_store=selected_strategy_pool_store,
+                            ),
+                            enabled=automatic_pool_research_enabled,
+                            check_interval_seconds=HOURLY_RESEARCH_SECONDS,
+                            min_interval_seconds=HOURLY_RESEARCH_SECONDS,
+                            idle_interval_seconds=HOURLY_RESEARCH_SECONDS,
+                            busy_retry_seconds=HOURLY_RESEARCH_SECONDS,
+                            failure_retry_seconds=HOURLY_RESEARCH_SECONDS,
+                            research_params_loader=(
+                                selected_strategy_job_store.latest_full_research_payload
+                            ),
+                        ).run()
+                    )
+                if selected_release_checker.enabled:
+                    background_tasks["release"] = asyncio.create_task(
+                        selected_release_checker.run()
+                    )
+
+        app.state.reconfigure_background_schedulers = reconcile_background_schedulers
+        await reconcile_background_schedulers()
         # 过期任务回收不再依赖有人来读状态接口：worker 重启期间也按心跳判死/退回队列。
+        stale_job_task: asyncio.Task[None] | None = None
+        simulation_task: asyncio.Task[None] | None = None
         if owns_runner:
             app.state.stale_job_sweeper = StaleJobSweeper(selected_strategy_job_store)
             stale_job_task = asyncio.create_task(app.state.stale_job_sweeper.run())
-        if owns_runner:
             simulation_task = asyncio.create_task(pool_simulations.run())
-        if selected_release_checker.enabled:
-            release_task = asyncio.create_task(selected_release_checker.run())
         readiness["ready"] = True
         try:
             yield
         finally:
             try:
+                app.state.reconfigure_background_schedulers = None
                 await _cancel_background_tasks(
                     [
                         simulation_task,
-                        pool_tracking_task,
-                        pool_research_task,
-                        auto_sync_task,
-                        tracking_task,
-                        release_task,
                         stale_job_task,
+                        *background_tasks.values(),
                     ]
                 )
             finally:
@@ -480,6 +499,7 @@ def create_app(
     # 懒加载会与并发首次请求撞出两份实例；一律在 app 装配时建好。
     # 策略池任务状态缓存按 app 实例隔离，取消时可主动失效，不再用模块级字典。
     app.state.strategy_pool_job_state_cache = {}
+    app.state.pool_research_enabled_override = pool_research_enabled
     app.state.auto_sync_enabled = selected_auto_sync_enabled
     app.state.auto_sync_interval_seconds = selected_auto_sync_interval
     app.state.strategy_tracking_enabled = selected_tracking_enabled

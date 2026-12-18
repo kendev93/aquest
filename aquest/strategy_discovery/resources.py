@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from aquest.concurrency import MAX_WORKERS, visible_cpu_count
+from aquest.runtime_settings import auto_int_setting
 
 AUTO_DISCOVERY_WORKERS = "auto"
 DEFAULT_DISCOVERY_WORKERS = MAX_WORKERS
@@ -52,14 +53,10 @@ class DiscoveryResourceBudgetError(ValueError):
 def resolve_discovery_workers() -> int:
     """Resolve the configured maximum worker count or an automatic CPU cap."""
 
-    raw = os.getenv("AQUEST_DISCOVERY_WORKERS", "1").strip()
-    if raw.lower() in {"", AUTO_DISCOVERY_WORKERS}:
+    configured = auto_int_setting("discovery_workers")
+    if configured == "auto":
         return _auto_worker_count()
-    try:
-        workers = int(raw)
-    except ValueError as exc:
-        raise ValueError("strategy discovery worker 数必须是整数") from exc
-    return validate_discovery_workers(workers)
+    return validate_discovery_workers(configured)
 
 
 def validate_discovery_workers(workers: int) -> int:
@@ -73,14 +70,8 @@ def validate_discovery_workers(workers: int) -> int:
 def resolve_discovery_memory_budget() -> int:
     """Return the configured or automatically detected memory budget."""
 
-    raw_mb = os.getenv("AQUEST_DISCOVERY_MEMORY_BUDGET_MB")
-    if raw_mb is not None and raw_mb.strip().lower() not in {"", "auto"}:
-        try:
-            budget_mb = int(raw_mb.strip())
-        except ValueError as exc:
-            raise ValueError("strategy discovery memory budget 必须是整数 MiB") from exc
-        if budget_mb <= 0:
-            raise ValueError("strategy discovery memory budget 必须大于 0")
+    budget_mb = auto_int_setting("discovery_memory_budget_mb")
+    if budget_mb != "auto":
         return budget_mb * 1024**2
 
     limit = _read_cgroup_memory_limit() or _read_host_memory_limit()

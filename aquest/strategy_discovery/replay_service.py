@@ -31,7 +31,6 @@ from aquest.strategy_discovery.snapshot import DiscoverySnapshot, build_discover
 from aquest.web.schemas import PortfolioBacktestRequest
 
 ReplayProgressCallback = Callable[[int, int, str, Mapping[str, object]], None]
-REPLAY_EVALUATION_WORKERS = resolve_discovery_workers()
 
 
 class PortfolioServiceLike(Protocol):

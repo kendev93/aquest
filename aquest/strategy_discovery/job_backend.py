@@ -88,7 +88,7 @@ class FileStrategyJobBackend:
         store: MarketDataStore,
         job_store: StrategyJobStore | PostgresStrategyJobStore,
         *,
-        worker_count: int | None = None,
+        worker_count: int | Callable[[], int] | None = None,
         market_data_adapter: BatchMarketDataAdapter | None = None,
     ) -> None:
         self._store = store
@@ -97,6 +97,11 @@ class FileStrategyJobBackend:
         self._market_data_adapter: BatchMarketDataAdapter = (
             market_data_adapter or StoreMarketDataAdapter(store)
         )
+
+    def _resolved_worker_count(self) -> int | None:
+        if callable(self._worker_count):
+            return self._worker_count()
+        return self._worker_count
 
     def preflight(self, request: DiscoveryRequest) -> DiscoveryResourceEstimate:
         return self._preflight_request(request)
@@ -166,7 +171,7 @@ class FileStrategyJobBackend:
             raise ValueError("行情数据库没有可用日线，请先同步行情")
         estimate = estimate_discovery_resources(
             row_count,
-            requested_workers=self._worker_count,
+            requested_workers=self._resolved_worker_count(),
         )
         if not estimate.within_budget:
             raise DiscoveryResourceBudgetError(estimate)
@@ -187,7 +192,9 @@ class FileStrategyJobBackend:
             operation=operation,
             payload=payload,
             description=description,
-            worker_count=worker_count if worker_count is not None else self._worker_count,
+            worker_count=(
+                worker_count if worker_count is not None else self._resolved_worker_count()
+            ),
         )
         if metadata:
             self._job_store.update(job_id, metadata=metadata)
@@ -285,7 +292,7 @@ class DatabaseStrategyJobBackend(FileStrategyJobBackend):
         store: MarketDataStore,
         job_store: PostgresStrategyJobStore,
         *,
-        worker_count: int | None = None,
+        worker_count: int | Callable[[], int] | None = None,
         market_data_adapter: BatchMarketDataAdapter | None = None,
     ) -> None:
         super().__init__(

@@ -481,16 +481,36 @@ class AutoResearchRequest(BaseModel):
 
 @router.get("/auto-research")
 def get_auto_research(request: Request) -> dict[str, object]:
-    with store_guard("自动增量更新设置暂时无法读取", include_runtime=False):
-        saved = _market_store(request).get_meta(AUTO_RESEARCH_SETTING_KEY)
-    default = getattr(request.app.state, "automatic_pool_research_default", False)
-    return {"data": {"enabled": default if saved is None else saved == "1"}}
+    from aquest import runtime_settings
+
+    if runtime_settings.has_saved("pool_research_enabled"):
+        enabled = runtime_settings.bool_setting("pool_research_enabled")
+    else:
+        override = getattr(request.app.state, "pool_research_enabled_override", None)
+        legacy: str | None = None
+        if override is None:
+            with store_guard("自动增量更新设置暂时无法读取", include_runtime=False):
+                legacy = _market_store(request).get_meta(AUTO_RESEARCH_SETTING_KEY)
+        if override is not None:
+            enabled = bool(override)
+        elif legacy is not None:
+            enabled = legacy == "1"
+        else:
+            enabled = runtime_settings.bool_setting("pool_research_enabled")
+    return {"data": {"enabled": enabled}}
 
 
 @router.put("/auto-research")
-def update_auto_research(payload: AutoResearchRequest, request: Request) -> dict[str, object]:
-    with store_guard("自动增量更新设置暂时无法保存", include_runtime=False):
-        _market_store(request).set_meta(AUTO_RESEARCH_SETTING_KEY, "1" if payload.enabled else "0")
+async def update_auto_research(payload: AutoResearchRequest, request: Request) -> dict[str, object]:
+    from aquest import runtime_settings
+
+    try:
+        runtime_settings.update_settings({"pool_research_enabled": payload.enabled})
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    reconfigure = getattr(request.app.state, "reconfigure_background_schedulers", None)
+    if callable(reconfigure):
+        await reconfigure()
     return {"data": {"enabled": payload.enabled}}
 
 

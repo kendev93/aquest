@@ -26,6 +26,7 @@ import PoolSimulationsPage from './pages/PoolSimulationsPage.vue'
 import StrategyPoolDetailPage from './pages/StrategyPoolDetailPage.vue'
 import StrategyPoolPage from './pages/StrategyPoolPage.vue'
 import StrategyTrackingPage from './pages/StrategyTrackingPage.vue'
+import SettingsPage from './pages/SettingsPage.vue'
 import SwingResearchPage from './pages/SwingResearchPage.vue'
 import UserManualPage from './pages/UserManualPage.vue'
 
@@ -51,6 +52,7 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { path: '/instrument-lab', label: '标的检验台' },
   { path: '/candidate-library', label: '候选库' },
   { path: '/factor-attribution', label: '因子归因' },
+  { path: '/settings', label: '设置' },
   { path: '/user-manual', label: '使用手册' },
 ]
 
@@ -93,6 +95,7 @@ const ROUTES: readonly RouteDefinition[] = [
   { test: prefix('/strategy-pool/simulations'), component: PoolSimulationsPage },
   { test: prefix('/strategy-pool'), component: StrategyPoolPage },
   { test: prefix('/candidate-library'), component: CandidateLibraryPage },
+  { test: prefix('/settings'), component: SettingsPage },
   { test: prefix('/user-manual'), component: UserManualPage },
   { test: prefix('/aquest'), component: FormulaScreenPage },
   // 兜底：站点根路径和未知路径都落到公式选股。

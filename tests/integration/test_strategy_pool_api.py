@@ -1357,4 +1357,4 @@ def test_auto_research_switch_is_persisted_separately_from_scope(tmp_path):
         assert client.put(url, json={"enabled": True}).json()["data"] == {"enabled": True}
         assert client.get(url).json()["data"] == {"enabled": True}
         assert client.put(url, json={"enabled": False}).json()["data"] == {"enabled": False}
-    assert store.get_meta("pool_auto_incremental_enabled") == "0"
+    assert store.get_meta("pool_auto_incremental_enabled") is None

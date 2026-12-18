@@ -12,8 +12,7 @@ import os
 import secrets
 from pathlib import Path
 
-from aquest.market_data.auto_sync import DEFAULT_AUTO_SYNC_INTERVAL_SECONDS
-from aquest.portfolio_backtest.auto_tracking import DEFAULT_TRACKING_INTERVAL_SECONDS
+from aquest.runtime_settings import bool_setting, int_setting
 
 logger = logging.getLogger(__name__)
 
@@ -71,21 +70,12 @@ def _resolve_strategy_tracking_enabled(value: bool | None) -> bool:
         if not isinstance(value, bool):
             raise ValueError("策略追踪开关必须是布尔值")
         return value
-    raw = os.getenv("AQUEST_STRATEGY_TRACKING_ENABLED")
-    if raw is None:
-        return True
-    return raw.strip().lower() in {"1", "true", "yes", "on"}
+    return bool_setting("strategy_tracking_enabled")
 
 
 def _resolve_strategy_tracking_interval(value: float | None) -> float:
     if value is None:
-        raw = os.getenv("AQUEST_STRATEGY_TRACKING_CHECK_INTERVAL_SECONDS")
-        if raw is None:
-            return float(DEFAULT_TRACKING_INTERVAL_SECONDS)
-        try:
-            value = float(raw)
-        except ValueError as exc:
-            raise ValueError("策略追踪检查间隔必须是数字") from exc
+        value = float(int_setting("strategy_tracking_interval_seconds"))
     if isinstance(value, bool) or not math.isfinite(value) or value <= 0:
         raise ValueError("策略追踪检查间隔必须大于 0")
     return float(value)
@@ -96,39 +86,34 @@ def _resolve_auto_sync_enabled(value: bool | None) -> bool:
         if not isinstance(value, bool):
             raise ValueError("自动行情同步开关必须是布尔值")
         return value
-    raw = os.getenv("AQUEST_AUTO_SYNC_ENABLED")
-    if raw is None:
-        return True
-    return raw.strip().lower() in {"1", "true", "yes", "on"}
+    return bool_setting("auto_sync_enabled")
+
+
+def _resolve_pool_tracking_enabled(value: bool | None) -> bool:
+    if value is not None:
+        if not isinstance(value, bool):
+            raise ValueError("策略池自动跟踪开关必须是布尔值")
+        return value
+    return bool_setting("pool_tracking_enabled")
 
 
 def _resolve_pool_research_enabled(value: bool | None) -> bool:
-    """是否随自动行情同步启动「到期策略自动增量研究」。
-
-    默认关闭（2026-11-12 用户决策）：重研只由用户点「增量更新策略池」触发，
-    后台不再自动提交。需要恢复每日自动检查时设 ``AQUEST_POOL_RESEARCH_ENABLED=1``
-    或传 ``create_app(pool_research_enabled=True)``。
-    """
+    """是否随自动行情同步启动「到期策略自动增量研究」。"""
 
     if value is not None:
         if not isinstance(value, bool):
             raise ValueError("策略池自动增量研究开关必须是布尔值")
         return value
-    raw = os.getenv("AQUEST_POOL_RESEARCH_ENABLED")
-    if raw is None:
-        return False
-    return raw.strip().lower() in {"1", "true", "yes", "on"}
+    return bool_setting("pool_research_enabled")
 
 
 def _resolve_auto_sync_interval(value: float | None) -> float:
     if value is None:
-        raw = os.getenv("AQUEST_AUTO_SYNC_CHECK_INTERVAL_SECONDS")
-        if raw is None:
-            return float(DEFAULT_AUTO_SYNC_INTERVAL_SECONDS)
-        try:
-            value = float(raw)
-        except ValueError as exc:
-            raise ValueError("自动行情同步检查间隔必须是数字") from exc
+        value = float(int_setting("auto_sync_check_interval_seconds"))
     if isinstance(value, bool) or not math.isfinite(value) or value <= 0:
         raise ValueError("自动行情同步检查间隔必须大于 0")
     return float(value)
+
+
+def _resolve_update_check_enabled() -> bool:
+    return bool_setting("update_check_enabled")

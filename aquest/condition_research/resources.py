@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass
 
 from aquest.concurrency import MAX_WORKERS, visible_cpu_count
+from aquest.runtime_settings import auto_int_setting
 from aquest.strategy_discovery.resources import (
     _read_cgroup_memory_limit,
     _read_host_memory_limit,
@@ -81,14 +81,10 @@ class ResearchResourceBudgetError(ValueError):
 def resolve_research_workers() -> int:
     """Resolve the configured worker count or an automatic CPU-derived cap."""
 
-    raw = os.getenv("AQUEST_CONDITION_RESEARCH_WORKERS", AUTO_RESEARCH_WORKERS).strip()
-    if raw.lower() in {"", AUTO_RESEARCH_WORKERS}:
+    configured = auto_int_setting("condition_research_workers")
+    if configured == "auto":
         return _auto_worker_count()
-    try:
-        workers = int(raw)
-    except ValueError as exc:
-        raise ValueError("买卖条件研究 worker 数必须是整数") from exc
-    return validate_research_workers(workers)
+    return validate_research_workers(configured)
 
 
 def validate_research_workers(workers: int) -> int:
@@ -102,14 +98,8 @@ def validate_research_workers(workers: int) -> int:
 def resolve_research_memory_budget() -> int:
     """Return the configured or automatically detected memory budget."""
 
-    raw_mb = os.getenv("AQUEST_CONDITION_RESEARCH_MEMORY_BUDGET_MB")
-    if raw_mb is not None and raw_mb.strip().lower() not in {"", AUTO_RESEARCH_WORKERS}:
-        try:
-            budget_mb = int(raw_mb.strip())
-        except ValueError as exc:
-            raise ValueError("买卖条件研究内存预算必须是整数 MiB") from exc
-        if budget_mb <= 0:
-            raise ValueError("买卖条件研究内存预算必须大于 0")
+    budget_mb = auto_int_setting("condition_research_memory_budget_mb")
+    if budget_mb != "auto":
         return budget_mb * 1024**2
 
     limit = _read_cgroup_memory_limit() or _read_host_memory_limit()

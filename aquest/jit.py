@@ -11,11 +11,12 @@ numba 是可选加速依赖：没安装时内核按纯 Python 执行，结果完
 from __future__ import annotations
 
 import logging
-import os
 from collections import Counter
 from collections.abc import Callable
 from threading import local
 from typing import TYPE_CHECKING, Any, TypeVar, cast
+
+from .runtime_settings import bool_setting
 
 __all__ = [
     "NUMBA_AVAILABLE",
@@ -86,9 +87,9 @@ else:
 
 
 def fast_sim_enabled() -> bool:
-    """内核路径总开关；``AQUEST_FAST_SIM=0`` 可整体关闭（排查问题时用）。"""
+    """内核路径总开关；可在设置页关闭，或设 ``AQUEST_FAST_SIM=0`` 整体关闭。"""
 
-    return os.environ.get("AQUEST_FAST_SIM", "1") != "0"
+    return bool_setting("fast_sim_enabled")
 
 
 def record_outcome(path: str, outcome: str) -> None:

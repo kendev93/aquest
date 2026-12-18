@@ -26,6 +26,8 @@ from datetime import datetime, timezone
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+from .runtime_settings import bool_setting
+
 logger = logging.getLogger(__name__)
 
 #: 上游仓库；fork 部署可以用 AQUEST_RELEASE_REPOSITORY 指到自己的仓库。
@@ -171,12 +173,14 @@ class ReleaseChecker:
         clock: Callable[[], datetime] | None = None,
         interval_seconds: float = RELEASE_CHECK_INTERVAL_SECONDS,
         failure_interval_seconds: float = RELEASE_CHECK_FAILURE_INTERVAL_SECONDS,
+        enabled_provider: Callable[[], bool] | None = None,
     ) -> None:
         if interval_seconds <= 0:
             raise ValueError("版本检查间隔必须大于 0")
         self._current_version = current_version
         self._repository = repository
         self._enabled = enabled
+        self._enabled_provider = enabled_provider
         self._fetch = fetch
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._interval_seconds = interval_seconds
@@ -191,6 +195,8 @@ class ReleaseChecker:
     def enabled(self) -> bool:
         """关掉时连后台循环都不该起来：不检查也不出网。"""
 
+        if self._enabled_provider is not None:
+            return bool(self._enabled_provider())
         return self._enabled
 
     def status(self) -> ReleaseStatus:
@@ -200,7 +206,7 @@ class ReleaseChecker:
             return ReleaseStatus(
                 current=self._current_version,
                 repository=self._repository,
-                enabled=self._enabled,
+                enabled=self.enabled,
                 latest=self._latest,
                 checked_at=self._checked_at.isoformat() if self._checked_at else None,
                 error=self._error,
@@ -209,7 +215,7 @@ class ReleaseChecker:
     def check(self, *, force: bool = False) -> ReleaseStatus:
         """到点就查一次上游；返回查完（或直接返回缓存）的状态。"""
 
-        if not self._enabled:
+        if not self.enabled:
             return self.status()
         with self._lock:
             due = (
@@ -266,7 +272,7 @@ class ReleaseChecker:
         return ReleaseStatus(
             current=self._current_version,
             repository=self._repository,
-            enabled=self._enabled,
+            enabled=self.enabled,
             latest=self._latest,
             checked_at=self._checked_at.isoformat() if self._checked_at else None,
             error=self._error,
@@ -274,12 +280,11 @@ class ReleaseChecker:
 
 
 def release_check_enabled(value: str | None = None) -> bool:
-    """``AQUEST_UPDATE_CHECK`` 关掉就不再有任何出网请求（离线/内网部署）。"""
+    """版本检查开关；兼容显式传值与 ``AQUEST_UPDATE_CHECK`` 环境变量。"""
 
-    raw = value if value is not None else os.getenv("AQUEST_UPDATE_CHECK")
-    if raw is None:
-        return True
-    return raw.strip().lower() not in RELEASE_CHECK_DISABLED_VALUES
+    if value is not None:
+        return value.strip().lower() not in RELEASE_CHECK_DISABLED_VALUES
+    return bool_setting("update_check_enabled")
 
 
 def release_repository(value: str | None = None) -> str:

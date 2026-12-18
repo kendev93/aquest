@@ -24,6 +24,7 @@ import pandas as pd
 from aquest.formulas.registry import FORMULA_REGISTRY
 from aquest.market_data.adapter import BatchMarketDataAdapter
 from aquest.market_data.models import StockRef
+from aquest.runtime_settings import auto_int_setting
 from aquest.swing_research.values import formula_groups
 
 from .models import MAX_PANEL_BYTES, FactorTestConfig
@@ -85,8 +86,8 @@ def check_panel_budget(required: int) -> None:
             f"因子面板需要 {required / gib:.1f} GB 内存，超出上限 {MAX_PANEL_BYTES / gib:.0f} GB；"
             "请缩短区间、减少股票数或减少指标数量后重试"
         )
-    raw_ceiling = os.environ.get("FACTOR_PANEL_MAX_MEMORY_BYTES", "").strip()
-    memory_ceiling = int(raw_ceiling) if raw_ceiling.isdigit() else 0
+    configured_ceiling = auto_int_setting("factor_panel_max_memory_mb")
+    memory_ceiling = 0 if configured_ceiling == "auto" else configured_ceiling * 1024**2
     if memory_ceiling == 0:
         available = _available_memory_bytes()
         memory_ceiling = available // PANEL_MEMORY_SAFETY if available is not None else 0
@@ -95,7 +96,7 @@ def check_panel_budget(required: int) -> None:
             f"因子面板需要 {required / gib:.1f} GB，但当前可用内存 "
             f"{memory_ceiling * PANEL_MEMORY_SAFETY / gib:.1f} GB 不足以安全容纳，"
             "运行中很可能把后端拖垮；请减少股票数或缩短区间"
-            "（确要强行运行可设置 FACTOR_PANEL_MAX_MEMORY_BYTES）"
+            "（确要强行运行可在设置页调大「因子检验内存上限」）"
         )
 
 

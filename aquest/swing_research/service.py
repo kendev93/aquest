@@ -23,6 +23,7 @@ from aquest.formulas.registry import FORMULA_REGISTRY
 from aquest.market_data.adapter import BatchMarketDataAdapter
 from aquest.market_data.adjustment import CorporateAction, mark_adjusted
 from aquest.market_data.models import StockRef
+from aquest.runtime_settings import auto_int_setting
 from aquest.strategy_discovery.catalog import IndicatorCatalog, default_indicator_catalog
 
 from .combinations import (
@@ -133,8 +134,8 @@ def _check_panel_budget(required: int, *, memory_extra_bytes: int = 0) -> None:
             "减少指标数量后重试"
         )
 
-    raw = os.environ.get("SWING_PANEL_MAX_MEMORY_BYTES", "").strip()
-    memory_ceiling = int(raw) if raw.isdigit() else 0
+    configured_ceiling = auto_int_setting("swing_panel_max_memory_mb")
+    memory_ceiling = 0 if configured_ceiling == "auto" else configured_ceiling * 1024**2
     if memory_ceiling == 0:
         available = _available_memory_bytes()
         memory_ceiling = available // PANEL_MEMORY_SAFETY if available is not None else 0
@@ -146,7 +147,7 @@ def _check_panel_budget(required: int, *, memory_extra_bytes: int = 0) -> None:
             "但当前可用内存 "
             f"{memory_ceiling * PANEL_MEMORY_SAFETY / gib:.1f} GB 不足以安全容纳，"
             "运行中很可能把后端拖垮；请减少股票数或缩短区间"
-            "（确要强行运行可设置 SWING_PANEL_MAX_MEMORY_BYTES）"
+            "（确要强行运行可在设置页调大「波段研究内存上限」）"
         )
 
     try:

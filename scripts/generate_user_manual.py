@@ -36,6 +36,7 @@ SECTION_ORDER = (
     "instrument-lab",
     "history-compare",
     "market-data",
+    "settings",
     # 手册页自己是索引，放最后：先读功能，再读「这些说明是从哪来的」。
     "user-manual",
 )
@@ -57,6 +58,7 @@ SECTION_GROUP = {
     "instrument-lab": "沉淀与复用",
     "history-compare": "沉淀与复用",
     "market-data": "数据",
+    "settings": "系统",
     "user-manual": "附录",
 }
 

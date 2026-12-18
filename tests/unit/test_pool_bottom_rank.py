@@ -3,10 +3,10 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 from aquest.strategy_pool.service import (
-    BOTTOM_RECHECK_DAYS,
     MIN_BOTTOM_RANK_ENTRIES,
     MarketStrategyPoolService,
     _bottom_ranked_symbols,
+    bottom_recheck_days,
 )
 
 
@@ -79,7 +79,7 @@ def test_bottom_rank_candidate_waits_for_the_cooldown() -> None:
         },
         "benchmark": {"full_period": {"total_return": 0.2}},
     }
-    aged = ("mf", "cf", "ready", True, now - timedelta(days=BOTTOM_RECHECK_DAYS))
+    aged = ("mf", "cf", "ready", True, now - timedelta(days=bottom_recheck_days()))
     assert MarketStrategyPoolService._research_recheck_due(
         entry,
         aged,
@@ -88,7 +88,7 @@ def test_bottom_rank_candidate_waits_for_the_cooldown() -> None:
         symbol=("SH", "600000"),
         bottom_symbols={("SH", "600000")},
     )
-    fresh = ("mf", "cf", "ready", True, now - timedelta(days=BOTTOM_RECHECK_DAYS - 1))
+    fresh = ("mf", "cf", "ready", True, now - timedelta(days=bottom_recheck_days() - 1))
     assert not MarketStrategyPoolService._research_recheck_due(
         entry,
         fresh,

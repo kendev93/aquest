@@ -83,7 +83,7 @@ def test_worker_configuration_defaults_to_one_and_auto_uses_available_cpus(monke
     assert resolve_discovery_workers() == 1
 
     monkeypatch.setenv("AQUEST_DISCOVERY_WORKERS", "0")
-    with pytest.raises(ValueError, match="worker"):
+    with pytest.raises(ValueError, match="进程数|worker"):
         resolve_discovery_workers()
 
 

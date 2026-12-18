@@ -45,6 +45,7 @@ from aquest.market_data.store_base import RESEARCH_START, MarketDataStoreError
 from aquest.portfolio_backtest.benchmark import curve_performance
 from aquest.portfolio_backtest.models import HOLDING_RISK_FIELDS, PortfolioBacktestConfig
 from aquest.portfolio_backtest.service import PortfolioBacktestService
+from aquest.runtime_settings import int_setting
 from aquest.screening.engine import evaluate_rule_group
 from aquest.screening.jobs import TaskCancelledError
 from aquest.screening.rules import RuleGroup
@@ -57,7 +58,6 @@ from aquest.web.schemas.screening import RuleGroupRequest
 from .quality import (
     DEGRADATION_RECHECK_DAYS,
     WEAK_STRATEGY_CONFIRM_DAYS,
-    WEAK_STRATEGY_RECHECK_DAYS,
     benchmark_full_return,
     fresh_quality_inputs,
     post_launch_degraded,
@@ -66,13 +66,13 @@ from .quality import (
     strategy_is_weak,
     weak_confirmation_days,
     weak_strategy_reasons,
+    weak_strategy_recheck_days,
 )
 from .resources import (
     EVALUATION_WORKER_MEMORY_BYTES,
     POOL_RAMP_INTERVAL_SECONDS,
     PoolConcurrencyRamp,
     cpu_bounded_worker_count,
-    env_positive_int,
     estimate_ticker_working_set_bytes,
     get_cpu_load_average_1m,
     memory_bounded_worker_count,
@@ -161,22 +161,31 @@ def _entry_research_start(entry: Mapping[str, object] | None) -> date | None:
     return None
 
 
-#: 「没有策略」条目的重查节奏（自然日），可用 ``AQUEST_POOL_NO_STRATEGY_RECHECK_DAYS``
-#: 覆盖。验证段按可用交易日比例切，「没有策略」这个结论依赖当时的历史长度——数据攒够
-#: 可能翻身；但一天新数据对样本量的影响微乎其微，每天重查是纯浪费（2026-10-08 实测：
-#: 一夜 57 只里 30 只 no_strategy，用户每次点增量都看到它们从头再跑，全市场推算约
-#: 2700 只/天）。默认 7 天（2026-11-10 用户决策）：按约 100 只/小时的实测吞吐，
-#: 日均到期约 250 只、2.5 小时左右，给跟踪、信号扫描和春节这类长假留出余量；
-#: 调成 1 天约 1800 只、17 小时/天，会长期占满机器。到期重查一次，仍不足则刷新
-#: 时间戳再等一个周期。
-NO_STRATEGY_RECHECK_DAYS = env_positive_int("AQUEST_POOL_NO_STRATEGY_RECHECK_DAYS", 7)
+#: 「没有策略」条目的重查节奏（自然日），可在设置页或通过
+#: ``AQUEST_POOL_NO_STRATEGY_RECHECK_DAYS`` 调整。默认 7 天。
+
+
+def no_strategy_recheck_days() -> int:
+    """无策略标的的重查周期（自然日），每次判定时读取当前设置。"""
+
+    return int_setting("pool_no_strategy_recheck_days")
+
 
 #: 综合排行靠后的策略也定期重研：按每个目标内四项名次平均排名，取各自后
-#: ``BOTTOM_RECHECK_PERCENT``% 的并集（2026-11-18 用户决策）。绝对门槛（弱策略/
+#: ``bottom_recheck_percent()``% 的并集（2026-11-18 用户决策）。绝对门槛（弱策略/
 #: 上线后衰减）只能抓「水平差」，抓不到「横向垫底但绝对数还过得去」的那批。
-BOTTOM_RECHECK_PERCENT = min(100, env_positive_int("AQUEST_POOL_BOTTOM_RECHECK_PERCENT", 10))
-#: 综合排行靠后的重研节奏（自然日，从上次研究完成时间起算）。
-BOTTOM_RECHECK_DAYS = env_positive_int("AQUEST_POOL_BOTTOM_RECHECK_DAYS", 7)
+def bottom_recheck_percent() -> int:
+    """综合排行靠后策略纳入定期重研的比例。"""
+
+    return min(100, int_setting("pool_bottom_recheck_percent"))
+
+
+def bottom_recheck_days() -> int:
+    """综合排行靠后策略的重研周期（自然日，从上次研究完成时间起算）。"""
+
+    return int_setting("pool_bottom_recheck_days")
+
+
 #: 参与排名的条目少于该数时不取后分位：几十只里的后 10% 只是一两只的噪声。
 MIN_BOTTOM_RANK_ENTRIES = 20
 #: 综合排行的四项，与信号面板「综合（年化·夏普·胜率·盈亏比 名次平均）」同一套。
@@ -1469,7 +1478,7 @@ class MarketStrategyPoolService:
                 else self._pool_entries_index()
             )
             bottom_symbols = _bottom_ranked_symbols(
-                entries_index, post_launch_summaries, BOTTOM_RECHECK_PERCENT
+                entries_index, post_launch_summaries, bottom_recheck_percent()
             )
             refs, reused_count, deferred = self._filter_reusable(
                 refs,
@@ -2288,7 +2297,7 @@ class MarketStrategyPoolService:
             post_launch_summaries=summaries,
             entries=entries,
             data_end=calendar[-1] if calendar else None,
-            bottom_symbols=_bottom_ranked_symbols(entries, summaries, BOTTOM_RECHECK_PERCENT),
+            bottom_symbols=_bottom_ranked_symbols(entries, summaries, bottom_recheck_percent()),
         )
         return {
             "universe_symbols": len(refs),
@@ -2404,7 +2413,7 @@ class MarketStrategyPoolService:
             # 时间戳缺失按过期处理：重查一次是安全的，结论会被刷新进库。
             return False
         current = now or datetime.now(timezone.utc).replace(tzinfo=None)
-        return (current - updated_at).days < NO_STRATEGY_RECHECK_DAYS
+        return (current - updated_at).days < no_strategy_recheck_days()
 
     @staticmethod
     def _research_recheck_due(
@@ -2473,7 +2482,7 @@ class MarketStrategyPoolService:
             break
         if weak:
             # 重研后的同签名候选仍会判弱；没有冷却，自动增量研究每天都会重跑它。
-            return age >= WEAK_STRATEGY_RECHECK_DAYS
+            return age >= weak_strategy_recheck_days()
         if age >= DEGRADATION_RECHECK_DAYS and any(
             post_launch_degraded(_mapping((post_launch or {}).get(objective)))
             or recent_degraded(_mapping((post_launch or {}).get(objective)))
@@ -2486,7 +2495,7 @@ class MarketStrategyPoolService:
             symbol is not None
             and bottom_symbols is not None
             and symbol in bottom_symbols
-            and age >= BOTTOM_RECHECK_DAYS
+            and age >= bottom_recheck_days()
         )
 
     @staticmethod

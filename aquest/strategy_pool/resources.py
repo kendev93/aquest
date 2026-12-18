@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from aquest.concurrency import visible_cpu_count
+from aquest.runtime_settings import auto_int_setting
 from aquest.strategy_discovery.resources import resolve_discovery_workers
 
 MiB = 1024**2
@@ -87,23 +88,18 @@ def pool_worker_cap() -> int:
     """Derive the stock ceiling from visible CPUs, with an optional user override."""
 
     cpus = visible_cpu_count()
-    raw = os.getenv("AQUEST_STRATEGY_POOL_MAX_WORKERS", DEFAULT_POOL_WORKERS).strip()
-    if raw.lower() in {"", "auto"}:
+    configured = auto_int_setting("strategy_pool_max_workers")
+    if configured == "auto":
         return cpus
-    try:
-        requested = int(raw)
-    except ValueError as exc:
-        raise ValueError("全市场策略池并发上限必须是 auto 或正整数") from exc
-    if requested < 1:
+    if configured < 1:
         raise ValueError("全市场策略池并发上限必须是 auto 或正整数")
-    return min(requested, cpus)
+    return min(configured, cpus)
 
 
 def pool_evaluation_budget_capacity(in_use_workers: int = 0) -> int:
-    raw = os.getenv("AQUEST_DISCOVERY_WORKERS", "1").strip().lower()
     cpu_budget = (
         visible_cpu_count()
-        if raw in {"", "auto"}
+        if auto_int_setting("discovery_workers") == "auto"
         else min(visible_cpu_count(), resolve_discovery_workers())
     )
     status = memory_status()
