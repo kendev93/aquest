@@ -128,6 +128,21 @@ def verify(executable: Path, data: Path) -> None:
             market.close_postgres_state()
 
 
+def grant_windows_users_access(root: Path) -> None:
+    """为 Windows 验证临时目录授予 Users 组完全控制权限。
+
+    GitHub Actions 临时目录的 ACL 只包含 SYSTEM 与 Administrators；initdb 在
+    Windows 上会移除 Administrators 并以受限令牌重新执行自身，缺少 Users 权限时
+    无法读取包内 DLL，会以 0xc0000135 退出。其他平台无需处理。
+    """
+
+    subprocess.run(
+        ["icacls", str(root), "/grant", "*S-1-5-32-545:(OI)(CI)F"],
+        check=True,
+        capture_output=True,
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
@@ -136,6 +151,8 @@ def main() -> None:
     (archive,) = args.directory.glob(suffix)
     with tempfile.TemporaryDirectory(prefix="aquest-desktop-") as temporary:
         root = Path(temporary)
+        if sys.platform == "win32":
+            grant_windows_users_access(root)
         data = root / "测试 data"
         try:
             with package_executable(archive.resolve(), root) as executable:
