@@ -184,16 +184,18 @@ jobs:
       - name: 上传产物
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # 该 job 没有 checkout 代码，必须显式指定仓库，否则 gh 会因找不到 .git 而失败。
+          REPO: ${{ github.repository }}
         run: |
           set -eu
           # 镜像发布流水线也会在同一 tag 创建 Release，等待它出现后再追加桌面产物。
           for _ in $(seq 1 30); do
-            if gh release view "$REF_NAME" >/dev/null 2>&1; then
+            if gh release view "$REF_NAME" --repo "$REPO" >/dev/null 2>&1; then
               break
             fi
             sleep 10
           done
-          if ! gh release view "$REF_NAME" >/dev/null 2>&1; then
-            gh release create "$REF_NAME" --title "$REF_NAME" --generate-notes
+          if ! gh release view "$REF_NAME" --repo "$REPO" >/dev/null 2>&1; then
+            gh release create "$REF_NAME" --repo "$REPO" --title "$REF_NAME" --generate-notes
           fi
-          gh release upload "$REF_NAME" /tmp/artifacts/* --clobber
+          gh release upload "$REF_NAME" --repo "$REPO" /tmp/artifacts/* --clobber
