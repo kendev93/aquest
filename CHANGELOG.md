@@ -7,6 +7,10 @@
 
 ## [0.5.2] - 2026-12-18
 
+### 修复
+
+- **Windows 桌面端无法启动**：打包时把内嵌 PostgreSQL 依赖的 VC++ 运行时 DLL（`vcruntime140.dll`、`vcruntime140_1.dll`、`msvcp140.dll`）一并放入安装包的 `postgres/bin`，避免在未安装 Visual C++ Redistributable 的环境中初始化数据库时报缺少 DLL（`0xc0000135`）。
+
 ### 内部重构
 
 - 修复桌面端构建脚本与流水线在 Windows 上因控制台代码页无法编码中文而失败的问题，Windows 产物恢复可构建；调整 CI 触发规则，仅在分支推送与 PR 时运行完整 CI，推送版本标签只触发镜像与桌面端发布流水线，不再重复执行测试。

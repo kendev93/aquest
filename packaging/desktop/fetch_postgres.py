@@ -22,6 +22,9 @@ from pathlib import Path
 
 DEFAULT_REPO = "https://repo1.maven.org/maven2"
 LOCK_PATH = Path(__file__).with_name("postgres-binaries.lock")
+# Windows 版 PostgreSQL 二进制由 MSVC 编译，依赖 VC++ 运行时；随包分发这些 DLL，
+# 避免在未安装 Visual C++ Redistributable 的机器上启动时出现 0xc0000135（缺少 DLL）。
+WINDOWS_RUNTIME_DLLS = ("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll")
 
 
 def parse_args() -> argparse.Namespace:
@@ -113,6 +116,54 @@ def prune_unused_files(root: Path) -> None:
             static_lib.unlink(missing_ok=True)
 
 
+def find_windows_runtime_dir() -> Path | None:
+    """查找包含完整 VC++ 运行时 DLL 的目录（优先 Visual Studio Redist，其次 System32）。
+
+    Returns:
+        包含全部 ``WINDOWS_RUNTIME_DLLS`` 的目录；找不到时返回 ``None``。
+    """
+
+    candidates: list[Path] = []
+    for env_key in ("ProgramFiles", "ProgramFiles(x86)"):
+        program_files = os.environ.get(env_key)
+        if not program_files:
+            continue
+        vs_root = Path(program_files) / "Microsoft Visual Studio"
+        redist = vs_root.glob("*/*/VC/Redist/MSVC/*/x64/Microsoft.VC*.CRT")
+        candidates.extend(sorted(redist, reverse=True))
+    system_root = os.environ.get("SystemRoot") or r"C:\Windows"
+    candidates.append(Path(system_root) / "System32")
+    for candidate in candidates:
+        if all((candidate / name).is_file() for name in WINDOWS_RUNTIME_DLLS):
+            return candidate
+    return None
+
+
+def bundle_windows_runtime(bin_dir: Path) -> None:
+    """把 PostgreSQL 依赖的 VC++ 运行时 DLL 复制到 ``bin`` 目录。
+
+    Args:
+        bin_dir: 解压后的 PostgreSQL ``bin`` 目录。
+
+    Raises:
+        RuntimeError: 缺少运行时 DLL 且本机找不到可复制的来源。
+    """
+
+    missing = [name for name in WINDOWS_RUNTIME_DLLS if not (bin_dir / name).is_file()]
+    if not missing:
+        return
+    source = find_windows_runtime_dir()
+    if source is None:
+        raise RuntimeError(
+            "找不到 VC++ 运行时 DLL（"
+            + "、".join(missing)
+            + "），请安装 Visual C++ Redistributable x64 或 Visual Studio C++ 生成工具后重试"
+        )
+    for name in missing:
+        shutil.copy2(source / name, bin_dir / name)
+    print(f"已随包附带 VC++ 运行时：{source}")
+
+
 def install_postgres(platform_key: str, output: Path, cache_dir: Path | None, repo: str) -> Path:
     """下载、校验并解压目标平台的 PostgreSQL 二进制到输出目录。"""
 
@@ -139,10 +190,13 @@ def install_postgres(platform_key: str, output: Path, cache_dir: Path | None, re
     try:
         extract_archive(jar_path, staging)
         prune_unused_files(staging)
-        binary = staging / "bin" / ("postgres.exe" if platform_key.startswith("windows") else "postgres")
+        binary_name = "postgres.exe" if platform_key.startswith("windows") else "postgres"
+        binary = staging / "bin" / binary_name
         if not binary.exists():
             raise RuntimeError(f"PostgreSQL 解压结果缺少可执行文件：{binary}")
-        if not platform_key.startswith("windows"):
+        if platform_key.startswith("windows"):
+            bundle_windows_runtime(binary.parent)
+        else:
             binary.chmod(binary.stat().st_mode | 0o111)
         shutil.rmtree(output, ignore_errors=True)
         staging.replace(output)
