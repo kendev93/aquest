@@ -102,7 +102,8 @@ def atr_percent(frame: pd.DataFrame, *, window: int = ATR_WINDOW) -> np.ndarray:
         axis=1,
     ).max(axis=1)
     atr = true_range.ewm(alpha=1 / window, adjust=False, min_periods=window).mean()
-    return safe_divide(atr.to_numpy(), close.to_numpy()) * 100.0
+    ratio = safe_divide(atr.to_numpy(), close.to_numpy()) * 100.0
+    return np.asarray(ratio, dtype=float)
 
 
 def split_swings(

@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Iterable, Mapping
-from typing import Any
+from typing import Any, cast
 
 from aquest.candidate_library.evidence import build_evidence, build_label
 from aquest.candidate_library.models import (
@@ -172,7 +172,7 @@ class CandidateLibraryService:
             )
         if updated is None:  # pragma: no cover - 上一步刚读到过
             raise CandidateLibraryError("候选不存在")
-        return updated
+        return cast(dict[str, object], updated)
 
     def delete_candidate(self, candidate_id: str) -> bool:
         current = self._require_candidate(candidate_id)

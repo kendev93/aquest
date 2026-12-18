@@ -192,7 +192,8 @@ def _price_ratio(context: _StockSeries, grid: np.ndarray) -> np.ndarray | None:
     # 缺失日沿用前一个有效价（停牌期间价格不变，不是收益为零）。
     indices = np.where(valid, np.arange(len(series)), 0)
     np.maximum.accumulate(indices, out=indices)
-    return np.asarray(series[indices], dtype=float) / first
+    ratio = np.asarray(series[indices], dtype=float) / first
+    return np.asarray(ratio, dtype=float)
 
 
 def curve_performance(totals: np.ndarray) -> Mapping[str, float | None]:
