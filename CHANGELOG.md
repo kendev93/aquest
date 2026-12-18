@@ -9,7 +9,7 @@
 
 ### 修复
 
-- **Windows 桌面端启动与构建验收**：以管理员权限运行时通过 `pg_ctl` 以受限令牌启动内嵌 PostgreSQL，避免 `postgres` 拒绝以管理员身份运行，并保留退出时对数据库进程的回收；分发验证脚本在 Windows 上先为临时目录授予 Users 组权限，避免 `initdb` 以受限令牌重启后无法读取包内 DLL 而报 `0xc0000135`，验收失败时保留原始启动错误；启动器向 PostgreSQL 工具传递包含中文等非 ASCII 字符的路径时改用 Windows 8.3 短路径，避免英文代码页下无法打开数据目录或密码文件；同时打包时把内嵌 PostgreSQL 依赖的 VC++ 运行时 DLL（`vcruntime140.dll`、`vcruntime140_1.dll`、`msvcp140.dll`）一并放入安装包的 `postgres/bin`，未安装 Visual C++ Redistributable 的机器也能正常初始化数据库。
+- **Windows 桌面端启动与构建验收**：以管理员权限运行时通过 `pg_ctl` 以受限令牌启动内嵌 PostgreSQL，避免 `postgres` 拒绝以管理员身份运行，并保留退出时对数据库进程的回收，`pg_ctl` 输出写入 `pg_ctl.log` 避免 PostgreSQL 继承输出管道导致启动器阻塞；分发验证脚本在 Windows 上先为临时目录授予 Users 组权限，避免 `initdb` 以受限令牌重启后无法读取包内 DLL 而报 `0xc0000135`，验收失败时保留原始启动错误；启动器向 PostgreSQL 工具传递包含中文等非 ASCII 字符的路径时改用 Windows 8.3 短路径，避免英文代码页下无法打开数据目录或密码文件；同时打包时把内嵌 PostgreSQL 依赖的 VC++ 运行时 DLL（`vcruntime140.dll`、`vcruntime140_1.dll`、`msvcp140.dll`）一并放入安装包的 `postgres/bin`，未安装 Visual C++ Redistributable 的机器也能正常初始化数据库。
 
 ### 内部重构
 
