@@ -4,6 +4,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -131,12 +132,16 @@ func TestEnsurePostgresPasswordIsStable(t *testing.T) {
 	if first != second {
 		t.Fatal("重启后密码必须保持一致")
 	}
-	info, err := os.Stat(filepath.Join(dataDir, passwordFileName))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Mode().Perm()&0o077 != 0 {
-		t.Fatalf("密码文件权限应只允许当前用户访问，实际 %o", info.Mode().Perm())
+	// Windows 上 os.WriteFile 的权限位不生效（Stat 固定返回 0666），
+	// 文件访问控制由 %LOCALAPPDATA%\Aquest 目录继承的用户 ACL 保证，因此只在类 Unix 平台断言权限位。
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(filepath.Join(dataDir, passwordFileName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm()&0o077 != 0 {
+			t.Fatalf("密码文件权限应只允许当前用户访问，实际 %o", info.Mode().Perm())
+		}
 	}
 }
 
