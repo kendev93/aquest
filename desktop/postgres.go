@@ -20,14 +20,15 @@ import (
 // 数据库目录与日志放在用户数据目录，二进制来自安装包资源目录；只监听
 // 127.0.0.1 的专用端口，首次启动时自动 initdb 并创建 aquest 数据库。
 type postgresManager struct {
-	rootDir   string
-	binDir    string
-	dataDir   string
-	pgDataDir string
-	port      int
-	password  string
-	logger    *log.Logger
-	proc      *childProcess
+	rootDir       string
+	binDir        string
+	dataDir       string
+	pgDataDir     string
+	port          int
+	password      string
+	logger        *log.Logger
+	proc          *childProcess
+	restrictedJob *platformHandle
 }
 
 // newPostgresManager 创建 PostgreSQL 管理器。
@@ -196,6 +197,9 @@ func (m *postgresManager) start(ctx context.Context) error {
 
 	logPath := filepath.Join(m.dataDir, "logs", "postgres.log")
 	m.logf("启动 PostgreSQL（127.0.0.1:%d）", m.port)
+	if handled, err := m.startElevatedPostgres(ctx, logPath); handled {
+		return err
+	}
 	proc, err := startChild(childOptions{
 		name:       "postgres",
 		executable: m.binary("postgres"),
@@ -302,6 +306,10 @@ func (m *postgresManager) dsn() string {
 func (m *postgresManager) stop() error {
 	if m == nil {
 		return nil
+	}
+	if m.restrictedJob != nil {
+		defer m.restrictedJob.close()
+		m.restrictedJob = nil
 	}
 	if m.proc != nil && m.proc.hasExited() {
 		m.proc = nil

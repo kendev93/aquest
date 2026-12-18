@@ -3,8 +3,15 @@
 package main
 
 import (
+	"context"
+	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -28,6 +35,10 @@ type platformHandle struct {
 
 // attachPlatform 把子进程加入 Job Object，并设置启动器退出时自动结束子进程。
 func attachPlatform(cmd *exec.Cmd) (*platformHandle, error) {
+	return attachWindowsPID(cmd.Process.Pid)
+}
+
+func attachWindowsPID(pid int) (*platformHandle, error) {
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
 		return nil, err
@@ -49,7 +60,7 @@ func attachPlatform(cmd *exec.Cmd) (*platformHandle, error) {
 	processHandle, err := windows.OpenProcess(
 		windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE,
 		false,
-		uint32(cmd.Process.Pid),
+		uint32(pid),
 	)
 	if err != nil {
 		_ = windows.CloseHandle(job)
@@ -60,7 +71,7 @@ func attachPlatform(cmd *exec.Cmd) (*platformHandle, error) {
 		_ = windows.CloseHandle(job)
 		return nil, err
 	}
-	return &platformHandle{job: job, pid: cmd.Process.Pid}, nil
+	return &platformHandle{job: job, pid: pid}, nil
 }
 
 // killTree 强制结束 Job Object 里的全部进程。
@@ -78,4 +89,41 @@ func (h *platformHandle) close() {
 	}
 	_ = windows.CloseHandle(h.job)
 	h.job = 0
+}
+
+// pg_ctl starts PostgreSQL with a restricted token when the launcher is elevated.
+func (m *postgresManager) startElevatedPostgres(ctx context.Context, logPath string) (bool, error) {
+	if !windows.GetCurrentProcessToken().IsElevated() {
+		return false, nil
+	}
+	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return true, err
+	}
+	if err := logFile.Close(); err != nil {
+		return true, err
+	}
+	_, err = runCommand(ctx, m.binary("pg_ctl"), []string{
+		"start", "-D", shortPathArg(m.pgDataDir), "-l", shortPathArg(logPath),
+		"-o", fmt.Sprintf("-h 127.0.0.1 -p %d", m.port), "-w", "-t", "30",
+	}, m.env(), 35*time.Second)
+	if err != nil {
+		_ = m.stop()
+		return true, err
+	}
+	pidFile, err := os.ReadFile(filepath.Join(m.pgDataDir, "postmaster.pid"))
+	if err == nil {
+		var pid int
+		pid, err = strconv.Atoi(strings.TrimSpace(strings.SplitN(string(pidFile), "\n", 2)[0]))
+		if err == nil && pid > 0 {
+			m.restrictedJob, err = attachWindowsPID(pid)
+		} else if err == nil {
+			err = fmt.Errorf("无效的 PostgreSQL PID: %d", pid)
+		}
+	}
+	if err != nil {
+		_ = m.stop()
+		return true, fmt.Errorf("托管 PostgreSQL 进程失败: %w", err)
+	}
+	return true, nil
 }

@@ -73,16 +73,22 @@ def running_app(executable: Path, data: Path) -> Iterator[dict[str, int]]:
             if b"<html" not in response.read().lower():
                 raise RuntimeError("前端静态入口无效")
         yield config
+    except BaseException:
+        failed = True
+        raise
+    else:
+        failed = False
     finally:
         assert process.stdin is not None
         process.stdin.close()
         try:
-            if process.wait(timeout=60):
+            if process.wait(timeout=60) and not failed:
                 raise RuntimeError(f"桌面程序退出失败：{process.returncode}")
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait()
-            raise
+            if not failed:
+                raise
 
 
 def verify(executable: Path, data: Path) -> None:

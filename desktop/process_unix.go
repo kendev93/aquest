@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"os/exec"
 	"syscall"
 )
@@ -36,4 +37,8 @@ func (h *platformHandle) close() {}
 // shortPathArg 非 Windows 平台直接返回原路径。
 func shortPathArg(path string) string {
 	return path
+}
+
+func (m *postgresManager) startElevatedPostgres(_ context.Context, _ string) (bool, error) {
+	return false, nil
 }
