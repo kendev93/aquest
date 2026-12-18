@@ -427,9 +427,24 @@ def package_windows(
     return archive_path
 
 
+def configure_output_encoding() -> None:
+    """将标准输出与错误流切换为 UTF-8，避免 Windows 控制台默认代码页无法编码中文。"""
+
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if not callable(reconfigure):
+            continue
+        try:
+            reconfigure(encoding="utf-8", errors="replace")
+        except (OSError, ValueError):
+            # 流不支持重新配置（例如被重定向到非文本流）时保持原样
+            pass
+
+
 def main() -> None:
     """脚本入口。"""
 
+    configure_output_encoding()
     args = parse_args()
     platform_key = detect_platform()
     version = read_version(args.version)

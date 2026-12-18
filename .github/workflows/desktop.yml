@@ -18,6 +18,8 @@ env:
   # 通过 env 传递事件上下文，避免直接把 ${{ }} 拼进 shell（防脚本注入）。
   REF_NAME: ${{ github.ref_name }}
   EVENT_NAME: ${{ github.event_name }}
+  # Windows 控制台默认代码页无法编码中文输出，统一让 Python 使用 UTF-8。
+  PYTHONUTF8: "1"
 
 jobs:
   macos:
