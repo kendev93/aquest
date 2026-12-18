@@ -328,8 +328,9 @@ def package_macos(
             "（AQUEST_NOTARY_PROFILE 或 Apple ID 三元组）"
         )
 
-    suffix = "" if signed else "-unsigned"
-    dmg_path = output_dir / f"AQuest-{version}-macos-arm64{suffix}.dmg"
+    if not signed:
+        print("提示：未配置 macOS 签名凭据，本次产物为未签名包")
+    dmg_path = output_dir / f"AQuest-{version}-macos-arm64.dmg"
     output_dir.mkdir(parents=True, exist_ok=True)
     run(
         [
@@ -414,8 +415,9 @@ def package_windows(
             cwd=ROOT,
         )
 
-    suffix = "" if signed else "-unsigned"
-    archive_path = output_dir / f"AQuest-{version}-windows-x64{suffix}.zip"
+    if not signed:
+        print("提示：未配置 Windows 签名凭据，本次产物为未签名包")
+    archive_path = output_dir / f"AQuest-{version}-windows-x64.zip"
     output_dir.mkdir(parents=True, exist_ok=True)
     archive_path.unlink(missing_ok=True)
     with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:

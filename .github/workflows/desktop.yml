@@ -3,7 +3,7 @@ name: 发布桌面端
 # 推送 v* 标签或手动触发时，在 macOS arm64 与 Windows x64 上分别构建桌面端产物：
 # - macOS：AQuest-<version>-macos-arm64.dmg（内含 AQuest.app）
 # - Windows：AQuest-<version>-windows-x64.zip（解压即用，内含 AQuest.exe）
-# 配置了签名 secrets 时自动签名/公证，否则产出带 -unsigned 后缀的包。
+# 配置了签名 secrets 时自动签名/公证，否则产出未签名包（文件名不带额外后缀）。
 # 标签构建完成后把产物上传到同一 tag 的 GitHub Release。
 
 on:
@@ -79,7 +79,7 @@ jobs:
 
       - name: 构建桌面端产物
         env:
-          # 未配置时为空字符串，构建脚本会产出 -unsigned 包并继续。
+          # 未配置时为空字符串，构建脚本会产出未签名包并继续。
           AQUEST_SIGN_IDENTITY: ${{ secrets.AQUEST_SIGN_IDENTITY }}
           AQUEST_NOTARY_PROFILE: ${{ secrets.AQUEST_NOTARY_PROFILE }}
           AQUEST_APPLE_ID: ${{ secrets.AQUEST_APPLE_ID }}

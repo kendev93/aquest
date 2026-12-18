@@ -25,7 +25,7 @@ python scripts/build_desktop.py
 - macOS：`AQuest-<version>-macos-arm64.dmg`
 - Windows：`AQuest-<version>-windows-x64.zip`
 
-正式发布需要配置签名凭据；没有凭据时默认产出带 `-unsigned` 后缀的包（macOS 会做 ad-hoc 签名以便本机运行）：
+正式发布需要配置签名凭据；没有凭据时默认产出未签名包（macOS 会做 ad-hoc 签名以便本机运行）：
 
 ```bash
 python scripts/build_desktop.py --require-signing
