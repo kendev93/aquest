@@ -45,6 +45,33 @@ macOS dmg 使用品牌图标作为卷图标与 dmg 文件图标（与 `assets/br
 
 关闭浏览器不会停止服务。需要彻底退出时使用托盘菜单的「退出 AQuest」，启动器会按 worker → 后端 → PostgreSQL 的顺序停止全部进程。
 
+## 从 Docker Compose 迁移已有数据
+
+此前用 Docker Compose 运行过 AQuest、希望改为直接使用本机安装的 AQuest 时，可以保持 Docker 容器运行，用仓库里的迁移脚本把 Docker 中的 `aquest` 数据库完整覆盖到本地内嵌 PostgreSQL：
+
+1. 通过系统托盘菜单完全退出本地 AQuest，确认本地数据目录没有被占用。
+2. 在仓库根目录先查看计划，再执行迁移：
+
+```bash
+python3 scripts/migrate_docker_to_local.py --dry-run
+python3 scripts/migrate_docker_to_local.py
+```
+
+3. 核对输出后输入 `y` 确认（无人值守可加 `--yes`）。脚本会自动定位运行中的 AQuest PostgreSQL 容器、本地数据目录和内嵌 PostgreSQL 二进制；也可以显式指定：
+
+- `--source-container <名称>`：存在多个 PostgreSQL 容器时指定来源容器；
+- `--data-dir <路径>`：本地 AQuest 数据目录，默认按 `AQEST_DATA_DIR` 或平台标准目录；
+- `--postgres-bin-dir <路径>`：内嵌 PostgreSQL 的 `bin` 目录或根目录，默认自动查找已安装的 AQuest；
+- `--source-user` / `--source-db` / `--source-password`：源库连接信息，默认均为 `aquest`。
+
+迁移脚本只依赖 Python 标准库、Docker CLI 与本地已安装的 AQuest：
+
+- 通过 Docker 容器内的 `pg_dump` 流式导出，再由同一镜像的 `pg_restore` 恢复；恢复时临时开放一个本机高端口转发到仅监听 `127.0.0.1` 的本地 PostgreSQL，结束后立即关闭。
+- 旧的 `pgdata` 会重命名为 `pgdata.backup-<时间戳>` 保留；迁移失败或中途中断时会自动删除未完成的新目录并恢复旧 `pgdata`，不会破坏原库。
+- 恢复后会核对源库与目标库的表数量，并运行本地安装的 `aquest-backend init-db` 校验表结构。日志位于数据目录的 `logs/migrate-*.log`。
+
+迁移完成后启动本地 AQuest 检查数据；确认无误后再手动删除 `pgdata.backup-*` 释放空间，并可停止 Docker 部署（`docker compose down`，不要加 `-v`，否则会删除 Docker 数据卷）。迁移期间磁盘需要同时容纳旧 `pgdata` 备份与新恢复库；建议本地 AQuest 与 Docker 镜像保持同一版本，避免表结构差异导致 `init-db` 校验失败并回滚。
+
 ## 更新与卸载
 
 - 更新：退出 AQuest 后替换程序目录（macOS 替换 `AQuest.app`，Windows 覆盖解压目录），用户数据目录保持不变。

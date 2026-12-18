@@ -110,6 +110,8 @@ docker compose exec -T postgres pg_dump -U aquest -d aquest -Fc > aquest.dump
 
 将备份恢复到独立实例后核对行情和业务表。应用数据卷和数据库凭据卷也应保留，以延续部署配置。
 
+如果准备改用本地安装的桌面端 AQuest，可保持容器运行并直接执行 `python3 scripts/migrate_docker_to_local.py`，把 Docker 中的 `aquest` 数据库覆盖迁移到本地内嵌 PostgreSQL（自动保留旧 `pgdata` 备份，失败会回滚），详见 [桌面端分发](desktop-distribution.md#从-docker-compose-迁移已有数据)。确认本地数据无误后再停止 Docker。
+
 ## 换成自己管理的目录
 
 想让数据落在一个能直接看到、直接备份的宿主目录，叠加覆盖文件：
