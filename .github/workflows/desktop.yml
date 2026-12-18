@@ -60,7 +60,7 @@ jobs:
           cache: npm
           cache-dependency-path: web-ui/package-lock.json
 
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@v7
         with:
           go-version-file: desktop/go.mod
           cache-dependency-path: desktop/go.sum
@@ -135,7 +135,7 @@ jobs:
           cache: npm
           cache-dependency-path: web-ui/package-lock.json
 
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@v7
         with:
           go-version-file: desktop/go.mod
           cache-dependency-path: desktop/go.sum
