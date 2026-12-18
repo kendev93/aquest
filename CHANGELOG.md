@@ -5,6 +5,16 @@
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.5.1] - 2026-12-18
+
+### 新增
+
+- **Docker 数据迁移到本地 AQuest**：新增 `scripts/migrate_docker_to_local.py`，在保持 Docker 部署运行的情况下，把容器中的 `aquest` 数据库完整迁移到本地桌面端内嵌 PostgreSQL。脚本自动定位运行中的容器、本地数据目录与内嵌 PostgreSQL，支持先用 `--dry-run` 查看计划、确认后执行；迁移前将旧 `pgdata` 备份保留、失败或中断时自动回滚，恢复后核对表数量并校验表结构，日志写入数据目录的 `logs/migrate-*.log`。桌面端分发与独立部署文档已补充迁移步骤。
+
+### 内部重构
+
+- 修复桌面端启动器测试对文件权限位的断言在 Windows 上不成立的问题（Windows 不应用 POSIX 权限位），使 Windows 桌面端产物构建流水线恢复通过。
+
 ## [0.5.0] - 2026-12-18
 
 ### 新增
