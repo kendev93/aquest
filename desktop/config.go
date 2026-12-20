@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
@@ -103,10 +105,68 @@ func resolveWindowsDataDir() string {
 	if _, err := os.Stat(legacy); err != nil {
 		return target
 	}
-	if err := os.Rename(legacy, target); err != nil {
+	if err := moveDirectory(legacy, target); err != nil {
+		// 迁移失败时继续使用旧目录，保证已有数据仍可访问。
 		return legacy
 	}
 	return target
+}
+
+// moveDirectory 尝试整体移动目录；跨盘等原因重命名失败时退回复制并删除源目录。
+func moveDirectory(source, target string) error {
+	if err := os.Rename(source, target); err == nil {
+		return nil
+	}
+	if err := copyDirectory(source, target); err != nil {
+		_ = os.RemoveAll(target)
+		return err
+	}
+	// 复制成功后旧目录删除失败不影响使用新目录，残留数据可稍后手动清理。
+	_ = os.RemoveAll(source)
+	return nil
+}
+
+// copyDirectory 递归复制目录并保留文件权限位。
+func copyDirectory(source, target string) error {
+	return filepath.WalkDir(source, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		relative, err := filepath.Rel(source, path)
+		if err != nil {
+			return err
+		}
+		destination := filepath.Join(target, relative)
+		if entry.IsDir() {
+			return os.MkdirAll(destination, 0o755)
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		return copyFile(path, destination, info.Mode().Perm())
+	})
+}
+
+// copyFile 复制单个文件并应用权限位。
+func copyFile(source, target string, mode fs.FileMode) error {
+	input, err := os.Open(source)
+	if err != nil {
+		return err
+	}
+	defer input.Close()
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return err
+	}
+	output, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(output, input); err != nil {
+		_ = output.Close()
+		return err
+	}
+	return output.Close()
 }
 
 // legacyWindowsDataDir 返回旧版 Windows 默认数据目录 %LOCALAPPDATA%\Aquest。

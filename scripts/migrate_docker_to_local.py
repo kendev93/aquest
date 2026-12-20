@@ -113,20 +113,34 @@ def resolve_data_dir(override: str | None) -> Path:
     if system == "Darwin":
         return Path.home() / "Library" / "Application Support" / "Aquest"
     if system == "Windows":
-        program_data = (os.getenv("ProgramData") or "").strip() or r"C:\ProgramData"
-        target = Path(program_data) / "AQuest"
-        legacy_root = Path(
-            (os.getenv("LOCALAPPDATA") or "").strip()
-            or str(Path.home() / "AppData" / "Local")
-        )
-        legacy = legacy_root / "Aquest"
-        if not target.exists() and legacy.exists():
-            try:
-                legacy.rename(target)
-            except OSError:
-                return legacy
-        return target
+        return _resolve_windows_data_dir()
     return Path.home() / ".aquest"
+
+
+def _resolve_windows_data_dir() -> Path:
+    """返回 Windows 数据目录，并自动迁移旧版 %LOCALAPPDATA%\\Aquest。"""
+
+    program_data = (os.getenv("ProgramData") or "").strip() or r"C:\ProgramData"
+    target = Path(program_data) / "AQuest"
+    legacy_root = Path(
+        (os.getenv("LOCALAPPDATA") or "").strip() or str(Path.home() / "AppData" / "Local")
+    )
+    legacy = legacy_root / "Aquest"
+    if target.exists() or not legacy.exists():
+        return target
+    try:
+        legacy.rename(target)
+        return target
+    except OSError:
+        pass
+    # 跨盘等无法重命名时退回复制，复制失败则继续使用旧目录。
+    try:
+        shutil.copytree(legacy, target)
+    except OSError:
+        shutil.rmtree(target, ignore_errors=True)
+        return legacy
+    shutil.rmtree(legacy, ignore_errors=True)
+    return target
 
 
 def read_local_postgres_port(config_path: Path) -> int:
