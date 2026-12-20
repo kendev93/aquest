@@ -113,9 +113,19 @@ def resolve_data_dir(override: str | None) -> Path:
     if system == "Darwin":
         return Path.home() / "Library" / "Application Support" / "Aquest"
     if system == "Windows":
-        local = (os.getenv("LOCALAPPDATA") or "").strip()
-        root = Path(local) if local else Path.home() / "AppData" / "Local"
-        return root / "Aquest"
+        program_data = (os.getenv("ProgramData") or "").strip() or r"C:\ProgramData"
+        target = Path(program_data) / "AQuest"
+        legacy_root = Path(
+            (os.getenv("LOCALAPPDATA") or "").strip()
+            or str(Path.home() / "AppData" / "Local")
+        )
+        legacy = legacy_root / "Aquest"
+        if not target.exists() and legacy.exists():
+            try:
+                legacy.rename(target)
+            except OSError:
+                return legacy
+        return target
     return Path.home() / ".aquest"
 
 

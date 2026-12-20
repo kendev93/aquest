@@ -12,8 +12,9 @@ AQuest __VERSION__（Windows 解压即用版）
 启动器会按 worker → 后端 → PostgreSQL 的顺序停止全部进程。
 
 【数据位置】
-默认数据目录：%LOCALAPPDATA%\Aquest
+默认数据目录：%ProgramData%\AQuest（纯英文路径，不包含 Windows 用户名）
 包含 config.json、pgdata/、logs/、strategy-worker-token 与 cache/。
+旧版本的 %LOCALAPPDATA%\Aquest 会在首次启动时自动迁移。
 替换解压目录或升级程序不会删除该数据目录。
 
 【升级】
@@ -21,7 +22,7 @@ AQuest __VERSION__（Windows 解压即用版）
 用户数据目录保持不变。
 
 【卸载】
-退出 AQuest 后删除 AQuest 程序目录即可；如需清理数据，再删除 %LOCALAPPDATA%\Aquest。
+退出 AQuest 后删除 AQuest 程序目录即可；如需清理数据，再删除 %ProgramData%\AQuest。
 
 【说明】
 - 服务只监听 127.0.0.1，不向局域网或公网开放。

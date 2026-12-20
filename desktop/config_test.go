@@ -133,7 +133,7 @@ func TestEnsurePostgresPasswordIsStable(t *testing.T) {
 		t.Fatal("重启后密码必须保持一致")
 	}
 	// Windows 上 os.WriteFile 的权限位不生效（Stat 固定返回 0666），
-	// 文件访问控制由 %LOCALAPPDATA%\Aquest 目录继承的用户 ACL 保证，因此只在类 Unix 平台断言权限位。
+	// 文件访问控制由数据目录继承的用户 ACL 保证，因此只在类 Unix 平台断言权限位。
 	if runtime.GOOS != "windows" {
 		info, err := os.Stat(filepath.Join(dataDir, passwordFileName))
 		if err != nil {
@@ -228,6 +228,52 @@ func TestShortPathArgResolvesNonASCIIPaths(t *testing.T) {
 				t.Fatalf("Windows 短路径应只包含 ASCII 字符: %q", converted)
 			}
 		}
+	}
+}
+
+func TestResolveDataDirWindowsUsesProgramData(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("仅 Windows 使用 ProgramData 默认目录")
+	}
+	programData := t.TempDir()
+	t.Setenv("AQEST_DATA_DIR", "")
+	t.Setenv("ProgramData", programData)
+	t.Setenv("LOCALAPPDATA", t.TempDir())
+	got, err := resolveDataDir("")
+	if err != nil {
+		t.Fatalf("解析默认数据目录失败: %v", err)
+	}
+	if want := filepath.Join(programData, "AQuest"); got != want {
+		t.Fatalf("默认数据目录应为 %s，得到 %s", want, got)
+	}
+}
+
+func TestResolveDataDirWindowsMigratesLegacyDirectory(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("仅 Windows 存在旧版数据目录迁移")
+	}
+	programData := t.TempDir()
+	localAppData := t.TempDir()
+	legacy := filepath.Join(localAppData, "Aquest")
+	if err := os.MkdirAll(legacy, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(legacy, configFileName), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AQEST_DATA_DIR", "")
+	t.Setenv("ProgramData", programData)
+	t.Setenv("LOCALAPPDATA", localAppData)
+	got, err := resolveDataDir("")
+	if err != nil {
+		t.Fatalf("解析默认数据目录失败: %v", err)
+	}
+	want := filepath.Join(programData, "AQuest")
+	if got != want {
+		t.Fatalf("旧数据目录应迁移到 %s，得到 %s", want, got)
+	}
+	if _, err := os.Stat(filepath.Join(want, configFileName)); err != nil {
+		t.Fatalf("迁移后配置文件应存在: %v", err)
 	}
 }
 

@@ -72,15 +72,7 @@ func resolveDataDir(override string) (string, error) {
 		}
 		return filepath.Join(home, "Library", "Application Support", "Aquest"), nil
 	case "windows":
-		local := strings.TrimSpace(os.Getenv("LOCALAPPDATA"))
-		if local == "" {
-			home, err := os.UserHomeDir()
-			if err != nil {
-				return "", fmt.Errorf("无法确定用户数据目录: %w", err)
-			}
-			local = filepath.Join(home, "AppData", "Local")
-		}
-		return filepath.Join(local, "Aquest"), nil
+		return resolveWindowsDataDir(), nil
 	default:
 		home, err := os.UserHomeDir()
 		if err != nil {
@@ -88,6 +80,46 @@ func resolveDataDir(override string) (string, error) {
 		}
 		return filepath.Join(home, ".aquest"), nil
 	}
+}
+
+// resolveWindowsDataDir 返回 Windows 默认数据目录（纯英文、不含用户名）。
+//
+// 使用 %ProgramData%\AQuest 而不是 %LOCALAPPDATA%\Aquest，避免中文用户名导致路径
+// 包含非 ASCII 字符；若新目录尚不存在而旧版目录存在，会尝试整体迁移，迁移失败时
+// 继续使用旧目录，保证已有数据可用。
+func resolveWindowsDataDir() string {
+	programData := strings.TrimSpace(os.Getenv("ProgramData"))
+	if programData == "" {
+		programData = `C:\ProgramData`
+	}
+	target := filepath.Join(programData, "AQuest")
+	legacy := legacyWindowsDataDir()
+	if legacy == "" || legacy == target {
+		return target
+	}
+	if _, err := os.Stat(target); err == nil {
+		return target
+	}
+	if _, err := os.Stat(legacy); err != nil {
+		return target
+	}
+	if err := os.Rename(legacy, target); err != nil {
+		return legacy
+	}
+	return target
+}
+
+// legacyWindowsDataDir 返回旧版 Windows 默认数据目录 %LOCALAPPDATA%\Aquest。
+func legacyWindowsDataDir() string {
+	local := strings.TrimSpace(os.Getenv("LOCALAPPDATA"))
+	if local == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return ""
+		}
+		local = filepath.Join(home, "AppData", "Local")
+	}
+	return filepath.Join(local, "Aquest")
 }
 
 // loadConfig 读取用户配置；首次运行时自动选择可用端口并写入配置文件。
