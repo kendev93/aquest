@@ -26,7 +26,10 @@ for package in ("numba", "llvmlite", "lightgbm", "baostock"):
     datas += collect_data_files(package)
     binaries += collect_dynamic_libs(package)
 
-hiddenimports = collect_submodules("aquest") + [
+if importlib.util.find_spec("baostock") is None:
+    raise SystemExit("桌面包需要 baostock，请先安装 requirements.txt")
+
+hiddenimports = collect_submodules("aquest") + collect_submodules("baostock") + [
     "scripts.init_postgres_runtime",
     "uvicorn.logging",
     "uvicorn.loops.auto",

@@ -14,6 +14,9 @@ def main() -> None:
     """冻结可执行文件的入口：先处理 spawn 子进程参数，再进入统一 CLI。"""
 
     multiprocessing.freeze_support()
+    # 桌面包的市场目录依赖此模块，启动验收应能发现打包漏收。
+    import baostock  # noqa: F401
+
     from aquest.cli import main as cli_main
 
     cli_main()

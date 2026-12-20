@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -167,7 +168,8 @@ def _run_child(requests: Sequence[tuple[str, str, str]], timeout: float) -> str:
             command,
             input=json.dumps(list(requests)),
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
             timeout=timeout,
             check=False,
         )

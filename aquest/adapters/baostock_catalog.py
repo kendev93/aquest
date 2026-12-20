@@ -23,6 +23,7 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import subprocess
 import sys
 import threading
@@ -169,7 +170,8 @@ def _run_child(day: str, timeout: float) -> str:
         completed = subprocess.run(
             command,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
             timeout=timeout,
             check=False,
         )
