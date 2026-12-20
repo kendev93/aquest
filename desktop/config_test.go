@@ -231,6 +231,29 @@ func TestShortPathArgResolvesNonASCIIPaths(t *testing.T) {
 	}
 }
 
+func TestValidateNativePathsAcceptsChineseInstallPath(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "测试 安装")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runtimeExe := filepath.Join(root, "aquest-backend.exe")
+	if err := os.WriteFile(runtimeExe, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	postgresDir := filepath.Join(root, "postgres")
+	binDir := filepath.Join(postgresDir, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initdbPath := filepath.Join(binDir, "initdb.exe")
+	if err := os.WriteFile(initdbPath, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateNativePaths(root, runtimeExe, postgresDir); err != nil {
+		t.Fatalf("中文安装目录应能通过短路径启动: %v", err)
+	}
+}
+
 func TestExeSuffix(t *testing.T) {
 	suffix := exeSuffix()
 	if suffix != "" && suffix != ".exe" {

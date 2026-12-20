@@ -50,13 +50,14 @@ func (m *postgresManager) logf(format string, args ...any) {
 }
 
 func (m *postgresManager) binary(name string) string {
-	return filepath.Join(m.binDir, name+exeSuffix())
+	// PostgreSQL 工具按 ANSI 代码页解析自身路径，Windows 下统一通过短路径启动。
+	return shortPathArg(filepath.Join(m.binDir, name+exeSuffix()))
 }
 
 // env 构造 PostgreSQL 工具的运行环境。
 func (m *postgresManager) env() []string {
 	env := make([]string, 0, 4)
-	pathValue := m.binDir
+	pathValue := shortPathArg(m.binDir)
 	if current := os.Getenv("PATH"); current != "" {
 		pathValue += string(os.PathListSeparator) + current
 	}

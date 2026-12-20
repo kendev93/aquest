@@ -39,6 +39,11 @@ func shortPathArg(path string) string {
 	return path
 }
 
+// validateNativePaths 非 Windows 平台无需校验路径编码。
+func validateNativePaths(_, _, _ string) error {
+	return nil
+}
+
 func (m *postgresManager) startElevatedPostgres(_ context.Context, _ string) (bool, error) {
 	return false, nil
 }

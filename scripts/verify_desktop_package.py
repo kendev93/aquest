@@ -160,8 +160,10 @@ def main() -> None:
         if sys.platform == "win32":
             grant_windows_users_access(root)
         data = root / "测试 data"
+        # Windows 下同时验证解压目录包含中文与空格的情况，覆盖 PostgreSQL 工具的路径编码问题。
+        extract_root = root / "测试 安装" if sys.platform == "win32" else root
         try:
-            with package_executable(archive.resolve(), root) as executable:
+            with package_executable(archive.resolve(), extract_root) as executable:
                 verify(executable, data)
         except Exception:
             for log in sorted((data / "logs").glob("*.log")):

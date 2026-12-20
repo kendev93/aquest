@@ -11,7 +11,7 @@
 
 macOS dmg 使用品牌图标作为卷图标与 dmg 文件图标（与 `assets/branding/aquest-mark.png` 一致），并配置了 Finder 拖拽引导界面（品牌背景图、箭头提示与固定的图标位置），背景素材位于 `packaging/macos/dmg-background.png`。
 
-- Windows 没有安装程序，不写注册表，不需要管理员权限；升级时退出应用后替换解压目录即可。
+- Windows 没有安装程序，不写注册表，不需要管理员权限；升级时退出应用后替换解压目录即可。解压目录与数据目录应尽量使用纯英文路径（如 `D:\AQuest`、`D:\AQuestData`），避免内嵌 PostgreSQL 在无法转换为 8.3 短路径时因中文路径启动失败；可通过 `AQEST_DATA_DIR` 或 `--data-dir` 指定纯英文数据目录。
 - 未配置签名凭据时产物为未签名包；macOS 仅做 ad-hoc 签名，不能通过 Gatekeeper，Windows 可能出现 SmartScreen 提示。正式发布必须配置签名凭据。
 
 ## 运行结构

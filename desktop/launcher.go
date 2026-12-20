@@ -162,7 +162,7 @@ func (l *launcher) validatePaths() error {
 	if err != nil || info.IsDir() {
 		return fmt.Errorf("找不到内嵌 PostgreSQL 可执行文件: %s", postgresBinary)
 	}
-	return nil
+	return validateNativePaths(l.paths.dataDir, l.paths.runtimeExe, l.paths.postgresDir)
 }
 
 // checkPorts 检查前端与后端端口是否空闲；PostgreSQL 端口由管理器在启动时处理复用。
@@ -258,7 +258,7 @@ func (l *launcher) start() error {
 
 	backend, err := startChild(childOptions{
 		name:       "backend",
-		executable: l.paths.runtimeExe,
+		executable: shortPathArg(l.paths.runtimeExe),
 		args: []string{
 			"serve",
 			"--host", "127.0.0.1",
@@ -285,7 +285,7 @@ func (l *launcher) start() error {
 	if l.cfg.StartWorker {
 		worker, err := startChild(childOptions{
 			name:       "worker",
-			executable: l.paths.runtimeExe,
+			executable: shortPathArg(l.paths.runtimeExe),
 			args:       []string{"worker"},
 			env:        l.workerEnv(),
 			logPath:    filepath.Join(l.paths.logsDir, "worker.log"),
@@ -330,7 +330,7 @@ func (l *launcher) initializeDatabase() error {
 	l.logger.Printf("校验数据库结构…")
 	output, err := runCommand(
 		l.ctx,
-		l.paths.runtimeExe,
+		shortPathArg(l.paths.runtimeExe),
 		[]string{"init-db", "--create-database"},
 		l.backendEnv(),
 		2*time.Minute,

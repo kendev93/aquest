@@ -31,6 +31,10 @@ func main() {
 	}
 	if err := run(opts, headless); err != nil {
 		fmt.Fprintf(os.Stderr, "AQuest 启动失败: %v\n", err)
+		if !headless {
+			// 双击启动时控制台窗口会立即关闭，必须弹窗展示早期启动错误。
+			showError("AQuest 启动失败", err.Error())
+		}
 		os.Exit(1)
 	}
 }
