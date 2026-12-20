@@ -94,6 +94,7 @@ _EASTMONEY_CATALOG_HOSTS = (
 _EASTMONEY_HISTORY_URL = "https://push2his.eastmoney.com/api/qt/stock/kline/get"
 _EASTMONEY_SHAREBONUS_URL = "https://datacenter-web.eastmoney.com/api/data/v1/get"
 _TENCENT_HISTORY_URL = "https://proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline/get"
+_TENCENT_HISTORY_ALTERNATE_URL = "https://web.ifzq.gtimg.cn/appstock/app/newfqkline/get"
 _EASTMONEY_PAGE_SIZE = 5_000
 # What the server actually returns per page when ``pz`` asks for more.
 _EASTMONEY_SERVER_PAGE_CAP = 100
@@ -544,6 +545,7 @@ class OnlineMarketClient:
     ) -> None:
         if not 1 <= page_size <= _EASTMONEY_PAGE_SIZE:
             raise ValueError("在线证券列表分页大小必须在 1 到 5000 之间")
+        self._tencent_history_url = _TENCENT_HISTORY_URL
         self._transport = transport or _http_transport
         self._page_size = page_size
         self._sleep = sleep
@@ -620,6 +622,28 @@ class OnlineMarketClient:
 
         if start_date > end_date:
             raise ValueError("交易日历开始日期不能晚于结束日期")
+        try:
+            return self._fetch_eastmoney_calendar(start_date, end_date, timeout=timeout)
+        except OnlineProviderError as eastmoney_error:
+            try:
+                frame = self.fetch_tencent_benchmark_history(
+                    "000001",
+                    start_date.strftime("%Y%m%d"),
+                    end_date.strftime("%Y%m%d"),
+                    timeout=timeout,
+                )
+                dates = tuple(sorted(set(frame["date"].dt.date)))
+                if dates:
+                    return dates
+                raise OnlineDataError("Tencent 上证指数未返回有效交易日")
+            except OnlineProviderError as tencent_error:
+                raise OnlineProviderError(
+                    f"交易日历获取失败（东方财富：{eastmoney_error}；腾讯：{tencent_error}）"
+                ) from tencent_error
+
+    def _fetch_eastmoney_calendar(
+        self, start_date: date, end_date: date, *, timeout: float
+    ) -> tuple[date, ...]:
         payload = self._request(
             _EASTMONEY_HISTORY_URL,
             {
@@ -893,8 +917,7 @@ class OnlineMarketClient:
         etf_symbol = f"sh{normalized_symbol}"
         rows: list[tuple[pd.Timestamp, float]] = []
         for year in range(start.year, end.year + 1):
-            payload = self._request(
-                _TENCENT_HISTORY_URL,
+            payload = self._request_tencent_history(
                 {
                     "_var": f"kline_day{year}",
                     "param": f"{etf_symbol},day,{year}-01-01,{year + 1}-12-31,640,qfq",
@@ -944,8 +967,7 @@ class OnlineMarketClient:
         symbol = f"{market.lower()}{code}"
         parts: list[pd.DataFrame] = []
         for year in range(start.year, end.year + 1):
-            payload = self._request(
-                _TENCENT_HISTORY_URL,
+            payload = self._request_tencent_history(
                 {
                     "_var": f"kline_day{year}",
                     # param 第 6 段是复权类型，留空即不复权。复权价不能当数据源：
@@ -1031,6 +1053,29 @@ class OnlineMarketClient:
         if frame.empty:
             frame.attrs[_EMPTY_RESPONSE_STATUS_ATTR] = _VALID_NO_DATA_STATUS
         return frame
+
+    def _request_tencent_history(
+        self, params: Mapping[str, object], timeout: float
+    ) -> Mapping[str, object]:
+        preferred_url = self._tencent_history_url
+        alternate_url = (
+            _TENCENT_HISTORY_ALTERNATE_URL
+            if preferred_url == _TENCENT_HISTORY_URL
+            else _TENCENT_HISTORY_URL
+        )
+        try:
+            return self._request(preferred_url, params, timeout)
+        except OnlineProviderError as primary_error:
+            if is_throttling_error(primary_error):
+                raise
+            try:
+                payload = self._request(alternate_url, params, timeout)
+            except OnlineProviderError as alternate_error:
+                raise OnlineProviderError(
+                    f"Tencent 两个日线入口均不可用：{primary_error}；{alternate_error}"
+                ) from alternate_error
+            self._tencent_history_url = alternate_url
+            return payload
 
     def _request(
         self,
@@ -1411,10 +1456,10 @@ class OnlineMarketSync:
             "instrument_types": ["stock"],
             "boards": sorted(_STOCK_BOARDS),
             "history_sources": [
-                "eastmoney",
                 "tencent",
+                "eastmoney",
             ],
-            "fallback_policy": "East Money → Tencent",
+            "fallback_policy": "Tencent（含备用域名）→ East Money",
             "adjustments": ["raw"],
             "history": "full_or_incremental",
         }

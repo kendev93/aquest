@@ -316,6 +316,46 @@ def test_online_client_reads_sse_daily_sessions_for_the_calendar() -> None:
     assert calls[0][1]["klt"] == "101"
 
 
+def test_calendar_uses_tencent_index_when_eastmoney_times_out() -> None:
+    hosts: list[str] = []
+
+    def transport(url, params, timeout):
+        hosts.append(url)
+        if "eastmoney.com" in url:
+            raise OnlineProviderError("连接超时")
+        assert params["param"].startswith("sh000001,day,")
+        return {"data": {"sh000001": {"day": [["2025-11-03", "1", "2"], ["2025-11-04", "1", "2"]]}}}
+
+    client = OnlineMarketClient(transport=transport)
+    assert client.fetch_trading_calendar(date(2025, 11, 4), date(2025, 11, 5), timeout=4.0) == (
+        date(2025, 11, 4),
+    )
+    assert ["eastmoney.com" in url for url in hosts] == [True, False]
+
+
+def test_tencent_history_uses_alternate_host_and_preserves_units() -> None:
+    hosts: list[str] = []
+
+    def transport(url, params, timeout):
+        hosts.append(url)
+        assert params["param"].endswith(",640,")
+        if "proxy.finance.qq.com" in url:
+            raise OnlineProviderError("连接超时")
+        return {
+            "data": {
+                "sh600000": {"day": [["2025-11-04", "10", "11", "12", "9", "100", {}, "2", "3"]]}
+            }
+        }
+
+    client = OnlineMarketClient(transport=transport)
+    for _ in range(2):
+        frame = client.fetch_tencent_daily_history(
+            "SH", "600000", "20251104", "20251104", timeout=4
+        )
+        assert frame[["close", "volume", "amount"]].iloc[0].tolist() == [11, 100, 30_000]
+    assert ["proxy.finance.qq.com" in url for url in hosts] == [True, False, False]
+
+
 def test_market_data_sync_forwards_the_calendar_probe_to_its_online_provider(
     tmp_path: Path,
 ) -> None:
