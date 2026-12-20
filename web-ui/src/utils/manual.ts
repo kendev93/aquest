@@ -35,6 +35,26 @@ const GROUP_SPECS: GroupSpec[] = [
   },
 ]
 
+export function renderManualText(): string {
+  const sections = guides.map((guide, index) => {
+    const groups = GROUP_SPECS.flatMap(({ label, ordered, pick }) => {
+      const items = pick(guide)
+      if (!items.length) return []
+      const lines = items.map((item, itemIndex) => `${ordered ? `${itemIndex + 1}.` : '-'} ${item}`)
+      return [[label, ...lines].join('\n')]
+    })
+    const next = guide.next.map((item) => `- ${item.label}（${item.path}）`)
+    if (next.length) groups.push(['下一步', ...next].join('\n'))
+    return [`${index + 1}. ${guide.title}（${guide.path}）`, guide.summary, ...groups].join('\n\n')
+  })
+  return [
+    'AQuest 平台使用手册（详尽版）',
+    '可把本文件上传给 AI，附上页面名称和你想完成的操作，按手册查询步骤和结果口径。',
+    ...sections,
+    '',
+  ].join('\n\n')
+}
+
 /**
  * 查询串切成关键词：按空白分，多个词之间是「都要出现」。
  * 中文没有分词，所以做的是字面包含——「手续费」搜不到只写了「佣金」的那条，

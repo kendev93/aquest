@@ -2,6 +2,7 @@ import { mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it } from 'vitest'
 
 import guides from '../data/pageGuides.json'
+import { renderManualText } from '../utils/manual'
 import UserManualPage from './UserManualPage.vue'
 
 const PAGE_COUNT = guides.guides.length
@@ -21,6 +22,18 @@ describe('UserManualPage', () => {
     expect(wrapper.findAll('[data-testid="manual-toc"] a').length).toBe(PAGE_COUNT)
     expect(wrapper.findAll('[data-testid="manual-article"]').length).toBe(PAGE_COUNT)
     expect(wrapper.get('[data-testid="manual-count"]').text()).toContain(`共 ${PAGE_COUNT} 个页面`)
+  })
+
+  it('搜索时仍可下载完整文本手册', async () => {
+    const wrapper = mount(UserManualPage)
+    await search(wrapper, '衰减比')
+
+    expect(wrapper.get('button.secondary-button').text()).toBe('下载完整手册（TXT）')
+    const manual = renderManualText()
+    for (const guide of guides.guides) {
+      expect(manual).toContain(`${guide.title}（${guide.path}）`)
+      for (const step of guide.steps) expect(manual).toContain(step)
+    }
   })
 
   it('目录锚点和正文 id 一一对应（对不上就是点了没反应）', () => {

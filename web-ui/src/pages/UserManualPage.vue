@@ -3,7 +3,7 @@ import { computed, ref } from 'vue'
 
 import HighlightText from '../components/HighlightText.vue'
 import PageIntro from '../components/PageIntro.vue'
-import { manualAnchor, searchManual } from '../utils/manual'
+import { manualAnchor, renderManualText, searchManual } from '../utils/manual'
 import AppTopbar from '../components/AppTopbar.vue'
 
 const query = ref('')
@@ -15,6 +15,18 @@ const countText = computed(() => {
   if (!querying) return `共 ${total} 个页面`
   return `匹配到 ${sections.length} / ${total} 个页面，${hitLines} 条内容`
 })
+function downloadManual(): void {
+  const url = URL.createObjectURL(new Blob(['\uFEFF', renderManualText()], {
+    type: 'text/plain;charset=utf-8',
+  }))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = 'AQuest-平台使用手册.txt'
+  document.body.append(link)
+  link.click()
+  link.remove()
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
 </script>
 
 <template>
@@ -58,6 +70,9 @@ const countText = computed(() => {
               清空
             </button>
           </div>
+          <button class="secondary-button" type="button" @click="downloadManual">
+            下载完整手册（TXT）
+          </button>
           <p class="manual-count" data-testid="manual-count">{{ countText }}</p>
           <nav class="manual-toc" aria-label="手册目录" data-testid="manual-toc">
             <a
