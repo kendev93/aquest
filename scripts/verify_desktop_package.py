@@ -23,14 +23,18 @@ from aquest.market_data.store import MarketDataStore
 from aquest.strategy_discovery.postgres_job_store import PostgresStrategyJobStore
 
 
+def verify_manual(manual: str) -> None:
+    for section in ("如何用 AI 查手册", "榜单模拟盘", "本地行情", "17. 使用手册"):
+        if section not in manual:
+            raise RuntimeError(f"桌面版使用手册缺少内容：{section}")
+
+
 @contextmanager
 def package_executable(archive: Path, root: Path) -> Iterator[Path]:
     if archive.suffix == ".zip":
         with zipfile.ZipFile(archive) as package:
             manual = package.read("AQuest/AQuest-平台使用手册.txt").decode("utf-8-sig")
-            for section in ("如何用 AI 查手册", "榜单模拟盘", "本地行情", "17. 使用手册"):
-                if section not in manual:
-                    raise RuntimeError(f"Windows ZIP 使用手册缺少内容：{section}")
+            verify_manual(manual)
             package.extractall(root)
         yield root / "AQuest" / "AQuest.exe"
     else:
@@ -48,6 +52,7 @@ def package_executable(archive: Path, root: Path) -> Iterator[Path]:
             check=True,
         )
         try:
+            verify_manual((mount / "AQuest-平台使用手册.txt").read_text(encoding="utf-8-sig"))
             yield mount / "AQuest.app" / "Contents" / "MacOS" / "AQuest"
         finally:
             subprocess.run(["hdiutil", "detach", str(mount)], check=True)
