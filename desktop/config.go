@@ -74,7 +74,7 @@ func resolveDataDir(override string) (string, error) {
 		}
 		return filepath.Join(home, "Library", "Application Support", "Aquest"), nil
 	case "windows":
-		return resolveWindowsDataDir(), nil
+		return resolveWindowsDataDir()
 	default:
 		home, err := os.UserHomeDir()
 		if err != nil {
@@ -84,46 +84,62 @@ func resolveDataDir(override string) (string, error) {
 	}
 }
 
-// resolveWindowsDataDir 返回 Windows 默认数据目录（纯英文、不含用户名）。
-//
-// 使用 %ProgramData%\AQuest 而不是 %LOCALAPPDATA%\Aquest，避免中文用户名导致路径
-// 包含非 ASCII 字符；若新目录尚不存在而旧版目录存在，会尝试整体迁移，迁移失败时
-// 继续使用旧目录，保证已有数据可用。
-func resolveWindowsDataDir() string {
+// resolveWindowsDataDir 在旧实例停止后，将旧数据发布到默认目录。
+func resolveWindowsDataDir() (string, error) {
 	programData := strings.TrimSpace(os.Getenv("ProgramData"))
 	if programData == "" {
 		programData = `C:\ProgramData`
 	}
 	target := filepath.Join(programData, "AQuest")
 	legacy := legacyWindowsDataDir()
-	if legacy == "" || legacy == target {
-		return target
+	if legacy == "" || strings.EqualFold(legacy, target) {
+		return target, nil
 	}
-	if _, err := os.Stat(target); err == nil {
-		return target
+	if _, err := os.Stat(target); !errors.Is(err, os.ErrNotExist) {
+		return target, err
 	}
 	if _, err := os.Stat(legacy); err != nil {
-		return target
+		if errors.Is(err, os.ErrNotExist) {
+			return target, nil
+		}
+		return "", err
 	}
-	if err := moveDirectory(legacy, target); err != nil {
-		// 迁移失败时继续使用旧目录，保证已有数据仍可访问。
-		return legacy
+	if err := migrateWindowsData(legacy, target); err != nil {
+		return "", err
 	}
-	return target
+	return target, nil
 }
 
-// moveDirectory 尝试整体移动目录；跨盘等原因重命名失败时退回复制并删除源目录。
-func moveDirectory(source, target string) error {
-	if err := os.Rename(source, target); err == nil {
-		return nil
-	}
-	if err := copyDirectory(source, target); err != nil {
-		_ = os.RemoveAll(target)
+func migrateWindowsData(source, target string) error {
+	release, running, err := acquireInstanceLock(source)
+	if err != nil {
 		return err
 	}
-	// 复制成功后旧目录删除失败不影响使用新目录，残留数据可稍后手动清理。
-	_ = os.RemoveAll(source)
-	return nil
+	if running {
+		return errors.New("旧版 AQuest 仍在运行，请先从托盘退出再启动新版")
+	}
+	defer release()
+	if _, err := os.Stat(target); !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if _, err := os.Stat(filepath.Join(source, "pgdata", "postmaster.pid")); !errors.Is(err, os.ErrNotExist) {
+		if err != nil {
+			return err
+		}
+		return errors.New("旧数据库未正常关闭，请先用旧版 AQuest 启动并正常退出")
+	}
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return err
+	}
+	staging, err := os.MkdirTemp(filepath.Dir(target), ".aquest-migration-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(staging)
+	if err := copyDirectory(source, staging); err != nil {
+		return fmt.Errorf("复制旧版数据失败: %w", err)
+	}
+	return os.Rename(staging, target)
 }
 
 // copyDirectory 递归复制目录并保留文件权限位。
@@ -135,6 +151,12 @@ func copyDirectory(source, target string) error {
 		relative, err := filepath.Rel(source, path)
 		if err != nil {
 			return err
+		}
+		if relative == "launcher.lock" {
+			return nil
+		}
+		if !entry.IsDir() && !entry.Type().IsRegular() {
+			return fmt.Errorf("无法迁移特殊文件: %s", path)
 		}
 		destination := filepath.Join(target, relative)
 		if entry.IsDir() {

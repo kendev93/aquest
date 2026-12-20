@@ -31,7 +31,7 @@ macOS dmg 使用品牌图标作为卷图标与 dmg 文件图标（与 `assets/br
 ## 数据目录
 
 - macOS：`~/Library/Application Support/Aquest/`
-- Windows：`%ProgramData%\AQuest\`（默认使用纯英文路径，避免中文用户名导致路径编码问题；旧版 `%LOCALAPPDATA%\Aquest` 首次启动时会自动迁移）
+- Windows：`%ProgramData%\AQuest\`（默认使用纯英文路径，避免中文用户名导致路径编码问题；旧版 `%LOCALAPPDATA%\Aquest` 退出旧版后，首次启动新版会自动迁移并保留旧目录）
 - 可用环境变量 `AQEST_DATA_DIR` 覆盖；启动器也支持 `--data-dir` 参数。
 
 目录内容：

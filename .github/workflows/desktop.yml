@@ -10,6 +10,11 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      online_market:
+        description: 测试实际行情下载（需要访问外部行情源）
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -88,7 +93,7 @@ jobs:
         run: python scripts/build_desktop.py --output-dir dist/desktop
 
       - name: 验证桌面分发包
-        run: python -m scripts.verify_desktop_package dist/desktop
+        run: python -m scripts.verify_desktop_package dist/desktop ${{ inputs.online_market && '--online-market' || '' }}
 
       - uses: actions/upload-artifact@v7
         with:
@@ -160,7 +165,7 @@ jobs:
         run: python scripts/build_desktop.py --output-dir dist/desktop
 
       - name: 验证桌面分发包
-        run: python -m scripts.verify_desktop_package dist/desktop
+        run: python -m scripts.verify_desktop_package dist/desktop ${{ inputs.online_market && '--online-market' || '' }}
 
       - uses: actions/upload-artifact@v7
         with:

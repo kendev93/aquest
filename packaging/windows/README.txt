@@ -14,7 +14,7 @@ AQuest __VERSION__（Windows 解压即用版）
 【数据位置】
 默认数据目录：%ProgramData%\AQuest（纯英文路径，不包含 Windows 用户名）
 包含 config.json、pgdata/、logs/、strategy-worker-token 与 cache/。
-旧版本的 %LOCALAPPDATA%\Aquest 会在首次启动时自动迁移。
+旧版本的 %LOCALAPPDATA%\Aquest 会在退出旧版后由新版自动迁移，并保留原目录。
 替换解压目录或升级程序不会删除该数据目录。
 
 【升级】

@@ -45,6 +45,24 @@ func run(opts launcherOptions, headless bool) error {
 	if err != nil {
 		return err
 	}
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		return err
+	}
+	release, running, err := acquireInstanceLock(dataDir)
+	if err != nil {
+		return err
+	}
+	if running {
+		if !headless && !opts.noBrowser {
+			cfg, err := loadConfig(dataDir)
+			if err == nil {
+				_ = openBrowser(fmt.Sprintf("http://127.0.0.1:%d/aquest", cfg.WebPort))
+			}
+		}
+		return nil
+	}
+	defer release()
+
 	logPath := filepath.Join(dataDir, "logs", "launcher.log")
 	logger, logFile, err := newLogger(logPath)
 	if err != nil {
@@ -60,19 +78,9 @@ func run(opts launcherOptions, headless bool) error {
 	if err != nil {
 		return err
 	}
-
-	release, running, err := acquireInstanceLock(dataDir)
-	if err != nil {
+	if err := archiveLegacyPythonLogs(paths.logsDir); err != nil {
 		return err
 	}
-	if running {
-		logger.Printf("已有 AQuest 实例在运行，直接打开浏览器")
-		if !headless && !opts.noBrowser {
-			_ = openBrowser(fmt.Sprintf("http://127.0.0.1:%d/aquest", cfg.WebPort))
-		}
-		return nil
-	}
-	defer release()
 
 	if headless {
 		opts.noBrowser = true

@@ -15,6 +15,7 @@ import zipfile
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from unittest.mock import patch
 from urllib.parse import quote
 from urllib.request import urlopen
 
@@ -49,10 +50,13 @@ def package_executable(archive: Path, root: Path) -> Iterator[Path]:
 
 
 @contextmanager
-def running_app(executable: Path, data: Path) -> Iterator[dict[str, int]]:
-    process = subprocess.Popen(
-        [str(executable), "--headless", "--data-dir", str(data)], stdin=subprocess.PIPE
-    )
+def running_app(
+    executable: Path, data: Path, *, use_default: bool = False
+) -> Iterator[dict[str, int]]:
+    command = [str(executable), "--headless"]
+    if not use_default:
+        command.extend(["--data-dir", str(data)])
+    process = subprocess.Popen(command, stdin=subprocess.PIPE)
     try:
         deadline = time.monotonic() + 180
         while time.monotonic() < deadline:
@@ -91,9 +95,9 @@ def running_app(executable: Path, data: Path) -> Iterator[dict[str, int]]:
                 raise
 
 
-def verify(executable: Path, data: Path) -> None:
+def verify(executable: Path, data: Path, *, existing_job: str | None = None) -> str:
     job_id = uuid.uuid4().hex
-    with running_app(executable, data) as config:
+    with running_app(executable, data, use_default=existing_job is not None) as config:
         password = quote((data / "postgres-password").read_text().strip(), safe="")
         os.environ["AQUEST_POSTGRES_STATE_DSN"] = (
             f"postgresql://aquest:{password}@127.0.0.1:{config['postgres_port']}/aquest"
@@ -101,6 +105,10 @@ def verify(executable: Path, data: Path) -> None:
         market = MarketDataStore()
         try:
             store = PostgresStrategyJobStore(market)
+            if existing_job is not None:
+                state = store.read_state(existing_job) or {}
+                if state.get("status") != "failed":
+                    raise RuntimeError("默认路径启动后未找到迁移前的任务记录")
             # 故意提供无效任务，用稳定的错误结果验证 worker 领取、分发和上报，
             # 无需从网络下载行情。
             store.create(job_id, operation="discovery", payload={}, description="桌面包验证")
@@ -122,7 +130,7 @@ def verify(executable: Path, data: Path) -> None:
             if listener.connect_ex(("127.0.0.1", config[key])) == 0:
                 raise RuntimeError(f"退出后端口仍在监听：{config[key]}")
 
-    with running_app(executable, data) as restarted:
+    with running_app(executable, data, use_default=existing_job is not None) as restarted:
         if restarted != config:
             raise RuntimeError("重启后配置发生变化")
         market = MarketDataStore()
@@ -132,6 +140,8 @@ def verify(executable: Path, data: Path) -> None:
                 raise RuntimeError("重启后验证任务未保留")
         finally:
             market.close_postgres_state()
+
+    return job_id
 
 
 def grant_windows_users_access(root: Path) -> None:
@@ -152,6 +162,7 @@ def grant_windows_users_access(root: Path) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
+    parser.add_argument("--online-market", action="store_true")
     args = parser.parse_args()
     suffix = "*.zip" if sys.platform == "win32" else "*.dmg"
     (archive,) = args.directory.glob(suffix)
@@ -164,7 +175,41 @@ def main() -> None:
         extract_root = root / "测试 安装" if sys.platform == "win32" else root
         try:
             with package_executable(archive.resolve(), extract_root) as executable:
-                verify(executable, data)
+                if sys.platform == "win32":
+                    local = root / "测试 data"
+                    data = local / "Aquest"
+                    legacy_job = verify(executable, data)
+                    old_log = data / "logs" / "backend.log"
+                    old_log.write_bytes("旧版日志".encode("gbk"))
+                    (old_log.parent / ".python-logs-utf8").unlink(missing_ok=True)
+                    program = root / "ProgramData"
+                    data = program / "AQuest"
+                    with patch.dict(
+                        os.environ,
+                        {
+                            "ProgramData": str(program),
+                            "LOCALAPPDATA": str(local),
+                            "AQEST_DATA_DIR": "",
+                        },
+                    ):
+                        verify(executable, data, existing_job=legacy_job)
+                    if not old_log.exists() or not list(
+                        (data / "logs").glob("backend.log.legacy-*")
+                    ):
+                        raise RuntimeError("旧版日志未归档或迁移源被删除")
+                    (data / "logs" / "backend.log").read_text(encoding="utf-8")
+                else:
+                    verify(executable, data)
+                if args.online_market:
+                    resource = executable.parent
+                    if sys.platform == "darwin":
+                        resource = resource.parent / "Resources"
+                    runtime = (
+                        resource
+                        / "runtime"
+                        / ("aquest-backend.exe" if sys.platform == "win32" else "aquest-backend")
+                    )
+                    subprocess.run([str(runtime), "--check-online-market"], check=True, timeout=180)
         except Exception:
             for log in sorted((data / "logs").glob("*.log")):
                 print(f"\n{log.name}\n{log.read_text(encoding='utf-8', errors='replace')[-8000:]}")

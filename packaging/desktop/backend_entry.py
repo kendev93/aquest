@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import multiprocessing
+import sys
 
 
 def main() -> None:
@@ -16,6 +17,26 @@ def main() -> None:
     multiprocessing.freeze_support()
     # 桌面包的市场目录依赖此模块，启动验收应能发现打包漏收。
     import baostock  # noqa: F401
+
+    if sys.argv[1:] == ["--check-online-market"]:
+        from datetime import date
+
+        from aquest.adapters.baostock_catalog import fetch_all_securities
+        from aquest.adapters.online_market_sync import OnlineMarketSync
+
+        if fetch_all_securities(trade_date=date(2025, 11, 7), timeout=45).empty:
+            raise SystemExit("桌面行情验收未下载到证券目录")
+
+        frame = OnlineMarketSync().fetch_daily_bars(
+            "600000",
+            market="SH",
+            start_date=date(2025, 11, 3),
+            end_date=date(2025, 11, 7),
+            timeout=10,
+        )
+        if frame.empty:
+            raise SystemExit("桌面行情验收未下载到日线")
+        return
 
     from aquest.cli import main as cli_main
 
