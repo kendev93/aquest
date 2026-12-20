@@ -27,6 +27,10 @@ from aquest.strategy_discovery.postgres_job_store import PostgresStrategyJobStor
 def package_executable(archive: Path, root: Path) -> Iterator[Path]:
     if archive.suffix == ".zip":
         with zipfile.ZipFile(archive) as package:
+            manual = package.read("AQuest/AQuest-平台使用手册.txt").decode("utf-8-sig")
+            for section in ("如何用 AI 查手册", "榜单模拟盘", "本地行情", "17. 使用手册"):
+                if section not in manual:
+                    raise RuntimeError(f"Windows ZIP 使用手册缺少内容：{section}")
             package.extractall(root)
         yield root / "AQuest" / "AQuest.exe"
     else:

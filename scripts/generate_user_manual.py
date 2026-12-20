@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 from collections.abc import Iterable
 from pathlib import Path
@@ -79,7 +80,7 @@ def ordered_lines(items: Iterable[str]) -> str:
     return "\n".join(f"{index}. {item}" for index, item in enumerate(items, start=1))
 
 
-def render() -> str:
+def render(*, include_source_note: bool = True) -> str:
     payload = json.loads(SOURCE.read_text(encoding="utf-8"))
     guides = {item["key"]: item for item in payload["guides"]}
 
@@ -91,17 +92,19 @@ def render() -> str:
             f"pageGuides.json 对齐，避免有的页面没被写进手册。"
         )
 
-    parts: list[str] = [
-        "# 用户手册",
-        "",
-        "> 本文件由 `scripts/generate_user_manual.py` 自动生成，**不要直接编辑**。",
-        "> 想改内容请改 `web-ui/src/data/pageGuides.json`（页面上的「这个功能怎么用」区块",
-        "> 读的是同一份文件），然后执行：",
-        ">",
-        "> ```bash",
-        "> python3 scripts/generate_user_manual.py",
-        "> ```",
-        "",
+    parts: list[str] = ["# 用户手册", ""]
+    if include_source_note:
+        parts += [
+            "> 本文件由 `scripts/generate_user_manual.py` 自动生成，**不要直接编辑**。",
+            "> 想改内容请改 `web-ui/src/data/pageGuides.json`（页面上的「这个功能怎么用」区块",
+            "> 读的是同一份文件），然后执行：",
+            ">",
+            "> ```bash",
+            "> python3 scripts/generate_user_manual.py",
+            "> ```",
+            "",
+        ]
+    parts += [
         "A股策略研究是一个**日线级别的研究工具**：它帮你在 A 股日线上确认一个想法有没有证据，",
         "它不连接券商、不产生下单。这一点决定了下面所有功能的边界——每个页面都明确写出了",
         "「它能回答什么」和「它不能回答什么」，读的时候请特别留意后者。",
@@ -175,9 +178,52 @@ def render() -> str:
     return "\n".join(parts)
 
 
+def render_windows(version: str) -> str:
+    quick_start = (REPO_ROOT / "packaging" / "windows" / "README.txt").read_text(encoding="utf-8")
+    sections = [
+        f"AQuest {version} Windows 平台使用手册（详尽版）",
+        "【如何用 AI 查手册】\n"
+        "把本文件上传给你常用的 AI，再描述你想完成的事或页面上的提示。"
+        "附上页面名称、所选目标、交易日和必要的错误信息，回答会更具体。"
+        "日志可先删去个人路径、密码和令牌。\n\n"
+        "可复制提问\n"
+        "请根据附件中的 AQuest 手册回答。先告诉我应该打开哪个页面，然后列出"
+        "前置条件、点击顺序和如何判断成功。手册没说明的地方请明确指出。"
+        "我的问题是：[在这里填写问题]。\n\n"
+        "例如：第一次如何同步行情？公式选股怎么接到组合回测？"
+        "为什么模拟盘的最新净值日期比信号日期早？",
+        quick_start.replace("__VERSION__", version).strip(),
+        "【按目标查找】\n"
+        "第一次使用：先看「本地行情」，同步后确认覆盖日期和标的数量。\n"
+        "自定义条件：公式选股 → 买卖条件研究 → 组合回测或候选库。\n"
+        "研究单只股票：标的检验台 → 个股研究或波段研究。\n"
+        "跟踪全市场：全市场策略池 → 刷新最新交易日信号 → 榜单模拟盘。\n"
+        "复盘与比较：策略追踪、因子归因、历史对比。\n\n"
+        "【榜单模拟盘快速上手】\n"
+        "从全市场策略池的买入信号区进入「模拟盘」或「创建模拟盘」。"
+        "选择策略目标、榜单、首批信号日，填写资金、持仓上限和再平衡阈值。"
+        "创建后点击模拟盘名称，查看净值、持仓、下个交易日操作和成交。"
+        "当没有可选日期时，回策略池为对应目标完成一次信号扫描；"
+        "当信号已出但净值未推进时，同时核对下一交易日行情和信号归档。"
+        "详细成交口径见第 9 章。",
+        render(include_source_note=False),
+    ]
+    return "\n\n".join(sections)
+
+
 def main() -> None:
-    TARGET.write_text(render(), encoding="utf-8")
-    print(f"已生成 {TARGET.relative_to(REPO_ROOT)}")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--windows-version", help="生成随 Windows ZIP 发布的手册")
+    parser.add_argument("--output", type=Path, help="指定生成文件路径")
+    args = parser.parse_args()
+    if args.windows_version is not None:
+        if args.output is None:
+            parser.error("--windows-version 需要同时提供 --output")
+        args.output.write_text(render_windows(args.windows_version), encoding="utf-8-sig")
+    else:
+        target = args.output or TARGET
+        target.write_text(render(), encoding="utf-8")
+    print(f"已生成 {args.output or TARGET}")
 
 
 if __name__ == "__main__":

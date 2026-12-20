@@ -372,6 +372,16 @@ def stage_windows(version: str, go: str, backend_dir: Path, postgres_dir: Path) 
 
     readme = (ROOT / "packaging" / "windows" / "README.txt").read_text(encoding="utf-8")
     (stage / "README.txt").write_text(readme.replace("__VERSION__", version), encoding="utf-8")
+    run(
+        [
+            sys.executable,
+            str(ROOT / "scripts" / "generate_user_manual.py"),
+            "--windows-version",
+            version,
+            "--output",
+            str(stage / "AQuest-平台使用手册.txt"),
+        ]
+    )
     return stage
 
 
