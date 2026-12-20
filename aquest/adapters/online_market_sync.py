@@ -298,13 +298,14 @@ def _http_transport(url: str, params: Mapping[str, object], timeout: float) -> o
             "User-Agent": _USER_AGENT,
         },
     )
+    host = urlsplit(url).hostname or "未知主机"
     try:
         with urlopen(request, timeout=timeout) as response:
             return response.read()
     except HTTPError as exc:
-        raise OnlineProviderError(f"在线行情请求失败: HTTP {exc.code}") from exc
+        raise OnlineProviderError(f"在线行情请求失败（{host}）: HTTP {exc.code}") from exc
     except (URLError, TimeoutError, OSError) as exc:
-        raise OnlineProviderError(f"在线行情网络请求失败: {exc}") from exc
+        raise OnlineProviderError(f"在线行情网络请求失败（{host}）: {exc}") from exc
 
 
 def _reject_failed_payload(payload: Mapping[str, object]) -> Mapping[str, object]:
@@ -1705,22 +1706,12 @@ class OnlineMarketSync:
 
     @staticmethod
     def _warn_catalog_unavailable(detail: BaseException | None) -> None:
-        """Log the one fallback that is not actually a fallback.
-
-        东财 ``clist`` 目录接口已被封禁（调研 2026-09-20 第二节），所以
-        「baostock 不可用 → 退回东财」在多数环境里等于「目录直接断供」。
-        静默退回会让人以为只是这一次运气不好，实际上同步只会覆盖库里已有的
-        标的。这里必须留下一条能看懂的告警，把补救命令一起写出来。
-        """
+        """记录目录降级及其对新标的发现的影响。"""
 
         reason = f"（原因：{detail}）" if detail is not None else ""
         logger.warning(
             "证券目录源 baostock 不可用%s，已退回东方财富目录接口；"
-            "该接口目前处于封禁状态，本次同步可能拿不到新标的。"
-            "安装目录依赖后重试：python -m pip install --require-hashes -r requirements.txt"
-            "（baostock 已并入锁文件，"
-            "不要再跑 pip install -e '.[catalog]'——它会触发 PEP 517 构建隔离，"
-            "在没有外网的环境里必然失败）",
+            "若东方财富目录也不可用，本次同步可能拿不到新标的。",
             reason,
         )
 

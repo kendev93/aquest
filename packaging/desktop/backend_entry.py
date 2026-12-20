@@ -14,6 +14,11 @@ import sys
 def main() -> None:
     """冻结可执行文件的入口：先处理 spawn 子进程参数，再进入统一 CLI。"""
 
+    # 冻结解释器可能忽略 PYTHONIOENCODING，直接配置重定向后的日志流。
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None:
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+
     multiprocessing.freeze_support()
     # 桌面包的市场目录依赖此模块，启动验收应能发现打包漏收。
     import baostock  # noqa: F401

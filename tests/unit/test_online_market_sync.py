@@ -772,8 +772,8 @@ def test_a_broken_catalog_source_warns_instead_of_failing_silently(
 
     messages = [record.getMessage() for record in caplog.records]
     assert any("baostock 不可用" in message for message in messages), messages
-    # 告警里要给出补救办法，否则看到的人不知道该装什么。
-    assert any("[catalog]" in message for message in messages), messages
+    assert any("未安装可选依赖 baostock" in message for message in messages), messages
+    assert not any("pip install" in message for message in messages), messages
 
 
 def test_catalog_sources_can_be_pinned_to_eastmoney(tmp_path: Path) -> None:
