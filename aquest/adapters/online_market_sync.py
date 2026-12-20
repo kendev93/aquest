@@ -17,7 +17,7 @@ from threading import Lock, local
 from typing import Any, Protocol, cast
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit, urlunsplit
-from urllib.request import Request, urlopen
+from urllib.request import Request, getproxies, proxy_bypass, urlopen
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -306,7 +306,11 @@ def _http_transport(url: str, params: Mapping[str, object], timeout: float) -> o
     except HTTPError as exc:
         raise OnlineProviderError(f"在线行情请求失败（{host}）: HTTP {exc.code}") from exc
     except (URLError, TimeoutError, OSError) as exc:
-        raise OnlineProviderError(f"在线行情网络请求失败（{host}）: {exc}") from exc
+        proxy_configured = bool(getproxies().get(urlsplit(url).scheme))
+        proxy_mode = "使用代理" if proxy_configured and not proxy_bypass(host) else "直连"
+        raise OnlineProviderError(
+            f"在线行情网络请求失败（{host}，{proxy_mode}，超时上限 {timeout:g} 秒）: {exc}"
+        ) from exc
 
 
 def _reject_failed_payload(payload: Mapping[str, object]) -> Mapping[str, object]:
@@ -1709,16 +1713,25 @@ class OnlineMarketSync:
                 for instrument_type in wanted
             )
             return _merge_selections(selections, provider=provider)
-        # Stocks are the only downloadable kind, so the fallback sheet needs a
-        # single quote endpoint.
-        if "stock" in wanted:
-            selections.append(
-                _selection_from_online_list(
-                    _fetch_instruments(module, timeout=config.timeout, abort_check=abort_check),
-                    config,
-                    instrument_type="stock",
-                )
+        if "stock" not in wanted:
+            return _merge_selections(selections)
+        try:
+            frame = _fetch_instruments(module, timeout=config.timeout, abort_check=abort_check)
+        except OnlineProviderError as exc:
+            logger.warning("在线证券目录当前不可用：%s", exc)
+            stored = self._store.list_instruments(
+                market=None if config.universe == "all" else config.universe.upper(),
+                instrument_types=wanted,
+                boards=config.boards,
             )
+            selection = _selection_from_stored(stored, instrument_types=wanted)
+            if not _restrict_to_codes(selection, config.codes).targets:
+                raise OnlineProviderError(
+                    f"在线证券目录不可用，本地也没有匹配标的，尚未开始日线下载：{exc}"
+                ) from exc
+            logger.warning("本次使用本地证券目录，继续同步已有标的；不发现新标的")
+            return selection
+        selections.append(_selection_from_online_list(frame, config, instrument_type="stock"))
         return _merge_selections(selections)
 
     def _fetch_catalog_frame(

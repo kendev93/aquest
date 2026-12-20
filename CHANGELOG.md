@@ -5,6 +5,12 @@
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [未发布]
+
+### 修复
+
+- **行情连接排查**：网络错误标出连接方式，保留交易日历各入口错误和 BaoStock 超时阶段。在线目录请求失败时，有本地证券目录可继续同步已有标的。
+
 ## [0.5.5]
 
 ### 修复

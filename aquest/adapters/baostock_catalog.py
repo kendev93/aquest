@@ -88,13 +88,20 @@ def fetch(day):
     return rows
 
 
+sys.stderr.write("stage: login\\n")
+sys.stderr.flush()
 login = bs.login()
 if login.error_code != "0":
     sys.stderr.write("login failed: %s\\n" % login.error_msg)
     sys.exit(2)
 try:
     requested = sys.argv[1] if len(sys.argv) > 1 else ""
-    for day in ([requested] if requested else recent_trade_days()):
+    sys.stderr.write("stage: calendar\\n")
+    sys.stderr.flush()
+    days = [requested] if requested else recent_trade_days()
+    sys.stderr.write("stage: catalog\\n")
+    sys.stderr.flush()
+    for day in days:
         rows = fetch(day)
         if rows:
             sys.stdout.write("\\n".join(rows) + "\\n")
@@ -102,6 +109,8 @@ try:
     sys.stderr.write("empty catalog\\n")
     sys.exit(4)
 finally:
+    sys.stderr.write("stage: logout\\n")
+    sys.stderr.flush()
     bs.logout()
 """
 
@@ -177,7 +186,18 @@ def _run_child(day: str, timeout: float) -> str:
         )
     except subprocess.TimeoutExpired as exc:
         # 子进程已经被 kill，这里只负责把「卡死」翻译成可重试的错误。
-        raise BaostockUnavailable(f"baostock 目录查询超过 {timeout:g} 秒无响应") from exc
+        output = exc.stderr or b""
+        stages = {
+            b"stage: login": "登录",
+            b"stage: calendar": "查询交易日",
+            b"stage: catalog": "查询证券目录",
+            b"stage: logout": "登出",
+        }
+        stage = next(
+            (stages[line] for line in reversed(output.splitlines()) if line in stages),
+            "启动子进程或导入依赖",
+        )
+        raise BaostockUnavailable(f"baostock {stage}超过 {timeout:g} 秒无响应") from exc
     except OSError as exc:  # pragma: no cover - 解释器缺失属于环境故障
         raise BaostockUnavailable(f"baostock 目录查询子进程无法启动: {exc}") from exc
     if completed.returncode != 0:

@@ -288,6 +288,29 @@ def test_eastmoney_unscoped_request_stays_stock_only(tmp_path: Path) -> None:
     assert {ref.code for ref in store.list_instruments()} == {"000001", "600000", "688001"}
 
 
+def test_catalog_network_failure_reuses_only_matching_local_symbols(tmp_path: Path) -> None:
+    class OfflineCatalog:
+        def fetch_instruments(self, *, timeout):
+            raise OnlineProviderError("目录入口超时")
+
+    store = MarketDataStore(tmp_path / "offline-catalog")
+    store.ensure_instruments(
+        [
+            online_market_sync_module.InstrumentRef(
+                market="SH", code="600000", instrument_type="stock", name="浦发银行"
+            )
+        ]
+    )
+    sync = OnlineMarketSync(
+        store=store, module_factory=OfflineCatalog, catalog_sources=("eastmoney",)
+    )
+
+    report = sync.discover_instruments(MarketSyncConfig(universe="sh"))
+    assert report.target_source == "eastmoney_store"
+    with pytest.raises(OnlineProviderError, match="尚未开始日线下载"):
+        sync.discover_instruments(MarketSyncConfig(universe="sz"))
+
+
 def test_online_client_reads_sse_daily_sessions_for_the_calendar() -> None:
     calls: list[tuple[str, dict[str, object], float]] = []
 

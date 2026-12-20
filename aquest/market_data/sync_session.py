@@ -196,7 +196,7 @@ def refresh_calendar_when_stale(
     try:
         refresh_trading_calendar(store, fetcher, today=today)
     except Exception as exc:  # noqa: BLE001 - 日历失败不能拖垮调度本身
-        logger.warning("交易日历刷新失败，下一次调度再试：%s", str(exc)[:200])
+        logger.warning("交易日历刷新失败，下一次调度再试：%s", str(exc))
         return False
     try:
         store.set_meta(CALENDAR_REFRESH_META_KEY, current.isoformat())
