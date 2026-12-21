@@ -6,6 +6,7 @@ import hashlib
 import inspect
 import json
 import logging
+import math
 import os
 import re
 import ssl
@@ -104,6 +105,8 @@ _EASTMONEY_SERVER_PAGE_CAP = 100
 # so a full A-share catalog needs hundreds of pages.  The old 100-page ceiling
 # truncated the list to whatever the first pages happened to contain.
 _MAX_CATALOG_PAGES = 1_000
+# 东财目录每页最多 100 条，全市场约 56 页；并发拉取可把目录刷新从数十秒压到几秒。
+_CATALOG_FETCH_WORKERS = 8
 _EASTMONEY_UT = "bd1d9ddb04089700cf9c27f6f7426281"
 _EASTMONEY_HISTORY_UT = "7eea3edcaed734bea9cbfc24409ed989"
 _USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36"
@@ -618,37 +621,39 @@ class OnlineMarketClient:
         board filter discards afterwards).  East Money hard-caps a page at 100
         rows regardless of ``pz``, so the unfiltered form costs ~590 requests;
         the narrowed one is ~56.
+
+        服务端返回 ``total`` 且首页是满页时，剩余页并发拉取；否则按原顺序逐页拉取，
+        兼容不返回总数的上游响应。
         """
 
         page = 1
         rows: list[Mapping[str, object]] = []
         total = 0
         while page <= _MAX_CATALOG_PAGES:
-            _check_cancelled(abort_check)
-            payload = self._request_catalog(
-                _EASTMONEY_LIST_URL,
-                {
-                    "pn": str(page),
-                    "pz": str(self._page_size),
-                    "po": "1",
-                    "np": "1",
-                    "ut": _EASTMONEY_UT,
-                    "fltt": "2",
-                    "invt": "2",
-                    "fid": "f12",
-                    "fs": _EASTMONEY_STOCK_FILTER,
-                    "fields": "f12,f14",
-                },
-                timeout,
-                abort_check=abort_check,
+            page_rows, page_total = self._fetch_catalog_page(
+                page, timeout, abort_check=abort_check, host_offset=page - 1
             )
-            _check_cancelled(abort_check)
-            data = _mapping_value(payload.get("data"))
-            page_rows = _mapping_rows(data.get("diff"))
             if not page_rows:
                 break
             rows.extend(page_rows)
-            total = _nonnegative_int(data.get("total"))
+            if page_total:
+                total = page_total
+            if page == 1 and total > len(rows):
+                capacity = min(self._page_size, _EASTMONEY_SERVER_PAGE_CAP)
+                if len(page_rows) >= capacity:
+                    page_count = min(
+                        math.ceil(total / capacity),
+                        _MAX_CATALOG_PAGES,
+                    )
+                    if page_count > 1:
+                        rows.extend(
+                            self._fetch_catalog_pages(
+                                range(2, page_count + 1),
+                                timeout,
+                                abort_check=abort_check,
+                            )
+                        )
+                        break
             if not _should_fetch_next_page(total, len(rows), len(page_rows), self._page_size):
                 break
             page += 1
@@ -664,6 +669,90 @@ class OnlineMarketClient:
             [{"代码": row.get("f12"), "名称": row.get("f14")} for row in rows],
             columns=["代码", "名称"],
         )
+
+    def _catalog_page_params(self, page: int) -> dict[str, object]:
+        """构造东财目录单页请求参数。"""
+
+        return {
+            "pn": str(page),
+            "pz": str(self._page_size),
+            "po": "1",
+            "np": "1",
+            "ut": _EASTMONEY_UT,
+            "fltt": "2",
+            "invt": "2",
+            "fid": "f12",
+            "fs": _EASTMONEY_STOCK_FILTER,
+            "fields": "f12,f14",
+        }
+
+    def _fetch_catalog_page(
+        self,
+        page: int,
+        timeout: float,
+        *,
+        abort_check: AbortCheck | None = None,
+        host_offset: int = 0,
+    ) -> tuple[list[Mapping[str, object]], int]:
+        """拉取一页证券目录，返回该页行与服务端声明的总数。"""
+
+        _check_cancelled(abort_check)
+        payload = self._request_catalog(
+            _EASTMONEY_LIST_URL,
+            self._catalog_page_params(page),
+            timeout,
+            abort_check=abort_check,
+            host_offset=host_offset,
+        )
+        _check_cancelled(abort_check)
+        data = _mapping_value(payload.get("data"))
+        return _mapping_rows(data.get("diff")), _nonnegative_int(data.get("total"))
+
+    def _fetch_catalog_pages(
+        self,
+        pages: range,
+        timeout: float,
+        *,
+        abort_check: AbortCheck | None = None,
+    ) -> list[Mapping[str, object]]:
+        """并发拉取剩余目录页，按页码顺序合并结果。"""
+
+        page_numbers = list(pages)
+        if not page_numbers:
+            return []
+        if len(page_numbers) == 1:
+            page = page_numbers[0]
+            page_rows, _ = self._fetch_catalog_page(
+                page, timeout, abort_check=abort_check, host_offset=page - 1
+            )
+            return page_rows
+
+        results: dict[int, list[Mapping[str, object]]] = {}
+        workers = min(_CATALOG_FETCH_WORKERS, len(page_numbers))
+        with ThreadPoolExecutor(
+            max_workers=workers, thread_name_prefix="eastmoney-catalog"
+        ) as executor:
+            futures = {
+                executor.submit(
+                    self._fetch_catalog_page,
+                    page,
+                    timeout,
+                    abort_check=abort_check,
+                    host_offset=page - 1,
+                ): page
+                for page in page_numbers
+            }
+            try:
+                for future in as_completed(futures):
+                    results[futures[future]] = future.result()[0]
+            except BaseException:
+                for future in futures:
+                    future.cancel()
+                raise
+        merged: list[Mapping[str, object]] = []
+        for page in page_numbers:
+            merged.extend(results.get(page, []))
+        return merged
 
     def fetch_trading_calendar(
         self,
@@ -1148,6 +1237,7 @@ class OnlineMarketClient:
         timeout: float,
         *,
         abort_check: AbortCheck | None = None,
+        host_offset: int = 0,
     ) -> Mapping[str, object]:
         """Fetch one catalog page, retrying provider-side failures across hosts.
 
@@ -1174,7 +1264,7 @@ class OnlineMarketClient:
         attempt = 0
         while True:
             _check_cancelled(abort_check)
-            candidate = candidates[attempt % len(candidates)]
+            candidate = candidates[(attempt + host_offset) % len(candidates)]
             try:
                 # 预算是硬上限：单次请求最多用掉剩余时间，不能拿 150 秒的默认
                 # 超时把 45 秒的目录重试预算整个跳过。

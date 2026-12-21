@@ -64,9 +64,7 @@ def _scan(connection: PostgresStateSession) -> dict[str, object]:
         ).fetchone()[0]
     )
     report["instruments_total"] = int(
-        connection.execute(
-            f"SELECT COUNT(*) FROM {INSTRUMENT_TABLE}"
-        ).fetchone()[0]
+        connection.execute(f"SELECT COUNT(*) FROM {INSTRUMENT_TABLE}").fetchone()[0]
     )
     report["bars_by_type"] = type_counts(connection, BAR_TABLE, "instrument_type")
     report["bars_to_delete"] = int(
@@ -76,9 +74,7 @@ def _scan(connection: PostgresStateSession) -> dict[str, object]:
         ).fetchone()[0]
     )
     report["bars_total"] = int(
-        connection.execute(
-            f"SELECT COUNT(*) FROM {BAR_TABLE}"
-        ).fetchone()[0]
+        connection.execute(f"SELECT COUNT(*) FROM {BAR_TABLE}").fetchone()[0]
     )
     cache_rows: dict[str, int] = {}
     for table in CACHE_TABLES:
@@ -146,24 +142,18 @@ def prune(connection: PostgresStateSession) -> dict[str, int]:
             f"SELECT COUNT(*) FROM {table} {clause}", list(_KEEP_PARAMS)
         ).fetchone()[0]
         deleted[table] = int(count)
-        connection.execute(
-            f"DELETE FROM {table} {clause}", list(_KEEP_PARAMS)
-        )
+        connection.execute(f"DELETE FROM {table} {clause}", list(_KEEP_PARAMS))
     clause = f"WHERE {_DROP_SQL} OR {dropped_codes}"
     count = connection.execute(
         f"SELECT COUNT(*) FROM {BAR_TABLE} {clause}", [*_KEEP_PARAMS, *_KEEP_PARAMS]
     ).fetchone()[0]
     deleted[BAR_TABLE] = int(count)
-    connection.execute(
-        f"DELETE FROM {BAR_TABLE} {clause}", [*_KEEP_PARAMS, *_KEEP_PARAMS]
-    )
+    connection.execute(f"DELETE FROM {BAR_TABLE} {clause}", [*_KEEP_PARAMS, *_KEEP_PARAMS])
     count = connection.execute(
         f"SELECT COUNT(*) FROM {INSTRUMENT_TABLE} WHERE {_DROP_SQL}", list(_KEEP_PARAMS)
     ).fetchone()[0]
     deleted[INSTRUMENT_TABLE] = int(count)
-    connection.execute(
-        f"DELETE FROM {INSTRUMENT_TABLE} WHERE {_DROP_SQL}", list(_KEEP_PARAMS)
-    )
+    connection.execute(f"DELETE FROM {INSTRUMENT_TABLE} WHERE {_DROP_SQL}", list(_KEEP_PARAMS))
     return deleted
 
 

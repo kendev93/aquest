@@ -169,9 +169,7 @@ def _risk_control_usage(candidates: list[Candidate]) -> dict[str, int]:
     return usage
 
 
-def _checkpoint(
-    adapter: StoreMarketDataAdapter, trades: list[Mapping[str, Any]]
-) -> dict[str, Any]:
+def _checkpoint(adapter: StoreMarketDataAdapter, trades: list[Mapping[str, Any]]) -> dict[str, Any]:
     """期初等权买入持有基准：与上一版脚本同口径，便于对照。"""
 
     buys = [

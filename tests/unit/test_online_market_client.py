@@ -24,6 +24,22 @@ class FakeTransport:
         return self.responses.pop(0)
 
 
+class PagedCatalogTransport:
+    """按 ``pn`` 返回固定目录页，并记录并发调用。"""
+
+    def __init__(self, pages: Mapping[int, object]) -> None:
+        from threading import Lock
+
+        self.pages = dict(pages)
+        self.calls: list[tuple[str, dict[str, object], float]] = []
+        self._lock = Lock()
+
+    def __call__(self, url: str, params: Mapping[str, object], timeout: float) -> object:
+        with self._lock:
+            self.calls.append((url, dict(params), timeout))
+        return self.pages[int(params["pn"])]
+
+
 def test_fetch_instruments_maps_eastmoney_rows_and_paginates() -> None:
     transport = FakeTransport(
         [
@@ -340,18 +356,58 @@ def test_security_list_keeps_paging_when_the_server_caps_page_size() -> None:
             },
         }
 
-    transport = FakeTransport(
-        [
-            page_of(0, 100),  # 服务端把 pz=5000 截成 100
-            page_of(100, 100),
-            page_of(200, 50),
-        ]
+    transport = PagedCatalogTransport(
+        {
+            1: page_of(0, 100),  # 服务端把 pz=5000 截成 100
+            2: page_of(100, 100),
+            3: page_of(200, 50),
+        }
     )
 
     frame = OnlineMarketClient(transport=transport).fetch_instruments(timeout=5.0)
 
     assert len(frame) == 250
-    assert [call[1]["pn"] for call in transport.calls] == ["1", "2", "3"]
+    assert sorted(int(call[1]["pn"]) for call in transport.calls) == [1, 2, 3]
+
+
+def test_security_list_fetches_remaining_pages_concurrently() -> None:
+    """已知总数且首页满页时，剩余页应并发请求而不是串行等待。"""
+
+    from threading import Barrier
+
+    barrier = Barrier(2, timeout=3.0)
+
+    def page_of(start: int, count: int) -> dict[str, object]:
+        return {
+            "rc": 0,
+            "data": {
+                "total": 250,
+                "diff": [
+                    {"f12": f"{start + index:06d}", "f14": f"样本{index}"} for index in range(count)
+                ],
+            },
+        }
+
+    class ConcurrentCatalogTransport(PagedCatalogTransport):
+        def __call__(self, url: str, params: Mapping[str, object], timeout: float) -> object:
+            page = int(params["pn"])
+            if page in (2, 3):
+                # 两页同时到达屏障才放行；串行实现会在这里超时失败。
+                barrier.wait()
+            return super().__call__(url, params, timeout)
+
+    transport = ConcurrentCatalogTransport(
+        {
+            1: page_of(0, 100),
+            2: page_of(100, 100),
+            3: page_of(200, 50),
+        }
+    )
+
+    frame = OnlineMarketClient(transport=transport).fetch_instruments(timeout=5.0)
+
+    assert len(frame) == 250
+    assert sorted(int(call[1]["pn"]) for call in transport.calls) == [1, 2, 3]
 
 
 def test_security_list_stops_on_a_short_page_when_total_is_unknown() -> None:

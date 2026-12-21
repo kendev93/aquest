@@ -81,7 +81,9 @@ def detect_platform() -> str:
         return "darwin-arm64"
     if system == "Windows" and machine in {"amd64", "x86_64"}:
         return "windows-x64"
-    raise SystemExit(f"不支持的构建平台：{system} {machine}（当前仅支持 macOS arm64 与 Windows x64）")
+    raise SystemExit(
+        f"不支持的构建平台：{system} {machine}（当前仅支持 macOS arm64 与 Windows x64）"
+    )
 
 
 def read_version(override: str | None) -> str:
@@ -444,7 +446,9 @@ def package_windows(
     archive_path = output_dir / f"AQuest-{version}-windows-x64.zip"
     output_dir.mkdir(parents=True, exist_ok=True)
     archive_path.unlink(missing_ok=True)
-    with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+    with zipfile.ZipFile(
+        archive_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6
+    ) as zf:
         for path in sorted(stage.rglob("*")):
             if path.is_dir():
                 continue
