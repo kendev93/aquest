@@ -477,3 +477,40 @@ def test_empty_security_list_stays_empty_when_the_provider_reports_success() -> 
     frame = OnlineMarketClient(transport=transport).fetch_instruments(timeout=5.0)
 
     assert frame.empty
+
+
+def test_ssl_context_falls_back_to_system_ca_bundle(monkeypatch, tmp_path) -> None:
+    """冻结版 OpenSSL 未加载到 CA 时，应回退到系统证书文件。"""
+
+    from types import SimpleNamespace
+
+    from aquest.adapters import online_market_sync as module
+
+    bundle = tmp_path / "cert.pem"
+    bundle.write_text("dummy", encoding="utf-8")
+
+    class FakeContext:
+        def __init__(self, ca_count: int) -> None:
+            self._ca_count = ca_count
+
+        def cert_store_stats(self) -> dict[str, int]:
+            return {"x509_ca": self._ca_count}
+
+    created: list[str | None] = []
+
+    def fake_create_default_context(cafile: str | None = None) -> FakeContext:
+        created.append(cafile)
+        return FakeContext(0 if cafile is None else 1)
+
+    monkeypatch.delenv("SSL_CERT_FILE", raising=False)
+    monkeypatch.setattr(module, "_SSL_CONTEXT", None)
+    monkeypatch.setattr(module, "_CA_BUNDLE_CANDIDATES", (str(bundle),))
+    monkeypatch.setattr(
+        module.ssl, "get_default_verify_paths", lambda: SimpleNamespace(cafile=None)
+    )
+    monkeypatch.setattr(module.ssl, "create_default_context", fake_create_default_context)
+
+    context = module._ssl_context()
+
+    assert context.cert_store_stats()["x509_ca"] == 1
+    assert created == [None, str(bundle)]

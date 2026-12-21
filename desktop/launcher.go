@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -198,7 +199,7 @@ func (l *launcher) selectPorts() error {
 func (l *launcher) backendEnv() []string {
 	cacheDir := filepath.Join(l.paths.dataDir, "cache", "numba")
 	_ = os.MkdirAll(cacheDir, 0o755)
-	return []string{
+	env := []string{
 		"AQUEST_DATA_DIR=" + l.paths.dataDir,
 		"AQUEST_POSTGRES_STATE_DSN=" + l.pg.dsn(),
 		"AQUEST_STRATEGY_WORKER_TOKEN_FILE=" + filepath.Join(l.paths.dataDir, tokenFileName),
@@ -213,6 +214,14 @@ func (l *launcher) backendEnv() []string {
 		"NUMBA_CACHE_DIR=" + cacheDir,
 		"AQEST_CONTROL_STDIN=1",
 	}
+	// macOS 上 PyInstaller 冻结后的 OpenSSL 找不到系统 CA 证书，显式指定系统证书包，
+	// 避免在线行情等 HTTPS 请求全部报 CERTIFICATE_VERIFY_FAILED。
+	if runtime.GOOS == "darwin" && os.Getenv("SSL_CERT_FILE") == "" {
+		if _, err := os.Stat("/etc/ssl/cert.pem"); err == nil {
+			env = append(env, "SSL_CERT_FILE=/etc/ssl/cert.pem")
+		}
+	}
+	return env
 }
 
 // workerEnv 在公共环境之上补充 worker 的并发与线程限制，和 Compose 默认值保持一致。

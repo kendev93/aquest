@@ -6,7 +6,9 @@ import hashlib
 import inspect
 import json
 import logging
+import os
 import re
+import ssl
 import time
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
@@ -289,6 +291,54 @@ class _RateLimiter:
             self._sleep(delay)
 
 
+_SSL_CONTEXT_LOCK = Lock()
+_SSL_CONTEXT: ssl.SSLContext | None = None
+_CA_BUNDLE_CANDIDATES: tuple[str, ...] = (
+    "/etc/ssl/cert.pem",
+    "/private/etc/ssl/cert.pem",
+    "/etc/pki/tls/certs/ca-bundle.crt",
+    "/etc/ssl/certs/ca-certificates.crt",
+)
+
+
+def _ssl_context() -> ssl.SSLContext:
+    """返回用于行情 HTTPS 请求的证书校验上下文。
+
+    PyInstaller 冻结后的 OpenSSL 在 macOS 上可能找不到系统 CA 证书，导致所有
+    在线行情请求报 ``CERTIFICATE_VERIFY_FAILED``。默认上下文没有加载到任何 CA
+    时，显式回退到常见系统证书文件路径。
+
+    Returns:
+        已完成证书配置的 SSLContext。
+    """
+    global _SSL_CONTEXT
+    with _SSL_CONTEXT_LOCK:
+        if _SSL_CONTEXT is not None:
+            return _SSL_CONTEXT
+        context = ssl.create_default_context()
+        if context.cert_store_stats().get("x509_ca", 0) == 0:
+            candidates: list[str] = []
+            env_file = os.environ.get("SSL_CERT_FILE")
+            if env_file:
+                candidates.append(env_file)
+            default_file = ssl.get_default_verify_paths().cafile
+            if default_file:
+                candidates.append(default_file)
+            candidates.extend(_CA_BUNDLE_CANDIDATES)
+            for candidate in dict.fromkeys(candidates):
+                if not os.path.isfile(candidate):
+                    continue
+                try:
+                    fallback = ssl.create_default_context(cafile=candidate)
+                except (OSError, ssl.SSLError):
+                    continue
+                if fallback.cert_store_stats().get("x509_ca", 0) > 0:
+                    context = fallback
+                    break
+        _SSL_CONTEXT = context
+        return context
+
+
 def _http_transport(url: str, params: Mapping[str, object], timeout: float) -> object:
     query = urlencode({key: str(value) for key, value in params.items()})
     request = Request(
@@ -301,7 +351,7 @@ def _http_transport(url: str, params: Mapping[str, object], timeout: float) -> o
     )
     host = urlsplit(url).hostname or "未知主机"
     try:
-        with urlopen(request, timeout=timeout) as response:
+        with urlopen(request, timeout=timeout, context=_ssl_context()) as response:
             return response.read()
     except HTTPError as exc:
         raise OnlineProviderError(f"在线行情请求失败（{host}）: HTTP {exc.code}") from exc
