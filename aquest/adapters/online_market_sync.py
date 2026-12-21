@@ -80,9 +80,10 @@ _CATALOG_RETRY_BASE_SECONDS = 1.0
 _CATALOG_RETRY_MAX_SECONDS = 4.0
 _REQUEST_INTERVAL_SECONDS = 0.15
 _STOCK_BOARDS = frozenset({"main", "star", "chinext"})
-# 一次 baostock 目录查询要覆盖「起解释器 + TCP 登录 + 约 7.4k 行回传」，单根 K 线
-# 的 30 秒超时对它太紧，给一个下限。
-_BAOSTOCK_CATALOG_MIN_TIMEOUT = 150.0
+# 一次 baostock 目录查询要覆盖「起解释器 + TCP 登录 + 约 7.4k 行回传」，正常也要
+# 25~70 秒（单根 K 线的 30 秒超时对它太紧）。上游偶发整个会话卡住时子进程会自行
+# 换新连接重试几次，这里留出覆盖这些重试的总预算。
+_BAOSTOCK_CATALOG_MIN_TIMEOUT = 210.0
 # 证券目录的取源顺序。baostock 打头，东财兜底。
 _DEFAULT_CATALOG_SOURCES: tuple[str, ...] = ("baostock", "eastmoney")
 _EASTMONEY_LIST_URL = "https://82.push2.eastmoney.com/api/qt/clist/get"
