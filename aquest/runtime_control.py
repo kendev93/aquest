@@ -16,6 +16,7 @@ import os
 import sys
 import threading
 from collections.abc import Callable
+from typing import TextIO
 
 #: 启动器注入的环境变量开关。
 CONTROL_STDIN_ENV = "AQEST_CONTROL_STDIN"
@@ -36,6 +37,45 @@ def control_stdin_enabled() -> bool:
     return raw in {"1", "true", "yes", "on"}
 
 
+def _detach_control_stream() -> TextIO | None:
+    """把启动器控制管道从进程 stdin 上摘下来，避免子进程继承它。
+
+    桌面后端的 stdin 是启动器管道，且监听线程会一直阻塞在读它。子进程
+    （baostock 目录查询、multiprocessing spawn 的 manager/worker 等）继承这条
+    管道时，会在冻结解释器的启动阶段卡死，连一行日志都打不出来。这里把管道
+    dup 到私有 fd 交给监听线程，再把进程的 fd 0 重新指向空输入，之后派生的
+    子进程拿到的都是普通空 stdin。
+
+    Returns:
+        读取控制管道的流；标准输入不是真实文件描述符（例如测试里的 StringIO）
+        时返回 None，沿用原 ``sys.stdin``。
+    """
+
+    stream = sys.stdin
+    if stream is None:
+        return None
+    encoding = getattr(stream, "encoding", None) or "utf-8"
+    try:
+        duplicated = os.dup(stream.fileno())
+    except (AttributeError, OSError, ValueError):
+        return None
+    try:
+        control_stream = os.fdopen(duplicated, "r", encoding=encoding, errors="replace")
+    except (OSError, ValueError):
+        os.close(duplicated)
+        return None
+    try:
+        devnull_fd = os.open(os.devnull, os.O_RDONLY)
+        try:
+            os.dup2(devnull_fd, 0)
+        finally:
+            os.close(devnull_fd)
+    except OSError:
+        control_stream.close()
+        return None
+    return control_stream
+
+
 def install_stdin_control(on_shutdown: Callable[[], None]) -> threading.Thread | None:
     """在后台线程监听启动器的退出命令。
 
@@ -50,6 +90,8 @@ def install_stdin_control(on_shutdown: Callable[[], None]) -> threading.Thread |
     if not control_stdin_enabled():
         return None
 
+    control_stream = _detach_control_stream()
+    stream: TextIO | None = control_stream if control_stream is not None else sys.stdin
     notified = threading.Event()
 
     def notify(reason: str) -> None:
@@ -63,7 +105,6 @@ def install_stdin_control(on_shutdown: Callable[[], None]) -> threading.Thread |
             logger.exception("执行桌面启动器退出回调失败")
 
     def watch() -> None:
-        stream = sys.stdin
         if stream is None:
             notify("标准输入不可用")
             return

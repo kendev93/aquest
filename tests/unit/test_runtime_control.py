@@ -36,6 +36,49 @@ def test_enabled_values(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
     assert runtime_control.control_stdin_enabled() is True
 
 
+def test_control_pipe_is_detached_from_process_stdin(monkeypatch: pytest.MonkeyPatch) -> None:
+    """控制管道必须从进程 stdin 上摘下来，否则派生的子进程会继承并卡死。"""
+
+    monkeypatch.setenv(runtime_control.CONTROL_STDIN_ENV, "1")
+
+    class _PipeStdin(io.StringIO):
+        def fileno(self) -> int:
+            return 0
+
+    monkeypatch.setattr(sys, "stdin", _PipeStdin("shutdown\n"))
+    calls: dict[str, object] = {}
+    control_lines = io.StringIO("shutdown\n")
+
+    def fake_dup(fd: int) -> int:
+        calls["dup_fd"] = fd
+        return 7
+
+    def fake_fdopen(fd: int, *_args: object, **_kwargs: object) -> io.StringIO:
+        calls["fdopen_fd"] = fd
+        return control_lines
+
+    def fake_dup2(source: int, target: int) -> None:
+        calls["dup2"] = (source, target)
+
+    monkeypatch.setattr(runtime_control.os, "dup", fake_dup)
+    monkeypatch.setattr(runtime_control.os, "fdopen", fake_fdopen)
+    monkeypatch.setattr(runtime_control.os, "open", lambda _path, _flags: 8)
+    monkeypatch.setattr(runtime_control.os, "dup2", fake_dup2)
+    closed: list[int] = []
+    monkeypatch.setattr(runtime_control.os, "close", closed.append)
+    called = threading.Event()
+
+    thread = runtime_control.install_stdin_control(called.set)
+
+    assert thread is not None
+    assert called.wait(2)
+    thread.join(2)
+    assert calls["dup_fd"] == 0
+    assert calls["fdopen_fd"] == 7
+    assert calls["dup2"] == (8, 0)
+    assert closed == [8]
+
+
 def test_shutdown_command_invokes_callback(monkeypatch: pytest.MonkeyPatch) -> None:
     """启动器写入 shutdown 行后，服务停止回调必须被触发一次。"""
 
