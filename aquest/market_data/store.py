@@ -249,11 +249,13 @@ class MarketDataStore(_StoreBase):
         *,
         start_date: date | None = None,
         end_date: date | None = None,
+        include_open: bool = False,
     ) -> pd.DataFrame:
         return self._bars.read_close_matrix(
             instruments,
             start_date=start_date,
             end_date=end_date,
+            include_open=include_open,
         )
 
     def latest_trade_date(self) -> date | None:

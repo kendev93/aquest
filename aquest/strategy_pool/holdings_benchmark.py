@@ -5,25 +5,31 @@
 旧归档用每日买入 / 离场名单逐日反推：成员变化只发生在买卖次日开盘，
 所以 当日收盘持仓 = 次日收盘持仓 − 次日买入 + 次日离场。
 
-收益口径与股票组一致（``stock_groups.performance``）：复权收盘、等权、每日
-再平衡、满仓、不计费用。它回答「榜单前几相对系统平均持仓有没有超额」，不是
+收益按复权开盘和收盘价计算：昨收持仓承担隔夜涨跌，开盘后按当日持仓名单
+重新等权，不计费用。它回答「榜单前几相对系统平均持仓有没有超额」，不是
 跑赢大盘的证明。
 """
 
 from __future__ import annotations
 
 import json
-import math
 from collections.abc import Mapping, Sequence
 from datetime import date
 from typing import Any, cast
 
+import numpy as np
+import pandas as pd
+
 from aquest.market_data.models import InstrumentRef, MarketCode
 from aquest.market_data.store import MarketDataStore
-from aquest.stock_groups.performance import adjusted_close_matrix
+from aquest.stock_groups.performance import (
+    actions_by_key,
+    adjust_closes_for_dividends,
+    pivot_closes,
+)
 
 #: 日再平衡的等权持仓线；图例与悬浮说明都用这一句。
-HOLDINGS_BENCHMARK_LABEL = "持仓等权 · 每日再平衡"
+HOLDINGS_BENCHMARK_LABEL = "持仓等权 · 开盘再平衡"
 
 
 def holdings_benchmark(
@@ -51,9 +57,8 @@ def holdings_benchmark(
     if anchor is None:
         return None
     anchor_day, members = anchor
-    if not members:
-        return None
     history = _membership_history(store, objective, anchor_day, members, earliest=days[0])
+    history.setdefault(anchor_day.isoformat(), members)
     if base is not None and days[0] == base and base.isoformat() not in history:
         # 期初那天没有归档就退回从第一个净值日起算，别整条基准一起丢掉。
         days = days[1:]
@@ -70,30 +75,36 @@ def holdings_benchmark(
         )
         for key in instruments
     ]
-    prices = adjusted_close_matrix(
-        store,
-        store.read_close_matrix(refs, start_date=days[0], end_date=days[-1]),
-    )
-    if prices.empty:
+    bars = store.read_close_matrix(refs, start_date=days[0], end_date=days[-1], include_open=True)
+    if bars.empty:
         return None
-    # 停牌日沿用前收盘：持有者当天没有价格变化，不是收益为 0 也不是跳过。
-    prices = prices.ffill()
+    adjusted = adjust_closes_for_dividends(bars, actions_by_key(store, bars))
+    closes = pivot_closes(adjusted).ffill()
+    opens = pivot_closes(adjusted.drop(columns="close").rename(columns={"open": "close"}))
+    # 停牌时以前收盘估值。没有任何历史价的标的暂留在现金中。
+    opens = opens.where(np.isfinite(opens) & (opens > 0)).combine_first(closes.shift())
     totals = [1.0]
     series = [days[0]]
     value = 1.0
+    weights: pd.Series[float] | None = None
     for previous, current in zip(days, days[1:], strict=False):
-        holding = history.get(previous.isoformat())
-        if holding is None:
-            break
         before, after = _day_key(previous), _day_key(current)
-        if before not in prices.index or after not in prices.index:
+        holding = history.get(previous.isoformat())
+        if holding is None or before not in closes.index or after not in closes.index:
             break
-        changes = [
-            change
-            for key in holding
-            if (change := _close_return(prices, before, after, key)) is not None
-        ]
-        value *= 1 + (sum(changes) / len(changes) if changes else 0.0)
+        if weights is None:
+            weights = _equal_weights(holding)
+        overnight = _price_ratios(closes.loc[before], opens.loc[after], weights.index)
+        at_open = 1.0 + float(((overnight - 1.0) * weights).sum())
+
+        # 完整快照表示开盘换仓后的成员。末端尚无快照时沿用上次成员。
+        members_at_open = history.get(current.isoformat(), holding)
+        open_weights = _equal_weights(members_at_open)
+        intraday = _price_ratios(opens.loc[after], closes.loc[after], open_weights.index)
+        closing_weights = open_weights * intraday
+        at_close = 1.0 + float((closing_weights - open_weights).sum())
+        value *= at_open * at_close
+        weights = closing_weights / at_close
         series.append(current)
         totals.append(value)
     if len(series) < 2:
@@ -283,19 +294,13 @@ def _day_key(day: date) -> int:
     return int(day.strftime("%Y%m%d"))
 
 
-def _close_return(
-    prices: Any,
-    before: int,
-    after: int,
-    key: str,
-) -> float | None:
-    if key not in prices.columns:
-        return None
-    try:
-        first = float(prices.at[before, key])
-        last = float(prices.at[after, key])
-    except (KeyError, TypeError, ValueError):
-        return None
-    if not (math.isfinite(first) and math.isfinite(last)) or first <= 0 or last <= 0:
-        return None
-    return last / first - 1
+def _equal_weights(members: set[str]) -> pd.Series[float]:
+    return pd.Series(1.0 / len(members) if members else 0.0, index=sorted(members), dtype=float)
+
+
+def _price_ratios(
+    before: pd.Series[float], after: pd.Series[float], members: pd.Index
+) -> pd.Series[float]:
+    first, last = before.reindex(members), after.reindex(members)
+    ratios = last / first
+    return ratios.where(np.isfinite(ratios) & (first > 0) & (last > 0), 1.0)

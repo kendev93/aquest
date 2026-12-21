@@ -53,7 +53,7 @@ def adjust_closes_for_dividends(
     **必须与 ``portfolio_backtest/benchmark.py`` 同一口径**，否则同一批票在「组合
     回测」和「股票组」两页上会给出不同的收益。
 
-    只改 close：等权曲线、成员离散度、停牌判定都基于收盘价，OHLC 在这里没人用。
+    如果传入开盘价，也使用同一日的复权因子。
     没有事件的标的保持原值（``build_factor_series`` 返回全 1）。
     """
 
@@ -63,18 +63,19 @@ def adjust_closes_for_dividends(
     if date_column not in frame.columns or "close" not in frame.columns:
         return frame
     keys = frame["market"].astype(str).str.upper() + ":" + frame["code"].astype(str)
-    closes = pd.to_numeric(frame["close"], errors="coerce").to_numpy(dtype=float)
     codes, uniques = pd.factorize(keys, sort=False)
-    adjusted = np.array(closes, dtype=float, copy=True)
+    factors = np.ones(len(frame), dtype=float)
     dates = frame[date_column]
     for index, key in enumerate(uniques):
         actions = actions_by_key.get(str(key))
         if not actions:
             continue
         mask = codes == index
-        adjusted[mask] = closes[mask] * build_factor_series(dates[mask], tuple(actions))
+        factors[mask] = build_factor_series(dates[mask], tuple(actions))
     result = frame.copy()
-    result["close"] = adjusted
+    for column in ("open", "close"):
+        if column in result:
+            result[column] = pd.to_numeric(result[column], errors="coerce") * factors
     return result
 
 

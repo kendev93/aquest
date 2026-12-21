@@ -135,3 +135,30 @@ def test_holdings_benchmark_needs_a_snapshot_and_two_dates(tmp_path):
 
     assert holdings_benchmark(store, objective="annual_return", equity_dates=_DAYS[:1]) is None
     assert holdings_benchmark(store, objective="annual_return", equity_dates=_DAYS) is None
+
+
+def test_open_rebalance_counts_sale_gap_and_purchase_intraday_return(tmp_path):
+    store = MarketDataStore(tmp_path / "market-db")
+    days = _DAYS[:3]
+    for code, opens, closes in [
+        ("600000", [10.0, 12.0, 30.0], [10.0, 30.0, 30.0]),
+        ("600001", [20.0, 20.0, 33.0], [20.0, 22.0, 33.0]),
+        ("600002", [30.0, 10.0, 12.0], [30.0, 12.0, 12.0]),
+    ]:
+        bars = _bars(days, closes)
+        bars["open"] = opens
+        bars["high"] = bars[["open", "close"]].max(axis=1)
+        bars["low"] = bars[["open", "close"]].min(axis=1)
+        store.replace_local_bars("SH", code, "stock", bars)
+    _archive(store, days[0], buys=[], exits=[], holdings=["600000", "600001"])
+    for day in days[1:]:
+        _archive(store, day, buys=[], exits=[], holdings=["600001", "600002"])
+
+    result = holdings_benchmark(store, objective="annual_return", equity_dates=days)
+
+    assert result is not None
+    # 卖出的 A 只计 10→12。买入的 C 只计 10→12；B 盘中 20→22。
+    second = 1.1 * 1.15
+    # 第三天开盘前，B/C 按上一天收盘权重 11:12 承担隔夜收益。
+    third = second * (1 + (11 / 23) * 0.5)
+    assert result["totals"] == pytest.approx([1, second, third])

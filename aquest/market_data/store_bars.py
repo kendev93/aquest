@@ -1358,6 +1358,7 @@ class BarsStore:
         *,
         start_date: date | None = None,
         end_date: date | None = None,
+        include_open: bool = False,
     ) -> pd.DataFrame:
         """Read only close prices, shaped for basket-level curves.
 
@@ -1387,8 +1388,9 @@ class BarsStore:
                 " INNER JOIN _requested_symbols AS requested"
                 " ON bars.market = requested.market AND bars.code = requested.code"
             )
+        open_column = ", bars.open" if include_open else ""
         query = (
-            "SELECT bars.market, bars.code, bars.trade_date, bars.close "
+            f"SELECT bars.market, bars.code, bars.trade_date, bars.close{open_column} "
             f"FROM daily_bars AS bars{join_clause} WHERE {' AND '.join(conditions)} "
             "ORDER BY bars.trade_date"
         )
