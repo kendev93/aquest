@@ -16,6 +16,7 @@ def test_defaults_are_exposed_with_chinese_metadata(monkeypatch: pytest.MonkeyPa
     for name in (
         "AQUEST_AUTO_SYNC_ENABLED",
         "AQUEST_DISCOVERY_WORKERS",
+        "AQUEST_STRATEGY_POOL_MAX_WORKERS",
         "FACTOR_PANEL_MAX_MEMORY_BYTES",
         "AQUEST_UPDATE_CHECK",
     ):
@@ -30,7 +31,8 @@ def test_defaults_are_exposed_with_chinese_metadata(monkeypatch: pytest.MonkeyPa
     assert by_key["auto_sync_enabled"]["source"] == "default"
     assert by_key["auto_sync_check_interval_seconds"]["value"] == 15
     assert by_key["auto_sync_check_interval_seconds"]["unit"] == "分钟"
-    assert by_key["discovery_workers"]["value"] == 1
+    assert by_key["discovery_workers"]["value"] == "auto"
+    assert by_key["strategy_pool_max_workers"]["value"] == "auto"
     assert by_key["discovery_memory_budget_mb"]["value"] == "auto"
 
 
@@ -114,7 +116,7 @@ def test_invalid_environment_value_falls_back_in_describing_but_raises_for_gette
         if item["key"] == "discovery_workers"
     )
     assert item["source"] == "default"
-    assert item["value"] == 1
+    assert item["value"] == "auto"
 
 
 def test_legacy_value_is_migrated_once_and_does_not_override_saved(

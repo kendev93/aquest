@@ -106,7 +106,7 @@ func TestBackendEnvContainsRuntimeSettings(t *testing.T) {
 		}
 	}
 	workerEnv := strings.Join(instance.workerEnv(), "\n")
-	if !strings.Contains(workerEnv, "AQUEST_STRATEGY_POOL_MAX_WORKERS=1") {
+	if !strings.Contains(workerEnv, "AQUEST_STRATEGY_POOL_MAX_WORKERS=auto") {
 		t.Fatal("worker 环境缺少并发限制")
 	}
 }

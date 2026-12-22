@@ -61,7 +61,7 @@ def test_compose_defines_an_isolated_strategy_worker() -> None:
         )
         == 2
     )
-    assert compose.count('AQUEST_DISCOVERY_WORKERS: "${AQUEST_DISCOVERY_WORKERS:-1}"') == 2
+    assert compose.count('AQUEST_DISCOVERY_WORKERS: "${AQUEST_DISCOVERY_WORKERS:-auto}"') == 2
     assert "- aquest-data:/data/market" in compose
     assert "AQUEST_DISCOVERY_JOB_DIR" not in compose
     assert "AQUEST_STRATEGY_WORKER_API_URL: http://backend:8123" in compose
@@ -70,10 +70,12 @@ def test_compose_defines_an_isolated_strategy_worker() -> None:
     assert 'mem_limit: "${STRATEGY_WORKER_MEMORY_LIMIT:-0}"' in compose
     assert "healthcheck:" in compose
     assert 'test: ["CMD-SHELL", "kill -0 1"]' in compose
-    assert "AQUEST_DISCOVERY_WORKERS=1" in env_example
+    assert "AQUEST_DISCOVERY_WORKERS=auto" in env_example
     assert "AQUEST_DISCOVERY_MEMORY_BUDGET_MB=auto" in env_example
-    assert 'AQUEST_STRATEGY_POOL_MAX_WORKERS: "${AQUEST_STRATEGY_POOL_MAX_WORKERS:-1}"' in compose
-    assert "AQUEST_STRATEGY_POOL_MAX_WORKERS=1" in env_example
+    assert (
+        'AQUEST_STRATEGY_POOL_MAX_WORKERS: "${AQUEST_STRATEGY_POOL_MAX_WORKERS:-auto}"' in compose
+    )
+    assert "AQUEST_STRATEGY_POOL_MAX_WORKERS=auto" in env_example
 
 
 COMPOSE = PROJECT_ROOT / "docker-compose.yml"
