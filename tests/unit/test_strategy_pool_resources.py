@@ -55,12 +55,13 @@ def test_scheduler_pauses_new_work_under_memory_pressure_but_never_stalls_empty_
     )
 
 
-def test_pool_worker_cap_defaults_to_one_and_respects_cpu_affinity(
+def test_pool_worker_cap_defaults_to_auto_and_respects_cpu_affinity(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.delenv("AQUEST_STRATEGY_POOL_MAX_WORKERS", raising=False)
     monkeypatch.setattr("aquest.strategy_pool.resources.visible_cpu_count", lambda: 8)
-    assert pool_worker_cap() == 1
+    # 未设置时默认 auto：并发上限跟随可见 CPU 数。
+    assert pool_worker_cap() == 8
 
     monkeypatch.setenv("AQUEST_STRATEGY_POOL_MAX_WORKERS", "8")
     assert pool_worker_cap() == 8

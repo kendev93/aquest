@@ -69,12 +69,13 @@ def test_resource_plan_rejects_data_that_does_not_fit_one_worker() -> None:
     assert estimate.reason == "resource_budget_exceeded"
 
 
-def test_worker_configuration_defaults_to_one_and_auto_uses_available_cpus(monkeypatch) -> None:
+def test_worker_configuration_defaults_to_auto_and_uses_available_cpus(monkeypatch) -> None:
     # 可见 CPU 数由 concurrency.visible_cpu_count 判定（亲和性 → cgroup 配额 → 核数），
     # 所以 patch 要打在 resources 里导入的那个名字上；patch os.cpu_count 已经无效了。
     monkeypatch.delenv("AQUEST_DISCOVERY_WORKERS", raising=False)
     monkeypatch.setattr(resources, "visible_cpu_count", lambda: 4)
-    assert resolve_discovery_workers() == 1
+    # 未设置时默认 auto：按可见 CPU 数自动分配，不再固定为 1。
+    assert resolve_discovery_workers() == 4
 
     monkeypatch.setenv("AQUEST_DISCOVERY_WORKERS", "auto")
     assert resolve_discovery_workers() == 4
