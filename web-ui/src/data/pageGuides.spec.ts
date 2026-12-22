@@ -9,6 +9,9 @@ import guides from './pageGuides.json'
 //（这些用例都在 web-ui 目录下执行）。
 const pagesDir = resolve(process.cwd(), 'src', 'pages')
 const routerSource = readFileSync(resolve(process.cwd(), 'src', 'router.ts'), 'utf-8')
+// 路由表把首页路径抽成了 HOME_PATH 常量，源码文本断言前先还原成字面量路径。
+const homePath = /export const HOME_PATH = '([^']+)'/.exec(routerSource)?.[1]
+const routerLiteralSource = homePath ? routerSource.replaceAll('HOME_PATH', `'${homePath}'`) : routerSource
 
 function pageFiles(): string[] {
   return readdirSync(pagesDir).filter((name) => name.endsWith('.vue'))
@@ -62,7 +65,9 @@ describe('pageGuides', () => {
 
   it('路由表里收录了每个功能页的路径', () => {
     for (const guide of guides.guides) {
-      expect(routerSource, `router.ts 缺少 ${guide.path} 的路由`).toContain(`prefix('${guide.path}')`)
+      expect(routerLiteralSource, `router.ts 缺少 ${guide.path} 的路由`).toContain(
+        `prefix('${guide.path}')`,
+      )
     }
   })
 
@@ -88,7 +93,9 @@ describe('pageGuides', () => {
 
   it('导航项收录了每个功能页，页面统一交给 AppTopbar 渲染', () => {
     for (const guide of guides.guides) {
-      expect(routerSource, `导航缺少 ${guide.path}`).toContain(`{ path: '${guide.path}', label:`)
+      expect(routerLiteralSource, `导航缺少 ${guide.path}`).toContain(
+        `{ path: '${guide.path}', label:`,
+      )
     }
     // 以前每个页面都手抄一遍 16 项导航，加页面要全改；现在只认这一个组件。
     for (const file of pageFiles()) {
