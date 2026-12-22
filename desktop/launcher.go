@@ -145,7 +145,7 @@ func newLauncher(opts launcherOptions, cfg Config, paths launcherPaths, logger *
 }
 
 func (l *launcher) appURL() string {
-	return fmt.Sprintf("http://127.0.0.1:%d/aquest", l.cfg.WebPort)
+	return fmt.Sprintf("http://127.0.0.1:%d/market-data", l.cfg.WebPort)
 }
 
 func (l *launcher) apiURL() string {

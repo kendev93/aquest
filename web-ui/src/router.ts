@@ -36,7 +36,10 @@ export interface NavItem {
   label: string
 }
 
+export const HOME_PATH = '/market-data'
+
 export const NAV_ITEMS: readonly NavItem[] = [
+  { path: HOME_PATH, label: '本地行情' },
   { path: '/aquest', label: '公式选股' },
   { path: '/portfolio-backtest', label: '组合回测' },
   { path: '/strategy-lab', label: '策略实验室' },
@@ -44,7 +47,6 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { path: '/individual-research', label: '个股研究' },
   { path: '/strategy-pool', label: '全市场策略池' },
   { path: '/strategy-fitness', label: '策略适配性' },
-  { path: '/market-data', label: '本地行情' },
   { path: '/swing-research', label: '波段研究' },
   { path: '/strategy-tracking', label: '策略追踪' },
   { path: '/factor-test', label: '因子检验' },
@@ -74,7 +76,7 @@ function prefix(path: string): (pathname: string) => boolean {
 }
 
 const ROUTES: readonly RouteDefinition[] = [
-  { test: prefix('/market-data'), component: MarketDataPage },
+  { test: (pathname) => pathname === '/' || prefix(HOME_PATH)(pathname), component: MarketDataPage },
   { test: prefix('/condition-research'), component: ConditionResearchPage },
   { test: prefix('/swing-research'), component: SwingResearchPage },
   { test: prefix('/strategy-fitness'), component: StrategyFitnessPage },
@@ -98,12 +100,12 @@ const ROUTES: readonly RouteDefinition[] = [
   { test: prefix('/settings'), component: SettingsPage },
   { test: prefix('/user-manual'), component: UserManualPage },
   { test: prefix('/aquest'), component: FormulaScreenPage },
-  // 兜底：站点根路径和未知路径都落到公式选股。
+  // 兜底：未知路径保留公式选股的兜底。
   { test: () => true, component: FormulaScreenPage },
 ]
 
 export const currentPath = ref(
-  typeof window !== 'undefined' ? window.location.pathname : '/aquest',
+  typeof window !== 'undefined' ? window.location.pathname : HOME_PATH,
 )
 
 export function syncPath(): void {
@@ -133,6 +135,7 @@ export const currentRouteKey = computed(() =>
  * 「全市场策略池」而不是什么都不亮。
  */
 export function activeNavPath(pathname: string): string | undefined {
+  if (pathname === '/') return HOME_PATH
   const matched = NAV_ITEMS.filter(
     (item) => pathname === item.path || pathname.startsWith(`${item.path}/`),
   )

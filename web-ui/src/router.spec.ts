@@ -21,6 +21,7 @@ import UserManualPage from './pages/UserManualPage.vue'
 describe('router', () => {
   it('resolves each top-level path to its own page', () => {
     const expected: [string, unknown][] = [
+      ['/', MarketDataPage],
       ['/aquest', FormulaScreenPage],
       ['/market-data', MarketDataPage],
       ['/strategy-lab', StrategyDiscoveryPage],
@@ -54,10 +55,11 @@ describe('router', () => {
   it('highlights the longest matching nav entry so detail pages stay anchored', () => {
     expect(activeNavPath('/strategy-pool/SH/600000')).toBe('/strategy-pool')
     expect(activeNavPath('/factor-test')).toBe('/factor-test')
-    expect(activeNavPath('/')).toBeUndefined()
+    expect(activeNavPath('/')).toBe('/market-data')
   })
 
   it('keeps every nav entry pointing at a known path', () => {
+    expect(NAV_ITEMS[0]?.path).toBe('/market-data')
     const paths = new Set(NAV_ITEMS.map((item) => item.path))
     expect(paths.has('/aquest')).toBe(true)
     expect(new Set(NAV_ITEMS.map((item) => item.label)).size).toBe(NAV_ITEMS.length)

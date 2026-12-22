@@ -17,7 +17,7 @@ macOS dmg 使用品牌图标作为卷图标与 dmg 文件图标（与 `assets/br
 ## 运行结构
 
 ```text
-浏览器 http://127.0.0.1:<web_port>/aquest
+浏览器 http://127.0.0.1:<web_port>/market-data
   └─ Go 启动器（静态前端 + /api、/healthz、/readyz 反代）
        ├─ aquest-backend serve  127.0.0.1:<api_port>
        ├─ aquest-backend worker

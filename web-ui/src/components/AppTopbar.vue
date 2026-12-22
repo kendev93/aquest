@@ -13,7 +13,7 @@
 import { computed, onMounted, ref } from 'vue'
 
 import { fetchReleaseStatus } from '../api/release'
-import { NAV_ITEMS, activeNavPath, currentPath } from '../router'
+import { HOME_PATH, NAV_ITEMS, activeNavPath, currentPath } from '../router'
 import type { ReleaseStatus } from '../types'
 
 /** 已经提示过哪个 tag：同版本不再重复提醒，出现更新的 tag 时提示自然回来。 */
@@ -73,7 +73,7 @@ onMounted(async () => {
 
 <template>
   <header class="topbar">
-    <a class="brand" href="/aquest" aria-label="A股策略研究首页">
+    <a class="brand" :href="HOME_PATH" aria-label="A股策略研究首页">
       <img class="brand-mark" src="/aquest-mark.png" alt="" aria-hidden="true" width="34" height="34">
       <span><strong>AQuest</strong><small>A股策略研究</small></span>
     </a>

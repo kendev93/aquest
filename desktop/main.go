@@ -56,7 +56,7 @@ func run(opts launcherOptions, headless bool) error {
 		if !headless && !opts.noBrowser {
 			cfg, err := loadConfig(dataDir)
 			if err == nil {
-				_ = openBrowser(fmt.Sprintf("http://127.0.0.1:%d/aquest", cfg.WebPort))
+				_ = openBrowser(fmt.Sprintf("http://127.0.0.1:%d/market-data", cfg.WebPort))
 			}
 		}
 		return nil
