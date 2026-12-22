@@ -15,7 +15,6 @@ import argparse
 import json
 from collections.abc import Iterable
 from pathlib import Path
-from typing import Literal
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SOURCE = REPO_ROOT / "web-ui" / "src" / "data" / "pageGuides.json"
@@ -179,11 +178,10 @@ def render(*, include_source_note: bool = True) -> str:
     return "\n".join(parts)
 
 
-def render_desktop(version: str, platform: Literal["windows", "macos"]) -> str:
-    label = "Windows" if platform == "windows" else "macOS"
-    quick_start = (REPO_ROOT / "packaging" / platform / "README.txt").read_text(encoding="utf-8")
+def render_windows(version: str) -> str:
+    quick_start = (REPO_ROOT / "packaging" / "windows" / "README.txt").read_text(encoding="utf-8")
     sections = [
-        f"AQuest {version} {label} 平台使用手册（详尽版）",
+        f"AQuest {version} Windows 平台使用手册（详尽版）",
         "【如何用 AI 查手册】\n"
         "把本文件上传给你常用的 AI，再描述你想完成的事或页面上的提示。"
         "附上页面名称、所选目标、交易日和必要的错误信息，回答会更具体。"
@@ -215,19 +213,13 @@ def render_desktop(version: str, platform: Literal["windows", "macos"]) -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    editions = parser.add_mutually_exclusive_group()
-    editions.add_argument("--windows-version", help="生成随 Windows ZIP 发布的手册")
-    editions.add_argument("--macos-version", help="生成随 macOS DMG 发布的手册")
+    parser.add_argument("--windows-version", help="生成随 Windows ZIP 发布的手册")
     parser.add_argument("--output", type=Path, help="指定生成文件路径")
     args = parser.parse_args()
-    if args.windows_version is not None or args.macos_version is not None:
+    if args.windows_version is not None:
         if args.output is None:
-            parser.error("生成桌面版手册需要同时提供 --output")
-        platform: Literal["windows", "macos"] = (
-            "windows" if args.windows_version is not None else "macos"
-        )
-        version = args.windows_version if platform == "windows" else args.macos_version
-        args.output.write_text(render_desktop(version, platform), encoding="utf-8-sig")
+            parser.error("--windows-version 需要同时提供 --output")
+        args.output.write_text(render_windows(args.windows_version), encoding="utf-8-sig")
     else:
         target = args.output or TARGET
         target.write_text(render(), encoding="utf-8")

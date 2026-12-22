@@ -52,7 +52,8 @@ def package_executable(archive: Path, root: Path) -> Iterator[Path]:
             check=True,
         )
         try:
-            verify_manual((mount / "AQuest-平台使用手册.txt").read_text(encoding="utf-8-sig"))
+            if (mount / "AQuest-平台使用手册.txt").exists():
+                raise RuntimeError("macOS DMG 仍包含平台使用手册")
             yield mount / "AQuest.app" / "Contents" / "MacOS" / "AQuest"
         finally:
             subprocess.run(["hdiutil", "detach", str(mount)], check=True)

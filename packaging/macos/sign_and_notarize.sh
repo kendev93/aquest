@@ -2,7 +2,7 @@
 # 对 AQuest.app 做签名/公证并生成带拖拽引导界面的 dmg。
 #
 # 用法：
-#   packaging/macos/sign_and_notarize.sh <AQuest.app> <输出 dmg> [卷名] [使用手册路径]
+#   packaging/macos/sign_and_notarize.sh <AQuest.app> <输出 dmg> [卷名]
 #
 # 环境变量：
 #   AQUEST_SIGN_IDENTITY         Developer ID Application 证书名称；留空时使用
@@ -18,14 +18,13 @@
 set -euo pipefail
 
 if [ "$#" -lt 2 ]; then
-  echo "用法: $0 <AQuest.app> <输出 dmg> [卷名] [使用手册路径]" >&2
+  echo "用法: $0 <AQuest.app> <输出 dmg> [卷名]" >&2
   exit 2
 fi
 
 APP_PATH="$1"
 DMG_PATH="$2"
 VOLUME_NAME="${3:-AQuest}"
-MANUAL_PATH="${4:-}"
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ENTITLEMENTS="$SCRIPT_DIR/aquest-backend.entitlements"
 BACKGROUND_IMAGE="$SCRIPT_DIR/dmg-background.png"
@@ -88,9 +87,6 @@ trap cleanup EXIT
 mkdir -p "$STAGE_DIR/.background"
 ditto "$APP_PATH" "$STAGE_DIR/AQuest.app"
 ln -s /Applications "$STAGE_DIR/Applications"
-if [ -n "$MANUAL_PATH" ]; then
-  cp "$MANUAL_PATH" "$STAGE_DIR/AQuest-平台使用手册.txt"
-fi
 cp "$BACKGROUND_IMAGE" "$STAGE_DIR/.background/background.png"
 if [ -f "$APP_ICON" ]; then
   cp "$APP_ICON" "$STAGE_DIR/.VolumeIcon.icns"
@@ -136,9 +132,6 @@ on run argv
       set background picture of viewOptions to POSIX file (mountPath & "/.background/background.png")
       set position of item "AQuest.app" of container window to {170, 205}
       set position of item "Applications" of container window to {470, 205}
-      if exists item "AQuest-平台使用手册.txt" of container window then
-        set position of item "AQuest-平台使用手册.txt" of container window to {320, 325}
-      end if
       update without registering applications
       delay 1
       close

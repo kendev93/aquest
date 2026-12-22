@@ -18,7 +18,6 @@ import platform
 import shutil
 import subprocess
 import sys
-import tempfile
 import tomllib
 import zipfile
 from pathlib import Path
@@ -335,29 +334,16 @@ def package_macos(
         print("提示：未配置 macOS 签名凭据，本次产物为未签名包")
     dmg_path = output_dir / f"AQuest-{version}-macos-arm64.dmg"
     output_dir.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="aquest-manual-") as temporary:
-        manual = Path(temporary) / "AQuest-平台使用手册.txt"
-        run(
-            [
-                sys.executable,
-                str(ROOT / "scripts" / "generate_user_manual.py"),
-                "--macos-version",
-                version,
-                "--output",
-                str(manual),
-            ]
-        )
-        run(
-            [
-                "bash",
-                str(ROOT / "packaging" / "macos" / "sign_and_notarize.sh"),
-                str(app_path),
-                str(dmg_path),
-                f"AQuest {version}",
-                str(manual),
-            ],
-            cwd=ROOT,
-        )
+    run(
+        [
+            "bash",
+            str(ROOT / "packaging" / "macos" / "sign_and_notarize.sh"),
+            str(app_path),
+            str(dmg_path),
+            f"AQuest {version}",
+        ],
+        cwd=ROOT,
+    )
     return dmg_path
 
 

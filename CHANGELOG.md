@@ -5,6 +5,12 @@
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [未发布]
+
+### 变更
+
+- **macOS 安装包**：DMG 安装界面移除手册文件，在应用内「使用手册」页可下载完整 TXT。
+
 ## [0.5.7] - 2026-12-21
 
 ### 修复
