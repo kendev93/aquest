@@ -13,6 +13,14 @@ export interface StrategyPoolMetrics {
   total_trades?: number | null
 }
 
+export type ResearchPhase = 'train' | 'validation' | 'holdout'
+export type ResearchWindows = Partial<Record<ResearchPhase, {
+  start?: string | null
+  end?: string | null
+  start_date?: string | null
+  end_date?: string | null
+}>>
+
 export interface StrategyPoolCandidate {
   candidate_id: string
   candidate_hash?: string
@@ -24,6 +32,7 @@ export interface StrategyPoolCandidate {
   quality?: { badges?: string[]; sample_adequate?: boolean; high_drawdown_risk?: boolean }
   replayable?: boolean
   candidate_ref?: StrategyPoolObjective
+  split_metadata?: ResearchWindows & { observed_windows?: ResearchWindows }
 }
 
 export interface StrategyPoolBenchmarkPhase {

@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import type { IndividualResearchFullBacktest } from '../types'
+import type { ResearchPhase, ResearchWindows } from '../types/strategyPool'
 import { formatNumber, formatPercent, formatSignedPercent } from '../utils/format'
 
-const props = defineProps<{ backtest: IndividualResearchFullBacktest | null; launchDate?: string; baselineDate?: string; returnCurve?: boolean; hideMetrics?: boolean; hideTrades?: boolean; benchmarkLabel?: string; secondaryBenchmark?: { label?: string; dates?: unknown[]; totals?: unknown[] } | null }>()
+const props = defineProps<{ backtest: IndividualResearchFullBacktest | null; launchDate?: string; baselineDate?: string; researchWindows?: ResearchWindows & { observed_windows?: ResearchWindows }; returnCurve?: boolean; hideMetrics?: boolean; hideTrades?: boolean; benchmarkLabel?: string; secondaryBenchmark?: { label?: string; dates?: unknown[]; totals?: unknown[] } | null }>()
 
 // 方向与曲线图例同词同色：图例写「买入/卖出」，表格里露 BUY/SELL 会让用户以为
 // 是两套东西。signal_date 单独成列，因为信号在收盘后判定、下一交易日才成交，
@@ -40,6 +41,12 @@ function markerText(date: string, directions: string[], trades: Record<string, u
 
 // 固定轴标签留白，图例和上线日期放在绘图区外。
 const plot = { left: 86, right: 774, top: 16, bottom: 204 }
+
+const researchPhases: { key: ResearchPhase; label: string; color: string }[] = [
+  { key: 'train', label: '训练段', color: '#60a5fa' },
+  { key: 'validation', label: '验证段', color: '#f59e0b' },
+  { key: 'holdout', label: '留出段', color: '#c084fc' },
+]
 
 const chart = computed(() => {
   const points = (props.backtest?.equity_curve ?? []).flatMap((item) => {
@@ -109,6 +116,20 @@ const chart = computed(() => {
     plot.left
     + (axisTimes.length > 1 ? positionOnAxis(time) / (axisTimes.length - 1) : 0)
     * (plot.right - plot.left)
+  const windows = props.researchWindows
+  const bands = researchPhases.flatMap(phase => {
+    const bounds = windows?.observed_windows?.[phase.key] ?? windows?.[phase.key]
+    const start = bounds?.start_date ?? bounds?.start
+    const end = bounds?.end_date ?? bounds?.end
+    if (!start || !end) return []
+    const first = Date.parse(start)
+    const last = Date.parse(end)
+    const visibleFirst = Math.max(first, Math.min(...validTimes))
+    const visibleLast = Math.min(last, Math.max(...validTimes))
+    if (!Number.isFinite(visibleFirst) || !Number.isFinite(visibleLast) || visibleFirst > visibleLast) return []
+    const left = Math.min(x(visibleFirst), plot.right - 1)
+    return [{ ...phase, start, end, left, width: Math.max(1, x(visibleLast) - left) }]
+  })
   const values = sample.map(point => point.value)
   const minimum = Math.min(...values, ...benchmarkSeries.map(p => p.value), ...secondarySeries.map(p => p.value))
   const maximum = Math.max(...values, ...benchmarkSeries.map(p => p.value), ...secondarySeries.map(p => p.value))
@@ -132,7 +153,7 @@ const chart = computed(() => {
   return { creation, launchX: Number.isFinite(launch) ? x(launch) : null,
     benchmark: benchmarkSeries.length > 1 ? { points: toPoints(benchmarkSeries) } : null,
     secondary: secondarySeries.length > 1 ? { points: toPoints(secondarySeries) } : null,
-    xTicks, yTicks,
+    xTicks, yTicks, bands,
     markers: sample.filter(p => p.directions.length && props.returnCurve).map(p => ({date:p.date, directions:p.directions.join('/'), text: markerText(p.date, p.directions, p.trades),x:x(Date.parse(p.date)),y:y(p.value)})),
     points:sample.map((point, i) => {
       const horizontal = Number.isFinite(times[i]) ? x(times[i]!) : plot.left + i / Math.max(1, sample.length - 1) * (plot.right - plot.left)
@@ -195,9 +216,19 @@ function closedTrades(): number {
         </div>
         <small v-if="chart.launchX !== null">上线 {{ chart.creation }}</small>
       </div>
+      <div v-if="chart.bands.length" class="curve-legend research-phase-legend" aria-label="研究区间">
+        <span v-for="band in chart.bands" :key="band.key">
+          <i :style="{ background: band.color }" />{{ band.label }} {{ band.start }} 至 {{ band.end }}
+        </span>
+      </div>
       <div v-if="chartPoints()" ref="curvePlot" class="curve-plot">
         <svg viewBox="0 0 800 240" role="img" :aria-label="props.returnCurve ? '策略收益曲线，叠加买入持有基准，标记买卖点与上线日期' : '完整区间权益曲线'">
           <rect v-if="chart.launchX !== null" :x="chart.launchX" :y="plot.top" :width="plot.right - chart.launchX" :height="plot.bottom - plot.top" fill="var(--accent)" opacity="0.08" />
+          <rect v-for="band in chart.bands" :key="band.key" :x="band.left" :y="plot.top"
+            :width="band.width" :height="plot.bottom - plot.top" :fill="band.color" opacity="0.16"
+            :data-research-phase="band.key">
+            <title>{{ band.label }} {{ band.start }} 至 {{ band.end }}</title>
+          </rect>
           <g v-for="tick in chart.yTicks" :key="tick.y">
             <line :x1="plot.left" :x2="plot.right" :y1="tick.y" :y2="tick.y" class="curve-grid" />
             <text :x="plot.left - 8" :y="tick.y" dominant-baseline="middle" text-anchor="end" class="curve-tick">{{ tick.label }}</text>
@@ -255,6 +286,7 @@ function closedTrades(): number {
    撑出页面，出现整页横向滚动。表格自己的 .table-wrap 里滚动。 */
 .individual-full-detail { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 10px; }
 .individual-full-detail > p { margin: 0; color: var(--muted); }
+.research-phase-legend { margin-bottom: 6px; }
 .curve-plot { position: relative; }
 .curve-trade-tooltip { position: absolute; z-index: 2; width: min(260px, 100%); box-sizing: border-box; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text); box-shadow: 0 4px 14px #0005; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; pointer-events: none; }
 .curve-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 20px; width: min(100%, 800px); margin: 8px 0; color: var(--muted); }

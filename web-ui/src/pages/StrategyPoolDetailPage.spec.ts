@@ -12,7 +12,11 @@ it('reads both objectives, human-readable rules, launch marker and paginated tra
   const version = (id: string) => ({ version_id:id, created_at:'2026-09-02T06:00:00+00:00',
     source:'automatic', is_current:true,status:'ready', summary:{}, candidate:{ candidate_id:id,
       buy_rule:{conditions:[{left_value:'technical.macd',operator:'gt',right_constant:0}]},
-      sell_rule:{signals:[]}, config:{stop_loss_pct:.12} } })
+      sell_rule:{signals:[]}, config:{stop_loss_pct:.12}, split_metadata: {
+        train: { start: '2025-01-01', end: '2025-12-31' },
+        validation: { start: '2026-01-01', end: '2026-09-01' },
+        holdout: { start: '2026-09-02', end: '2026-09-03' },
+      } } })
   const fetch = vi.fn(async (url: string) => {
     let data: unknown
     if (url.endsWith('/detail')) data = {name:'测试股',objectives:{annual_return:[version('a')],sharpe:[version('s')]}}
@@ -34,6 +38,9 @@ it('reads both objectives, human-readable rules, launch marker and paginated tra
     expect(wrapper.text()).toContain('25.00%')
     expect(wrapper.find('textarea').exists()).toBe(false)
     expect(wrapper.find('svg line[stroke-dasharray]').exists()).toBe(true)
+    expect(wrapper.findAll('[data-research-phase]').map(band => band.attributes('data-research-phase')))
+      .toEqual(['validation', 'holdout'])
+    expect(wrapper.get('[aria-label="研究区间"]').text()).toContain('留出段 2026-09-02 至 2026-09-03')
     expect(wrapper.get('[data-testid="pool-detail-back"]').attributes('href')).toContain('page=3')
     await wrapper.get('[data-testid="detail-annual"]').trigger('click')
     await flushPromises()

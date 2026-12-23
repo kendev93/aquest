@@ -271,7 +271,7 @@ const scopeLabel = computed(
         <small>{{ initializing ? '正在为该股创建模拟账户，通常几秒到一分钟…' : '打开详情时会自动初始化这一只；若失败可点按钮重试，或回策略池刷新全市场信号。' }}</small>
       </div>
       <p v-if="initError" class="notice error" role="alert">{{ initError }}</p>
-      <IndividualResearchBacktestDetail v-if="backtest" :backtest="backtest" :launch-date="selected.created_at" :baseline-date="String(summary.baseline_date ?? '')" hide-metrics return-curve>
+      <IndividualResearchBacktestDetail v-if="backtest" :backtest="backtest" :research-windows="selectedVersion?.candidate?.split_metadata" :launch-date="selected.created_at" :baseline-date="String(summary.baseline_date ?? '')" hide-metrics return-curve>
         <template #after-chart>
         <div class="detail-metrics">
           <div v-if="metricsVisible && backtest" class="metrics-grid" data-testid="pool-metrics">
