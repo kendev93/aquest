@@ -2491,7 +2491,7 @@ class MarketStrategyPoolService:
             weak = True
             break
         if weak:
-            # 重研后的同签名候选仍会判弱；没有冷却，自动增量研究每天都会重跑它。
+            # 重研后的同签名候选仍会判弱；没有冷却，到期重研每天都会重跑它。
             return age >= weak_strategy_recheck_days()
         if age >= DEGRADATION_RECHECK_DAYS and any(
             post_launch_degraded(_mapping((post_launch or {}).get(objective)))

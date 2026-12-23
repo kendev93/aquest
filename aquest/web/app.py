@@ -11,7 +11,7 @@ from typing import cast
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from aquest import __version__, runtime_settings
+from aquest import __version__
 from aquest.adapters.market_data_sync import MarketDataSync
 from aquest.backtest.service import BacktestService
 from aquest.candidate_library.service import CandidateLibraryService
@@ -57,12 +57,6 @@ from aquest.strategy_discovery.postgres_job_store import PostgresStrategyJobStor
 from aquest.strategy_discovery.resources import resolve_discovery_workers
 from aquest.strategy_discovery.service import StrategyDiscoveryService
 from aquest.strategy_fitness.service import StrategyFitnessService
-from aquest.strategy_pool.research_scheduler import (
-    AUTO_RESEARCH_SETTING_KEY,
-    HOURLY_RESEARCH_SECONDS,
-    PoolResearchScheduler,
-)
-from aquest.strategy_pool.service import MarketStrategyPoolService
 from aquest.strategy_pool.simulations import PoolSimulations
 from aquest.strategy_pool.store import StrategyPoolStore
 from aquest.strategy_pool.tracking_scheduler import PoolTrackingScheduler
@@ -74,7 +68,6 @@ from .app_routes import install_meta_endpoints, install_routers
 from .app_settings import (
     _resolve_auto_sync_enabled,
     _resolve_auto_sync_interval,
-    _resolve_pool_research_enabled,
     _resolve_pool_tracking_enabled,
     _resolve_strategy_tracking_enabled,
     _resolve_strategy_tracking_interval,
@@ -140,7 +133,6 @@ def create_app(
     auto_sync_interval_seconds: float | None = None,
     strategy_tracking_enabled: bool | None = None,
     pool_tracking_enabled: bool | None = None,
-    pool_research_enabled: bool | None = None,
     strategy_tracking_interval_seconds: float | None = None,
     release_checker: ReleaseChecker | None = None,
 ) -> FastAPI:
@@ -288,12 +280,6 @@ def create_app(
             connection.execute("SELECT 1 FROM strategy_jobs LIMIT 0")
         readiness["state_database"] = "ready"
         app.state.auto_sync_job_id = None
-        # 把旧版写在 data_meta 里的自动增量研究开关迁入统一设置文件（已有设置时不覆盖）。
-        legacy_research_value = selected_store.get_meta(AUTO_RESEARCH_SETTING_KEY)
-        if legacy_research_value in {"0", "1"}:
-            runtime_settings.save_legacy_value_if_absent(
-                "pool_research_enabled", legacy_research_value == "1"
-            )
         selected_store.status()
         readiness["market_store"] = "ready"
         selected_strategy_pool_store.initialize()
@@ -311,19 +297,6 @@ def create_app(
             )
         cleanup_stale_staging(staging_directory(selected_store.database_path))
 
-        def automatic_pool_research_enabled() -> bool:
-            if runtime_settings.has_saved("pool_research_enabled"):
-                return runtime_settings.bool_setting("pool_research_enabled")
-            if pool_research_enabled is not None:
-                return bool(pool_research_enabled)
-            legacy = selected_store.get_meta(AUTO_RESEARCH_SETTING_KEY)
-            if legacy is not None:
-                return legacy == "1"
-            return runtime_settings.bool_setting("pool_research_enabled")
-
-        app.state.automatic_pool_research_default = _resolve_pool_research_enabled(
-            pool_research_enabled
-        )
         background_tasks: dict[str, asyncio.Task[None]] = {}
         scheduler_lock = asyncio.Lock()
 
@@ -375,28 +348,6 @@ def create_app(
                     background_tasks["pool_tracking"] = asyncio.create_task(
                         PoolTrackingScheduler(
                             selected_store, selected_strategy_backend, selected_runner
-                        ).run()
-                    )
-                if pool_research_enabled is not False:
-                    background_tasks["pool_research"] = asyncio.create_task(
-                        PoolResearchScheduler(
-                            selected_strategy_pool_store,
-                            selected_strategy_backend,
-                            selected_runner,
-                            lambda: MarketStrategyPoolService(
-                                store=selected_store,
-                                adapter=cast(BatchMarketDataAdapter, selected_adapter),
-                                pool_store=selected_strategy_pool_store,
-                            ),
-                            enabled=automatic_pool_research_enabled,
-                            check_interval_seconds=HOURLY_RESEARCH_SECONDS,
-                            min_interval_seconds=HOURLY_RESEARCH_SECONDS,
-                            idle_interval_seconds=HOURLY_RESEARCH_SECONDS,
-                            busy_retry_seconds=HOURLY_RESEARCH_SECONDS,
-                            failure_retry_seconds=HOURLY_RESEARCH_SECONDS,
-                            research_params_loader=(
-                                selected_strategy_job_store.latest_full_research_payload
-                            ),
                         ).run()
                     )
                 if selected_release_checker.enabled:
@@ -499,7 +450,6 @@ def create_app(
     # 懒加载会与并发首次请求撞出两份实例；一律在 app 装配时建好。
     # 策略池任务状态缓存按 app 实例隔离，取消时可主动失效，不再用模块级字典。
     app.state.strategy_pool_job_state_cache = {}
-    app.state.pool_research_enabled_override = pool_research_enabled
     app.state.auto_sync_enabled = selected_auto_sync_enabled
     app.state.auto_sync_interval_seconds = selected_auto_sync_interval
     app.state.strategy_tracking_enabled = selected_tracking_enabled

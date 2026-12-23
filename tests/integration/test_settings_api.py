@@ -99,19 +99,3 @@ def test_update_settings_rejects_unknown_keys(tmp_path: Path) -> None:
 
     assert response.status_code == 422
     assert "未知的设置项" in response.json()["error"]["message"]
-
-
-def test_strategy_pool_auto_research_endpoint_uses_unified_settings(tmp_path: Path) -> None:
-    store = MarketDataStore(tmp_path / "auto-research-settings-db")
-    app = create_app(
-        market_data_store=store,
-        auto_sync_enabled=False,
-        pool_research_enabled=False,
-    )
-    url = "/api/v1/strategy-pool/auto-research"
-    with TestClient(app) as client:
-        assert client.get(url).json()["data"] == {"enabled": False}
-        assert client.put(url, json={"enabled": True}).json()["data"] == {"enabled": True}
-        assert runtime_settings.bool_setting("pool_research_enabled") is True
-        assert client.get(url).json()["data"] == {"enabled": True}
-    assert store.get_meta("pool_auto_incremental_enabled") is None

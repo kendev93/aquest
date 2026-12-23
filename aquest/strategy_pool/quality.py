@@ -55,7 +55,7 @@ WEAK_STRATEGY_CONFIRM_DAYS = 5
 
 #: 上线后衰减触发重研的最小间隔（自然日，从上次研究完成时间起算）。衰减窗口本身
 #: 是 60 个交易日：重研后如果胜出的仍是同一套规则，跟踪版本和上线日都不变，滚动
-#: 窗口会继续判弱；没有这道冷却，自动增量研究每天都会把同一只重新寻优一次。
+#: 窗口会继续判弱；没有这道冷却，到期重研每天都会把同一只重新寻优一次。
 DEGRADATION_RECHECK_DAYS = 21
 
 REASON_INSUFFICIENT_SAMPLE = "insufficient_sample"

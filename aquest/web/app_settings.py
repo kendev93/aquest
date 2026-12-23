@@ -97,16 +97,6 @@ def _resolve_pool_tracking_enabled(value: bool | None) -> bool:
     return bool_setting("pool_tracking_enabled")
 
 
-def _resolve_pool_research_enabled(value: bool | None) -> bool:
-    """是否随自动行情同步启动「到期策略自动增量研究」。"""
-
-    if value is not None:
-        if not isinstance(value, bool):
-            raise ValueError("策略池自动增量研究开关必须是布尔值")
-        return value
-    return bool_setting("pool_research_enabled")
-
-
 def _resolve_auto_sync_interval(value: float | None) -> float:
     if value is None:
         value = float(int_setting("auto_sync_check_interval_seconds"))

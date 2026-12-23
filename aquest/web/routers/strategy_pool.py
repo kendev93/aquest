@@ -25,7 +25,6 @@ from aquest.portfolio_backtest.benchmark import curve_return
 from aquest.portfolio_backtest.report import _holding_day_stats, _payoff_ratio
 from aquest.strategy_discovery.job_backend import StrategyJobBackend
 from aquest.strategy_discovery.postgres_job_store import PostgresStrategyJobStore
-from aquest.strategy_pool.research_scheduler import AUTO_RESEARCH_SETTING_KEY
 from aquest.strategy_pool.service import MarketStrategyPoolService
 from aquest.strategy_pool.signal_session import resolve_signal_session
 from aquest.strategy_pool.store import Objective, StrategyPoolStore
@@ -477,45 +476,6 @@ def estimate_research_workload(payload: PoolJobRequest, request: Request) -> dic
 
 DEFAULT_RESEARCH_BOARDS: tuple[str, ...] = ("main", "chinext", "star")
 VALID_RESEARCH_BOARDS = frozenset(DEFAULT_RESEARCH_BOARDS)
-
-
-class AutoResearchRequest(BaseModel):
-    enabled: bool
-
-
-@router.get("/auto-research")
-def get_auto_research(request: Request) -> dict[str, object]:
-    from aquest import runtime_settings
-
-    if runtime_settings.has_saved("pool_research_enabled"):
-        enabled = runtime_settings.bool_setting("pool_research_enabled")
-    else:
-        override = getattr(request.app.state, "pool_research_enabled_override", None)
-        legacy: str | None = None
-        if override is None:
-            with store_guard("自动增量更新设置暂时无法读取", include_runtime=False):
-                legacy = _market_store(request).get_meta(AUTO_RESEARCH_SETTING_KEY)
-        if override is not None:
-            enabled = bool(override)
-        elif legacy is not None:
-            enabled = legacy == "1"
-        else:
-            enabled = runtime_settings.bool_setting("pool_research_enabled")
-    return {"data": {"enabled": enabled}}
-
-
-@router.put("/auto-research")
-async def update_auto_research(payload: AutoResearchRequest, request: Request) -> dict[str, object]:
-    from aquest import runtime_settings
-
-    try:
-        runtime_settings.update_settings({"pool_research_enabled": payload.enabled})
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    reconfigure = getattr(request.app.state, "reconfigure_background_schedulers", None)
-    if callable(reconfigure):
-        await reconfigure()
-    return {"data": {"enabled": payload.enabled}}
 
 
 class ResearchSettingsRequest(BaseModel):

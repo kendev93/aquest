@@ -63,7 +63,7 @@ SECTIONS: tuple[SettingSection, ...] = (
     SettingSection(
         key="automation",
         title="后台自动任务",
-        description="控制策略追踪、策略池收盘跟踪与到期自动增量研究。保存后立即影响后续调度。",
+        description="控制策略追踪与策略池收盘跟踪。保存后立即影响后续调度。",
     ),
     SettingSection(
         key="research",
@@ -128,15 +128,6 @@ _DEFINITIONS: tuple[SettingDefinition, ...] = (
         section="automation",
         label="收盘后自动更新策略池跟踪",
         description="行情就绪后自动重算策略池的信号面板与模拟盘持仓；关闭时只在手动刷新后更新。",
-        kind="bool",
-        default=False,
-    ),
-    SettingDefinition(
-        key="pool_research_enabled",
-        env_var="AQUEST_POOL_RESEARCH_ENABLED",
-        section="automation",
-        label="自动增量更新策略池",
-        description="每天最多一次检查到期或待补算的策略并自动提交增量研究；关闭时只手动点「增量更新策略池」。",
         kind="bool",
         default=False,
     ),
@@ -578,20 +569,6 @@ def update_settings(values: Mapping[str, Any]) -> dict[str, object]:
     }
 
 
-def save_legacy_value_if_absent(key: str, value: bool) -> bool:
-    """首次升级时把旧版持久化的开关搬进设置文件；已有页面设置时不覆盖。"""
-
-    if key not in DEFINITIONS or has_saved(key):
-        return False
-    raw = _read_saved_raw()
-    raw[key] = _coerce_canonical(DEFINITIONS[key], value, source="saved")
-    try:
-        _write_raw(raw)
-    except OSError:
-        return False
-    return True
-
-
 __all__ = [
     "DEFINITIONS",
     "SECTIONS",
@@ -601,7 +578,6 @@ __all__ = [
     "effective_setting",
     "has_saved",
     "int_setting",
-    "save_legacy_value_if_absent",
     "settings_path",
     "update_settings",
 ]

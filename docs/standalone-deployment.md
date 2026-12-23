@@ -150,7 +150,6 @@ docker compose -f docker-compose.yml up -d
 | `WEB_PORT` | `5173` | 前端端口（绑定 127.0.0.1） |
 | `API_PORT` | `8123` | 后端端口（绑定 127.0.0.1） |
 | `AQUEST_AUTO_SYNC_ENABLED` | `1` | 启动后自动同步在线行情 |
-| `AQUEST_POOL_RESEARCH_ENABLED` | `1` | 跟随自动同步启动到期策略的自动增量研究；设 `0` 单独关闭，手动增量不受影响 |
 | `AQUEST_DISCOVERY_WORKERS` | `auto` | 按可见 CPU 和内存分配评估进程，可设置正整数固定上限 |
 | `AQUEST_STRATEGY_POOL_MAX_WORKERS` | `auto` | 自动分配股票并发，评估进程受共享预算限制，可设置正整数固定上限 |
 | `OPENBLAS_NUM_THREADS` 等 | `1` | BLAS/OpenMP 线程池上限（另有 `OMP_NUM_THREADS`/`MKL_NUM_THREADS`/`NUMEXPR_MAX_THREADS`）；worker 进程内已默认压到 1，个别负载想放开时显式覆盖 |

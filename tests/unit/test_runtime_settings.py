@@ -119,18 +119,6 @@ def test_invalid_environment_value_falls_back_in_describing_but_raises_for_gette
     assert item["value"] == "auto"
 
 
-def test_legacy_value_is_migrated_once_and_does_not_override_saved(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.delenv("AQUEST_POOL_RESEARCH_ENABLED", raising=False)
-    assert runtime_settings.save_legacy_value_if_absent("pool_research_enabled", True) is True
-    assert runtime_settings.bool_setting("pool_research_enabled") is True
-
-    runtime_settings.update_settings({"pool_research_enabled": False})
-    assert runtime_settings.save_legacy_value_if_absent("pool_research_enabled", True) is False
-    assert runtime_settings.bool_setting("pool_research_enabled") is False
-
-
 def test_settings_path_uses_aquest_data_dir(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
