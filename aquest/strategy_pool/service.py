@@ -42,6 +42,7 @@ from aquest.market_data.models import StockRef
 from aquest.market_data.risk_warning import is_risk_warning_symbol
 from aquest.market_data.store import MarketDataStore
 from aquest.market_data.store_base import RESEARCH_START, MarketDataStoreError
+from aquest.market_data.sync_session import shanghai_now
 from aquest.portfolio_backtest.benchmark import curve_performance
 from aquest.portfolio_backtest.models import HOLDING_RISK_FIELDS, PortfolioBacktestConfig
 from aquest.portfolio_backtest.service import PortfolioBacktestService
@@ -159,6 +160,13 @@ def _entry_research_start(entry: Mapping[str, object] | None) -> date | None:
         except ValueError:
             continue
     return None
+
+
+def _research_calendar_date(timestamp: datetime) -> date:
+    # 策略池落库的无时区时间戳表示 UTC。
+    if timestamp.tzinfo is None:
+        timestamp = timestamp.replace(tzinfo=timezone.utc)
+    return shanghai_now(timestamp).date()
 
 
 #: 「没有策略」条目的重查节奏（自然日），可在设置页或通过
@@ -2366,8 +2374,8 @@ class MarketStrategyPoolService:
         if updated_at is None:
             return None
         current = now or datetime.now(timezone.utc).replace(tzinfo=None)
-        due = updated_at + timedelta(days=INSUFFICIENT_RECHECK_DAYS)
-        return None if current >= due else due.date()
+        due = _research_calendar_date(updated_at) + timedelta(days=INSUFFICIENT_RECHECK_DAYS)
+        return None if _research_calendar_date(current) >= due else due
 
     @staticmethod
     def _can_reuse(
@@ -2413,7 +2421,9 @@ class MarketStrategyPoolService:
             # 时间戳缺失按过期处理：重查一次是安全的，结论会被刷新进库。
             return False
         current = now or datetime.now(timezone.utc).replace(tzinfo=None)
-        return (current - updated_at).days < no_strategy_recheck_days()
+        return (
+            _research_calendar_date(current) - _research_calendar_date(updated_at)
+        ).days < no_strategy_recheck_days()
 
     @staticmethod
     def _research_recheck_due(
@@ -2454,7 +2464,7 @@ class MarketStrategyPoolService:
         if entry is None or prior is None or prior[4] is None:
             return False
         current = now or datetime.now(timezone.utc).replace(tzinfo=None)
-        age = (current - prior[4]).days
+        age = (_research_calendar_date(current) - _research_calendar_date(prior[4])).days
         automatic = _mapping(entry.get("automatic_candidates"))
         benchmark_return = benchmark_full_return(_mapping(entry.get("benchmark")))
         weak = False

@@ -1590,7 +1590,18 @@ async function initialize(): Promise<void> {
   void refreshResearchEstimate()
 }
 
-onMounted(() => void initialize())
+let estimateDay = formatChinaTimestamp(new Date().toISOString()).slice(0, 10)
+let estimateDayTimer: number | null = null
+
+onMounted(() => {
+  void initialize()
+  estimateDayTimer = window.setInterval(() => {
+    const today = formatChinaTimestamp(new Date().toISOString()).slice(0, 10)
+    if (today === estimateDay) return
+    estimateDay = today
+    if (researchEstimateArmed.value) void refreshResearchEstimate()
+  }, 60_000)
+})
 watch(
   [riskTrials, maxHoldDays, researchBoards, excludeSt, isBusy],
   () => {
@@ -1598,6 +1609,7 @@ watch(
   },
 )
 onUnmounted(() => {
+  if (estimateDayTimer !== null) window.clearInterval(estimateDayTimer)
   activePollToken += 1
   backfillPollToken += 1
   if (pollTimer !== null) window.clearTimeout(pollTimer)

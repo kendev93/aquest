@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from aquest.individual_research.service import InsufficientResearchHistoryError
 from aquest.market_data.adapter import StoreMarketDataAdapter
@@ -335,6 +336,18 @@ def test_full_period_replay_uses_the_effective_warmup_start(tmp_path) -> None:
     assert individual.full_period_ranges[0][0] == individual.configs[0].start_date + timedelta(
         days=500
     )
+
+
+def test_recheck_is_eligible_at_shanghai_midnight(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AQUEST_POOL_NO_STRATEGY_RECHECK_DAYS", "3")
+    # 周一 23:00 北京时间完成，周四 00:00 到期。
+    prior = ("market-v1", "config-v1", "no_strategy", False, datetime(2026, 10, 5, 15))
+    for now, reusable in [
+        (datetime(2026, 10, 7, 15, 59), True),
+        (datetime(2026, 10, 7, 16), False),
+        (datetime(2026, 10, 11, 0), False),
+    ]:
+        assert MarketStrategyPoolService._can_reuse(prior, "config-v1", now=now) is reusable
 
 
 def test_no_strategy_entry_is_reused_until_recheck_window_elapses() -> None:
