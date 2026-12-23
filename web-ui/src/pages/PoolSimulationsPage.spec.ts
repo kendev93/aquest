@@ -423,6 +423,10 @@ it('shows the detail return curve with range shortcuts and buy/sell markers', as
     await daily.get('button:last-child').trigger('click')
     expect(daily.get('tbody tr').text()).toContain('2026-11-26')
     expect(wrapper.text()).toContain('下个交易日操作')
+    expect(wrapper.findAll('[data-testid="simulation-action-link"]').map(link => link.attributes('href'))).toEqual([
+      '/strategy-pool/SH/600000?objective=annual_return&back=%2Fstrategy-pool%2Fsimulations',
+      '/strategy-pool/SH/600001?objective=annual_return&back=%2Fstrategy-pool%2Fsimulations',
+    ])
     expect(wrapper.text()).toContain('止损')
     expect(wrapper.text()).toContain('买入榜第 1 名')
     expect(wrapper.text()).toContain('收益与回撤')

@@ -340,13 +340,13 @@ function equitySeries(item: Simulation): { date: string; value: number }[] {
 
 // 持仓金额按最新收盘价算市值；占比以总资产为分母，与「最大单只权重」同一口径，
 // 总资产为 0 时返回 null 显示 —，不拿股数或成本去凑一个占比。
-function strategyDetailHref(position: Position): string {
+function strategyDetailHref(market: string, code: string): string {
   const params = new URLSearchParams({
     objective: detail.value?.objective ?? 'annual_return',
     // 带上当前模拟盘页面地址，详情页的返回链接可以回到这里。
     back: window.location.pathname + window.location.search,
   })
-  return `/strategy-pool/${position.market}/${position.code}?${params.toString()}`
+  return `/strategy-pool/${market}/${code}?${params.toString()}`
 }
 
 function positionValue(position: Position): number {
@@ -729,7 +729,7 @@ const detailCurve = computed<IndividualResearchFullBacktest | null>(() => {
           <table>
             <thead><tr><th>标的</th><th>建仓日</th><th title="从建仓日到最新净值日的自然日">持仓天数</th><th>股数</th><th>成本价</th><th>收盘价</th><th>持仓金额</th><th>持仓占比</th><th title="最新已完成日线收盘价相对上一根日线收盘价的变化">最新涨跌</th><th>持仓价格收益</th></tr></thead>
             <tbody><tr v-for="pos in detail.positions" :key="pos.market + pos.code">
-              <td><a class="simulation-symbol" :href="strategyDetailHref(pos)" data-testid="simulation-position-link">{{ pos.market }}{{ pos.code }} {{ pos.name }}</a></td><td>{{ pos.entry_date }}</td><td :data-testid="`simulation-position-days-${pos.code}`">{{ positionHoldingDaysText(pos) }}</td><td>{{ formatNumber(pos.size) }}</td>
+              <td><a class="simulation-symbol" :href="strategyDetailHref(pos.market, pos.code)" data-testid="simulation-position-link">{{ pos.market }}{{ pos.code }} {{ pos.name }}</a></td><td>{{ pos.entry_date }}</td><td :data-testid="`simulation-position-days-${pos.code}`">{{ positionHoldingDaysText(pos) }}</td><td>{{ formatNumber(pos.size) }}</td>
               <td>{{ formatNumber(pos.entry_price) }}</td><td>{{ formatNumber(pos.mark) }}</td>
               <td>{{ formatNumber(positionValue(pos)) }}</td><td>{{ formatPercent(positionWeight(pos)) }}</td>
               <td :title="pos.latest_change_date ?? undefined" :class="{ 'simulation-positive': (pos.latest_change_pct ?? 0) > 0, 'simulation-negative': (pos.latest_change_pct ?? 0) < 0 }">{{ formatSignedPercent(pos.latest_change_pct ?? null) }}<small v-if="pos.latest_change_date" class="simulation-excess">{{ pos.latest_change_date }}</small></td>
@@ -747,7 +747,9 @@ const detailCurve = computed<IndividualResearchFullBacktest | null>(() => {
               <tbody>
                 <tr v-for="(action, index) in detail.next_actions.actions" :key="`${action.direction}-${action.symbol}-${index}`">
                   <td :class="action.direction === 'SELL' ? 'simulation-negative' : 'simulation-positive'">{{ action.direction === 'SELL' ? '卖出' : '买入' }}</td>
-                  <td>{{ action.symbol }} {{ action.name }}</td>
+                  <td>
+                    <a class="simulation-symbol" :href="strategyDetailHref(action.symbol.slice(0, 2), action.symbol.slice(2))" data-testid="simulation-action-link">{{ action.symbol }} {{ action.name }}</a>
+                  </td>
                   <td>{{ action.reason }}</td>
                 </tr>
               </tbody>
