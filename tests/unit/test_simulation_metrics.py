@@ -5,6 +5,7 @@ from datetime import date, timedelta
 import pytest
 
 from aquest.strategy_pool.simulation_metrics import (
+    benchmark_day_return,
     day_return,
     detail_metrics,
     series_return,
@@ -27,6 +28,14 @@ def test_day_and_series_returns_use_the_first_net_value_as_baseline():
     ) == pytest.approx(0.05)
     assert series_return(None) is None
     assert series_return({"dates": [], "totals": [1.0]}) is None
+
+
+def test_benchmark_day_return_requires_aligned_dates():
+    equity = [{"date": "2026-11-26"}, {"date": "2026-11-27"}]
+    series = {"dates": ["2026-11-26", "2026-11-27"], "totals": [120.0, 126.0]}
+    assert benchmark_day_return(series, equity) == pytest.approx(0.05)
+    assert benchmark_day_return({**series, "dates": ["2026-11-25", "2026-11-27"]}, equity) is None
+    assert benchmark_day_return(series, [*equity, {"date": "2026-11-30"}]) is None
 
 
 def test_detail_metrics_cover_trading_risk_ranges_and_stages():

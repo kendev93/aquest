@@ -352,6 +352,7 @@ it('shows the detail return curve with range shortcuts and buy/sell markers', as
     ],
     trades_total: 2,
     day_return: 0.01, benchmark_return: 0.02, holdings_return: 0.015,
+    benchmark_day_return: 0.005, holdings_day_return: -0.003,
     excess_benchmark: -0.01, excess_holdings: -0.005,
     metrics: {
       trading: {
@@ -410,6 +411,8 @@ it('shows the detail return curve with range shortcuts and buy/sell markers', as
     expect(wrapper.text()).toContain('最新交易日收益')
     expect(wrapper.text()).toContain('沪深300同期')
     expect(wrapper.text()).toContain('持仓等权同期')
+    expect(wrapper.text()).toContain('较上日 +0.50%')
+    expect(wrapper.text()).toContain('较上日 -0.30%')
     await wrapper.get('.simulation-name').trigger('click')
     await flushPromises()
     expect(wrapper.text()).toContain('2026-06-30 → 2026-11-27 · 3 个交易日 · 2 笔交易')

@@ -67,6 +67,7 @@ type Simulation = {
     actions: { direction: string; symbol: string; name?: string | null; reason: string; kind?: string }[]
   } | null
   day_return?: number | null; benchmark_return?: number | null; holdings_return?: number | null
+  benchmark_day_return?: number | null; holdings_day_return?: number | null
   excess_benchmark?: number | null; excess_holdings?: number | null
   metrics?: SimulationMetrics
 }
@@ -570,8 +571,18 @@ const detailCurve = computed<IndividualResearchFullBacktest | null>(() => {
                 <td>{{ item.holding_count }}/{{ item.max_positions ?? 5 }}</td>
                 <td>{{ formatSignedPercent(item.total_return) }}<small class="simulation-excess">较300 {{ formatSignedPercent(item.excess_benchmark ?? null) }} · 较持仓 {{ formatSignedPercent(item.excess_holdings ?? null) }}</small></td>
                 <td>{{ formatSignedPercent(item.day_return ?? null) }}<small class="simulation-excess">{{ item.equity.at(-1)?.date ?? '—' }}</small></td>
-                <td>{{ formatSignedPercent(item.benchmark_return ?? null) }}</td>
-                <td>{{ formatSignedPercent(item.holdings_return ?? null) }}</td>
+                <td>
+                  {{ formatSignedPercent(item.benchmark_return ?? null) }}
+                  <small class="simulation-excess" title="基准最新净值相对上一交易日的涨跌幅">
+                    较上日 <span :class="{ 'simulation-positive': (item.benchmark_day_return ?? 0) > 0, 'simulation-negative': (item.benchmark_day_return ?? 0) < 0 }">{{ formatSignedPercent(item.benchmark_day_return ?? null) }}</span>
+                  </small>
+                </td>
+                <td>
+                  {{ formatSignedPercent(item.holdings_return ?? null) }}
+                  <small class="simulation-excess" title="基准最新净值相对上一交易日的涨跌幅">
+                    较上日 <span :class="{ 'simulation-positive': (item.holdings_day_return ?? 0) > 0, 'simulation-negative': (item.holdings_day_return ?? 0) < 0 }">{{ formatSignedPercent(item.holdings_day_return ?? null) }}</span>
+                  </small>
+                </td>
                 <td>{{ formatPercent(item.max_drawdown) }}</td><td>{{ formatNumber(item.turnover) }} 倍</td>
                 <td><button class="button-secondary simulation-rebuild" type="button" :disabled="busy" data-testid="simulation-rebuild" @click="rebuild(item)">重建</button><button class="button-secondary simulation-delete" type="button" :disabled="busy" @click="remove(item)">删除</button><small v-if="item.warning">{{ item.warning }}</small></td>
               </tr>

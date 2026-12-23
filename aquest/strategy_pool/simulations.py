@@ -37,7 +37,7 @@ from aquest.web.schemas import PortfolioBacktestRequest
 from .holdings_benchmark import holdings_benchmark
 from .signal_session import EXECUTION_OPEN_TIME, execution_cutoff
 from .simulation_archive import SIGNAL_METRICS, required_rank_version
-from .simulation_metrics import day_return, detail_metrics, series_return
+from .simulation_metrics import benchmark_day_return, day_return, detail_metrics, series_return
 from .store import StrategyPoolStore
 from .tracking_store import dumps
 
@@ -665,6 +665,8 @@ class PoolSimulations:
                 "day_return": day_return(equity, initial),
                 "benchmark_return": benchmark_return,
                 "holdings_return": holdings_return,
+                "benchmark_day_return": benchmark_day_return(benchmark, equity),
+                "holdings_day_return": benchmark_day_return(holdings, equity),
                 "excess_benchmark": total_return - benchmark_return
                 if benchmark_return is not None
                 else None,

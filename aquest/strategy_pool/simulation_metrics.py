@@ -49,6 +49,25 @@ def series_return(series: Mapping[str, Any] | None) -> float | None:
     return last / first - 1 if first > 0 else None
 
 
+def benchmark_day_return(
+    series: Mapping[str, Any] | None, equity: Sequence[Mapping[str, Any]]
+) -> float | None:
+    """计算与模拟盘最新净值日对齐的基准日收益。"""
+    if not series or not equity:
+        return None
+    dates, totals = series.get("dates"), series.get("totals")
+    if not isinstance(dates, list) or not isinstance(totals, list):
+        return None
+    if len(dates) != len(totals) or len(dates) < 2 or dates[-1] != equity[-1]["date"]:
+        return None
+    if len(equity) > 1 and dates[-2] != equity[-2]["date"]:
+        return None
+    previous, latest = float(totals[-2]), float(totals[-1])
+    if not math.isfinite(previous) or not math.isfinite(latest) or previous <= 0:
+        return None
+    return latest / previous - 1
+
+
 def day_return(equity: Sequence[Mapping[str, Any]], initial_cash: float) -> float | None:
     """最新净值日的收益；只有一天净值时相对初始资金（首日开盘买入、收盘计值）。"""
 
