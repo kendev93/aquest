@@ -207,12 +207,12 @@ it('defaults history trades to the latest settlement first and re-requests from 
     expect(curveCalls().at(-1)).toContain('range=created')
     expect(tradeCalls().at(-1)).toContain('range=created&order=asc&offset=0')
 
-    // 子区间没有整段口径的夏普/胜率，那一排指标必须收起来，只留区间表上的收益与回撤。
+    // 各区间都展示后端返回的当前窗口指标。
     await wrapper.get('[data-testid="pool-range-btn-1y"]').trigger('click')
     await flushPromises()
     expect(curveCalls().at(-1)).toContain('range=1y')
     expect(tradeCalls().at(-1)).toContain('range=1y&order=asc&offset=0')
-    expect(wrapper.find('[data-testid="pool-metrics"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="pool-metrics"]').exists()).toBe(true)
     // 出场原因分布是窗口口径，子区间照样展示。
     expect(wrapper.find('[data-testid="pool-exit-summary"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="pool-behavior-stats"]').exists()).toBe(true)

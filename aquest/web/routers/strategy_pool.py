@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from collections.abc import Mapping, Sequence
 from datetime import date, datetime, time, timedelta
 from threading import Lock
@@ -11,14 +12,17 @@ from time import monotonic
 from typing import Annotated, Any, Literal, cast
 from zoneinfo import ZoneInfo
 
+import pandas as pd
 from fastapi import APIRouter, HTTPException, Path, Query, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from aquest.backtest.performance import PerformanceAnalyzer
 from aquest.backtest.trades import count_closed_trades
 from aquest.market_data.adapter import StoreMarketDataAdapter
 from aquest.market_data.store import MarketDataStore, MarketDataStoreError
 from aquest.market_data.store_base import _WRITE_LOCK
 from aquest.portfolio_backtest.benchmark import curve_return
+from aquest.portfolio_backtest.report import _holding_day_stats, _payoff_ratio
 from aquest.strategy_discovery.job_backend import StrategyJobBackend
 from aquest.strategy_discovery.postgres_job_store import PostgresStrategyJobStore
 from aquest.strategy_pool.research_scheduler import AUTO_RESEARCH_SETTING_KEY
@@ -1225,6 +1229,32 @@ def _window_stats(points: Sequence[Mapping[str, object]]) -> tuple[float | None,
     return totals[-1] / totals[0] - 1, drawdown
 
 
+def _curve_window_performance(
+    points: Sequence[Mapping[str, object]],
+    trades: list[dict[str, Any]],
+    all_trades: list[dict[str, Any]],
+    start: str,
+) -> dict[str, float | None]:
+    accepted = [trade for trade in trades if not trade.get("rejected")]
+    analyzer = PerformanceAnalyzer(pd.DataFrame(points), pd.DataFrame(accepted))
+    performance = {
+        key: value if value is not None and math.isfinite(value) else None
+        for key, value in analyzer.compute().items()
+    }
+    if len(points) < 2:
+        for key in ("sharpe", "sortino", "calmar", "volatility", "max_dd_duration"):
+            performance[key] = None
+    performance["payoff_ratio"] = _payoff_ratio(performance)
+    if start:
+        performance.update(_holding_day_stats(all_trades, start_date=date.fromisoformat(start)))
+    closed = count_closed_trades(accepted)
+    performance["total_trades"] = float(closed)
+    if not closed:
+        for key in ("win_rate", "profit_factor", "avg_holding_days"):
+            performance[key] = None
+    return performance
+
+
 @router.get("/entries/{market}/{code}/versions/{version_id}/curve")
 def pool_curve(
     market: MarketPath,
@@ -1251,7 +1281,8 @@ def pool_curve(
         if range_key == "created"
         else (float(points[0]["total"]) if range_key != "all" and points else initial_cash)
     )
-    trades = [t for t in cp["trades"] if t["date"] >= start]
+    all_trades = cp["trades"]
+    trades = [t for t in all_trades if t["date"] >= start]
     preserve = {0, len(points) - 1}
     event_dates = {t["date"] for t in trades}
     launch_day = (
@@ -1320,6 +1351,14 @@ def pool_curve(
         if isinstance(strategy_return, (int, float)) and benchmark_return is not None
         else None
     )
+    performance = (
+        dict(report["performance"])
+        if range_key == "all"
+        else _curve_window_performance(points, trades, all_trades, start)
+    )
+    performance["total_return"] = strategy_return
+    if range_key != "all":
+        performance["max_drawdown"] = window_drawdown
     return {
         "data": {
             "version": version,
@@ -1338,17 +1377,7 @@ def pool_curve(
                     len(points) if range_key not in {"all", "created"} else report.get("bars", 0)
                 ),
                 "trades": [],
-                # 子区间只把收益与回撤换成窗口口径；夏普/胜率等仍是整段研究的数字，
-                # 页面对子区间不展示这一排指标，避免把两段窗口混着读。
-                "performance": {
-                    **report["performance"],
-                    "total_return": strategy_return,
-                    **(
-                        {"max_drawdown": window_drawdown}
-                        if range_key not in {"all", "created"}
-                        else {}
-                    ),
-                },
+                "performance": performance,
                 "benchmark": (
                     {**benchmark_curve, "total_return": benchmark_return}
                     if isinstance(benchmark_curve, Mapping)

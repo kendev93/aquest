@@ -2160,6 +2160,24 @@ def test_cancelled_initialization_is_not_requeued_on_unchanged_input(tmp_path):
     assert scheduler.submit_if_due() is None
 
 
+def test_curve_window_metrics_include_positions_opened_before_window():
+    from aquest.web.routers.strategy_pool import _curve_window_performance
+
+    points = [{"total": 100.0}, {"total": 110.0}, {"total": 105.0}]
+    buy = {"date": "2026-01-01", "direction": "BUY", "size": 10}
+    sell = {"date": "2026-03-01", "direction": "SELL", "size": 10, "pnl": 20, "cost_basis": 100}
+    rejected = {**sell, "pnl": -5, "rejected": True}
+    metrics = _curve_window_performance(
+        points, [sell, rejected], [buy, sell, rejected], "2026-02-01"
+    )
+
+    assert metrics["total_return"] == pytest.approx(0.05)
+    assert metrics["total_trades"] == 1
+    assert metrics["win_rate"] == 1
+    assert metrics["avg_holding_days"] == 59
+    assert metrics["annual_return"] is None
+
+
 def test_pool_curve_reports_benchmark_and_excess_over_the_viewed_window(tmp_path):
     """详情页的「持有基准 / 超额收益」按所看区间给；区间外就宁可不给。
 

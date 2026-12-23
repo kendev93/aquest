@@ -452,7 +452,9 @@ def _finite_number(value: object) -> float | None:
     return number if np.isfinite(number) else None
 
 
-def _holding_day_stats(trades: list[dict[str, PortfolioJsonValue]]) -> dict[str, float]:
+def _holding_day_stats(
+    trades: list[dict[str, PortfolioJsonValue]], *, start_date: date | None = None
+) -> dict[str, float]:
     """Pair buys and sells with FIFO queues kept separately for each stock.
 
     天数按**自然日**计算（卖出日减买入日），不是交易日。
@@ -496,18 +498,19 @@ def _holding_day_stats(trades: list[dict[str, PortfolioJsonValue]]) -> dict[str,
         while remaining > 0 and queue:
             buy_date, buy_size = queue[0]
             consumed = min(remaining, buy_size)
-            days = max((trade_date - buy_date).days, 0)
-            # 一笔卖出可能吃掉多笔买入，按吃掉的数量把整笔 pnl 摊到每一段持仓上。
-            shared_pnl = trade_pnl * (consumed / size) if size else 0.0
-            total_days += days * consumed
-            total_size += consumed
-            longest = max(longest, days)
-            if shared_pnl > 0:
-                win_days += days * consumed
-                win_size += consumed
-            elif shared_pnl < 0:
-                loss_days += days * consumed
-                loss_size += consumed
+            if start_date is None or trade_date >= start_date:
+                days = max((trade_date - buy_date).days, 0)
+                # 一笔卖出可能吃掉多笔买入，按吃掉的数量把整笔 pnl 摊到每一段持仓上。
+                shared_pnl = trade_pnl * (consumed / size) if size else 0.0
+                total_days += days * consumed
+                total_size += consumed
+                longest = max(longest, days)
+                if shared_pnl > 0:
+                    win_days += days * consumed
+                    win_size += consumed
+                elif shared_pnl < 0:
+                    loss_days += days * consumed
+                    loss_size += consumed
             remaining -= consumed
             buy_size -= consumed
             if buy_size <= 0:

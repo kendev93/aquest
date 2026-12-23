@@ -47,7 +47,6 @@ interface CurveAnalysis {
 }
 // 行为与成本指标同样是窗口口径：在场时间、连亏连盈、盈利集中度、成本占比、年度表现。
 const analysis = ref<CurveAnalysis | null>(null)
-const metricsVisible = computed(() => range.value === 'all' || range.value === 'created')
 // 历史交易默认最近成交在前：关注的是刚发生的买卖，不是 2015 年的第一笔
 const tradeOrder = ref<'desc' | 'asc'>('desc')
 const detail = ref<{ name: string; objectives: Record<StrategyPoolObjective, Version[]> } | null>(null)
@@ -274,7 +273,7 @@ const scopeLabel = computed(
       <IndividualResearchBacktestDetail v-if="backtest" :backtest="backtest" :research-windows="selectedVersion?.candidate?.split_metadata" :launch-date="selected.created_at" :baseline-date="String(summary.baseline_date ?? '')" hide-metrics return-curve>
         <template #after-chart>
         <div class="detail-metrics">
-          <div v-if="metricsVisible && backtest" class="metrics-grid" data-testid="pool-metrics">
+          <div v-if="backtest" class="metrics-grid" data-testid="pool-metrics">
             <div class="metric-group"><h3>收益</h3>
               <p><span>策略收益</span><b>{{ percent(performance.total_return) }}</b></p>
               <p><span>持有基准</span><b>{{ signedPercent(backtest.benchmark_return) }}</b></p>
