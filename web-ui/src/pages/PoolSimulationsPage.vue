@@ -13,7 +13,7 @@ const endpoint = '/api/v1/strategy-pool/simulations'
 const request = createRequestClient({ errorClass: ApiError, messages: { fallback: '模拟盘请求失败' } })
 type Objective = 'annual_return' | 'sharpe'
 type Trade = { date: string; signal_date: string; symbol: string; name?: string | null; direction: string; price: number; size: number; reason: string; rank?: number; pnl?: number }
-type Position = { market: string; code: string; name: string | null; size: number; entry_price: number; mark: number; entry_date: string }
+type Position = { market: string; code: string; name: string | null; size: number; entry_price: number; mark: number; entry_date: string; latest_change_pct?: number | null; latest_change_date?: string | null }
 type PeriodRow = {
   key: string; label: string; start?: string | null; days?: number
   strategy: number | null; benchmark: number | null; holdings: number | null
@@ -106,6 +106,24 @@ const sortColumn = ref<SimulationSortColumn>('total_return')
 const sortDirection = ref<'asc' | 'desc'>('desc')
 const offset = ref(0)
 const pageSize = 50
+const dailyPage = ref(0)
+const dailyPageSize = computed(() => Math.max(1, (detail.value?.metrics?.ranges.length ?? 6) - 1))
+const dailyReturns = computed(() => {
+  const item = detail.value
+  if (!item) return []
+  let previous = item.initial_cash
+  return [...item.equity].sort((a, b) => a.date.localeCompare(b.date)).map(point => {
+    const change = previous > 0 ? point.value / previous - 1 : null
+    previous = point.value
+    return { date: point.date, change }
+  }).reverse()
+})
+const dailyPages = computed(() => Math.max(1, Math.ceil(dailyReturns.value.length / dailyPageSize.value)))
+const visibleDailyPage = computed(() => Math.min(dailyPage.value, dailyPages.value - 1))
+const dailyRows = computed(() => {
+  const start = visibleDailyPage.value * dailyPageSize.value
+  return dailyReturns.value.slice(start, start + dailyPageSize.value)
+})
 const colors = ['#34d399', '#60a5fa', '#fbbf24', '#f472b6', '#a78bfa', '#fb923c']
 let interval: number | undefined
 let previousSearch = window.location.search
@@ -147,6 +165,7 @@ async function select(id: string, pageOffset = 0): Promise<void> {
   try {
     const response = await request<{ data: Simulation }>(`${endpoint}/${id}?offset=${pageOffset}&limit=${pageSize}`)
     if (token !== detailRequest) return
+    if (detail.value?.id !== id) dailyPage.value = 0
     detail.value = response.data
     offset.value = pageOffset
   } catch (exc) { if (token === detailRequest) showError(exc) }
@@ -577,21 +596,45 @@ const detailCurve = computed<IndividualResearchFullBacktest | null>(() => {
         <IndividualResearchBacktestDetail v-if="detailCurve" :backtest="detailCurve" :benchmark-label="detail.benchmark?.label" :secondary-benchmark="detail.holdings_benchmark" hide-metrics hide-trades return-curve />
         <p v-else class="simulation-empty">等待下一交易日行情与信号齐备后生成净值。</p>
         <template v-if="detail.metrics">
-          <h3>区间表现</h3>
-          <div class="table-wrap">
-            <table>
-              <thead><tr><th>区间</th><th>策略</th><th>沪深300</th><th>持仓等权</th><th>较300</th><th>较持仓</th></tr></thead>
-              <tbody>
-                <tr v-for="row in detail.metrics.ranges" :key="row.key">
-                  <td>{{ row.label }}</td>
-                  <td>{{ formatSignedPercent(row.strategy) }}</td>
-                  <td>{{ formatSignedPercent(row.benchmark) }}</td>
-                  <td>{{ formatSignedPercent(row.holdings) }}</td>
-                  <td>{{ formatSignedPercent(row.excess_benchmark) }}</td>
-                  <td>{{ formatSignedPercent(row.excess_holdings) }}</td>
-                </tr>
-              </tbody>
-            </table>
+          <div class="simulation-period-grid">
+            <section>
+              <h3>区间表现</h3>
+              <div class="table-wrap">
+                <table>
+                  <thead><tr><th>区间</th><th>策略</th><th>沪深300</th><th>持仓等权</th><th>较300</th><th>较持仓</th></tr></thead>
+                  <tbody>
+                    <tr v-for="row in detail.metrics.ranges" :key="row.key">
+                      <td>{{ row.label }}</td>
+                      <td>{{ formatSignedPercent(row.strategy) }}</td>
+                      <td>{{ formatSignedPercent(row.benchmark) }}</td>
+                      <td>{{ formatSignedPercent(row.holdings) }}</td>
+                      <td>{{ formatSignedPercent(row.excess_benchmark) }}</td>
+                      <td>{{ formatSignedPercent(row.excess_holdings) }}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </section>
+            <section class="simulation-daily">
+              <h3>组合每日涨跌</h3>
+              <div class="table-wrap">
+                <table>
+                  <thead><tr><th>交易日</th><th>涨跌幅</th></tr></thead>
+                  <tbody>
+                    <tr v-for="row in dailyRows" :key="row.date">
+                      <td>{{ row.date }}</td>
+                      <td :class="{ 'simulation-positive': (row.change ?? 0) > 0, 'simulation-negative': (row.change ?? 0) < 0 }">{{ formatSignedPercent(row.change) }}</td>
+                    </tr>
+                    <tr v-if="!dailyRows.length"><td colspan="2">暂无每日净值</td></tr>
+                  </tbody>
+                </table>
+              </div>
+              <nav v-if="dailyPages > 1" class="simulation-daily-pagination" aria-label="每日涨跌分页">
+                <button class="button-secondary" type="button" :disabled="visibleDailyPage === 0" @click="dailyPage = visibleDailyPage - 1">上一页</button>
+                <span>{{ visibleDailyPage + 1 }} / {{ dailyPages }}</span>
+                <button class="button-secondary" type="button" :disabled="visibleDailyPage + 1 >= dailyPages" @click="dailyPage = visibleDailyPage + 1">下一页</button>
+              </nav>
+            </section>
           </div>
           <h3>阶段收益</h3>
           <div class="table-wrap">
@@ -684,11 +727,12 @@ const detailCurve = computed<IndividualResearchFullBacktest | null>(() => {
         <h3>当前持仓</h3>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>标的</th><th>建仓日</th><th title="从建仓日到最新净值日的自然日">持仓天数</th><th>股数</th><th>成本价</th><th>收盘价</th><th>持仓金额</th><th>持仓占比</th><th>持仓价格收益</th></tr></thead>
+            <thead><tr><th>标的</th><th>建仓日</th><th title="从建仓日到最新净值日的自然日">持仓天数</th><th>股数</th><th>成本价</th><th>收盘价</th><th>持仓金额</th><th>持仓占比</th><th title="最新已完成日线收盘价相对上一根日线收盘价的变化">最新涨跌</th><th>持仓价格收益</th></tr></thead>
             <tbody><tr v-for="pos in detail.positions" :key="pos.market + pos.code">
               <td><a class="simulation-symbol" :href="strategyDetailHref(pos)" data-testid="simulation-position-link">{{ pos.market }}{{ pos.code }} {{ pos.name }}</a></td><td>{{ pos.entry_date }}</td><td :data-testid="`simulation-position-days-${pos.code}`">{{ positionHoldingDaysText(pos) }}</td><td>{{ formatNumber(pos.size) }}</td>
               <td>{{ formatNumber(pos.entry_price) }}</td><td>{{ formatNumber(pos.mark) }}</td>
               <td>{{ formatNumber(positionValue(pos)) }}</td><td>{{ formatPercent(positionWeight(pos)) }}</td>
+              <td :title="pos.latest_change_date ?? undefined" :class="{ 'simulation-positive': (pos.latest_change_pct ?? 0) > 0, 'simulation-negative': (pos.latest_change_pct ?? 0) < 0 }">{{ formatSignedPercent(pos.latest_change_pct ?? null) }}<small v-if="pos.latest_change_date" class="simulation-excess">{{ pos.latest_change_date }}</small></td>
               <td>{{ formatSignedPercent(pos.entry_price > 0 ? pos.mark / pos.entry_price - 1 : null) }}</td>
             </tr></tbody>
           </table>
@@ -778,6 +822,13 @@ td small { display: block; margin-top: 5px; color: var(--warning); white-space: 
 .simulation-curve-heading h3 { margin: 0; }
 .simulation-trades-title { margin-top: 18px; }
 .simulation-empty + .table-wrap { margin-top: 14px; }
+.simulation-period-grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 20px; }
+.simulation-daily { display: flex; flex-direction: column; min-width: 0; }
+.simulation-daily-pagination { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: auto; padding-top: 4px; font-size: 12px; color: var(--muted); }
+.simulation-daily-pagination button { min-height: 26px; padding: 3px 8px; }
+@media (max-width: 860px) {
+  .simulation-period-grid { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+}
 @media (max-width: 640px) {
   .simulation-shell { width: calc(100% - 24px); padding-top: 18px; }
 }

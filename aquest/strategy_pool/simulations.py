@@ -22,7 +22,7 @@ from aquest.market_data.benchmark import (
     BENCHMARK_START_DATE,
     BENCHMARK_SYMBOL,
 )
-from aquest.market_data.models import MarketCode
+from aquest.market_data.models import InstrumentRef, MarketCode
 from aquest.market_data.pool_simulation_schema import ARCHIVE_DDL, SIMULATION_DDL
 from aquest.market_data.risk_warning import is_risk_warning_name
 from aquest.market_data.store import MarketDataStore
@@ -675,7 +675,7 @@ class PoolSimulations:
             if key is not None:
                 trades = self._named_trades(state["trades"], state["positions"])
                 output.update(
-                    positions=positions,
+                    positions=self._positions_with_latest_change(positions),
                     trades_total=len(trades),
                     trades=list(reversed(trades))[offset : offset + limit],
                     all_trades=list(trades),
@@ -725,6 +725,29 @@ class PoolSimulations:
             "dates": [day.isoformat() for day, _ in rows],
             "totals": [close for _, close in rows],
         }
+
+    def _positions_with_latest_change(
+        self, positions: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        refs = [
+            InstrumentRef(market=row["market"], code=row["code"], instrument_type="stock")
+            for row in positions
+        ]
+        bars = self.store.read_latest_bars(refs, count=2)
+        changes: dict[tuple[str, str], tuple[str, float | None]] = {}
+        if not bars.empty:
+            for (market, code), group in bars.groupby(["market", "code"]):
+                ordered = group.sort_values("date")
+                last = ordered.iloc[-1]
+                previous = float(ordered.iloc[-2]["close"]) if len(ordered) > 1 else 0.0
+                current = float(last["close"])
+                value = current / previous - 1 if previous > 0 and current > 0 else None
+                changes[market, code] = (str(last["date"])[:10], value)
+        results = []
+        for row in positions:
+            day, change = changes.get((row["market"], row["code"]), (None, None))
+            results.append({**row, "latest_change_date": day, "latest_change_pct": change})
+        return results
 
     def _holdings_benchmark(
         self, config: dict[str, Any], state: dict[str, Any]

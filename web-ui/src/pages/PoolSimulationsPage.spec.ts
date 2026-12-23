@@ -345,7 +345,7 @@ it('shows the detail return curve with range shortcuts and buy/sell markers', as
       { date: '2026-11-27', value: 1020000 },
     ],
     positions: [
-      { market: 'SH', code: '600000', name: '浦发银行', size: 10000, entry_price: 9, mark: 10, entry_date: '2026-11-26' },
+      { market: 'SH', code: '600000', name: '浦发银行', size: 10000, entry_price: 9, mark: 10, entry_date: '2026-11-26', latest_change_pct: -0.02, latest_change_date: '2026-11-27' },
     ],
     trades: [
       { date: '2026-11-27', signal_date: '2026-11-26', symbol: 'SH600000', name: '浦发银行', direction: 'SELL', price: 11, size: 100, reason: '卖出条件', pnl: 90 },
@@ -418,6 +418,10 @@ it('shows the detail return curve with range shortcuts and buy/sell markers', as
     expect(wrapper.text()).toContain('沪深300ETF 510300 · 前复权')
     expect(wrapper.text()).toContain('持仓等权 · 每日再平衡')
     expect(wrapper.text()).toContain('区间表现')
+    const daily = wrapper.get('.simulation-daily')
+    expect(daily.get('tbody tr').text()).toContain('2026-11-27')
+    await daily.get('button:last-child').trigger('click')
+    expect(daily.get('tbody tr').text()).toContain('2026-11-26')
     expect(wrapper.text()).toContain('下个交易日操作')
     expect(wrapper.text()).toContain('止损')
     expect(wrapper.text()).toContain('买入榜第 1 名')
@@ -435,6 +439,7 @@ it('shows the detail return curve with range shortcuts and buy/sell markers', as
     const holdingCells = holdings!.find('tbody tr').findAll('td').map(cell => cell.text())
     expect(holdingCells).toContain('100000.00')
     expect(holdingCells).toContain('9.80%')
+    expect(holdings!.text()).toContain('-2.00%')
     // 2026-11-26 建仓，最新净值日 2026-11-27，自然日口径持仓 1 天。
     expect(holdings!.get('[data-testid="simulation-position-days-600000"]').text()).toBe('1 天')
     const metricLabels = wrapper.findAll('.simulation-metrics dt').map(node => node.text())
