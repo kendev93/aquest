@@ -837,6 +837,7 @@ td small { display: block; margin-top: 5px; color: var(--warning); white-space: 
 .simulation-empty + .table-wrap { margin-top: 14px; }
 .simulation-period-grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 20px; }
 .simulation-daily { display: flex; flex-direction: column; min-width: 0; }
+.simulation-daily table { min-width: 0; }
 .simulation-daily-pagination { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: auto; padding-top: 4px; font-size: 12px; color: var(--muted); }
 .simulation-daily-pagination button { min-height: 26px; padding: 3px 8px; }
 @media (max-width: 860px) {
