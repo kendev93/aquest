@@ -2204,26 +2204,37 @@ class BarsStore:
                 connection.unregister("_requested_symbols")
         return self._store._frame_from_query(result)
 
-    def latest_completed_closes(self) -> dict[tuple[str, str], tuple[float, str]]:
-        """每只标的最后一根**已完成**日线的收盘价与日期，一次聚合覆盖全市场。
-
-        策略池列表要在每一行上给出「最新收盘」，包括还没有跟踪版本的标的——那些行没有
-        摘要可取，只能从行情读，所以这里一次 ``arg_max`` 聚合，而不是逐只去查。口径与
-        :meth:`list_instruments` 的 ``last_close`` 完全一致（同一价格基准、只认已收盘），
-        否则列表里的价会和取出来的行情对不上。
-        """
-
-        with self._store.read_session() as connection:
-            rows = connection.execute(
-                """
-                SELECT DISTINCT ON (market, code) market, code, close AS last_close,
-                    trade_date AS last_date
+    def latest_completed_closes(
+        self, symbols: Iterable[tuple[str, str]] | None = None
+    ) -> dict[tuple[str, str], tuple[float, str]]:
+        """Read the latest completed raw close for the requested symbols or the whole store."""
+        if symbols is None:
+            query = """
+                SELECT DISTINCT ON (market, code) market, code, close, trade_date
                 FROM daily_bars
                 WHERE price_basis = ? AND bar_status = 'completed'
                 ORDER BY market, code, trade_date DESC
-                """,
-                [DEFAULT_PRICE_BASIS],
-            ).fetchall()
+            """
+            parameters: list[object] = [DEFAULT_PRICE_BASIS]
+        else:
+            keys = list(dict.fromkeys(symbols))
+            if not keys:
+                return {}
+            markets, codes = zip(*keys, strict=True)
+            query = """
+                SELECT requested.market, requested.code, latest.close, latest.trade_date
+                FROM unnest(?::text[], ?::text[]) AS requested(market, code)
+                CROSS JOIN LATERAL (
+                    SELECT close, trade_date FROM daily_bars
+                    WHERE market = requested.market AND code = requested.code
+                      AND price_basis = ? AND bar_status = 'completed'
+                    ORDER BY trade_date DESC LIMIT 1
+                ) AS latest
+                ORDER BY requested.market, requested.code
+            """
+            parameters = [list(markets), list(codes), DEFAULT_PRICE_BASIS]
+        with self._store.read_session() as connection:
+            rows = connection.execute(query, parameters).fetchall()
         result: dict[tuple[str, str], tuple[float, str]] = {}
         for market, code, close, last_date in rows:
             if close is None or last_date is None:
@@ -2289,22 +2300,18 @@ class BarsStore:
         # 条，残留的其它口径或盘中 provisional 行会让列表里的 last_close 和真正取出来
         # 的行情对不上。
         query = (
-            "WITH latest AS ("
-            "SELECT DISTINCT ON (market, code) market, code, close AS last_close "
-            "FROM daily_bars "
-            "WHERE price_basis = ? AND bar_status = 'completed' "
-            "ORDER BY market, code, trade_date DESC) "
             "SELECT instruments.market, instruments.code, instruments.name, "
             "instruments.instrument_type, instruments.board, instruments.source_path, "
             "instruments.last_provider, instruments.bar_count, instruments.first_date, "
-            "instruments.last_date, latest.last_close "
-            "FROM instruments LEFT JOIN latest "
-            "ON latest.market = instruments.market AND latest.code = instruments.code"
+            "instruments.last_date, latest.close "
+            "FROM instruments LEFT JOIN LATERAL ("
+            "SELECT close FROM daily_bars WHERE market = instruments.market "
+            "AND code = instruments.code AND price_basis = ? AND bar_status = 'completed' "
+            "ORDER BY trade_date DESC LIMIT 1) AS latest ON TRUE"
             + (f" WHERE {' AND '.join(conditions)}" if conditions else "")
             + " ORDER BY instruments.market, instruments.code"
         )
         with self._store.locked_read_session() as connection:
-            # CTE 里的占位符在整条 SQL 中出现得最早，绑定值必须排在最前面。
             rows = connection.execute(query, [DEFAULT_PRICE_BASIS, *parameters]).fetchall()
         return [
             InstrumentRef(

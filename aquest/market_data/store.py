@@ -352,8 +352,10 @@ class MarketDataStore(_StoreBase):
             price_basis=price_basis,
         )
 
-    def latest_completed_closes(self) -> dict[tuple[str, str], tuple[float, str]]:
-        return self._bars.latest_completed_closes()
+    def latest_completed_closes(
+        self, symbols: Iterable[tuple[str, str]] | None = None
+    ) -> dict[tuple[str, str], tuple[float, str]]:
+        return self._bars.latest_completed_closes(symbols)
 
     def last_completed_dates(self) -> dict[tuple[str, str], date]:
         return self._bars.last_completed_dates()

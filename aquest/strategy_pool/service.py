@@ -2278,7 +2278,15 @@ class MarketStrategyPoolService:
 
         research_boards, exclude_st = self._research_universe(payload, None)
         refs = self._list_refs(None, boards=research_boards, exclude_st=exclude_st)
-        calendar = [day for day in self._common_calendar() if day >= RESEARCH_START]
+        with self._store.read_session() as connection:
+            latest = connection.execute(
+                """
+                SELECT MAX(trade_date) FROM daily_bars
+                WHERE instrument_type = 'stock' AND bar_status = 'completed' AND trade_date >= ?
+                """,
+                [RESEARCH_START],
+            ).fetchone()
+        data_end = latest[0] if latest and isinstance(latest[0], date) else None
         risk_trials = _trial_count(payload.get("risk_trials", 3_000))
         _, _, config_fingerprint = _research_config(payload, risk_trials)
         rebuild = payload.get("rebuild") is True
@@ -2294,7 +2302,7 @@ class MarketStrategyPoolService:
                 "risk_trials": risk_trials,
                 "boards": sorted(research_boards) if research_boards is not None else None,
                 "exclude_st": exclude_st,
-                "data_end": calendar[-1].isoformat() if calendar else None,
+                "data_end": data_end.isoformat() if data_end is not None else None,
             }
         entries = self._pool_entries_index()
         summaries = PoolTrackingStore(self._store).automatic_summaries()
@@ -2304,7 +2312,7 @@ class MarketStrategyPoolService:
             config_fingerprint,
             post_launch_summaries=summaries,
             entries=entries,
-            data_end=calendar[-1] if calendar else None,
+            data_end=data_end,
             bottom_symbols=_bottom_ranked_symbols(entries, summaries, bottom_recheck_percent()),
         )
         return {
@@ -2317,7 +2325,7 @@ class MarketStrategyPoolService:
             "risk_trials": risk_trials,
             "boards": sorted(research_boards) if research_boards is not None else None,
             "exclude_st": exclude_st,
-            "data_end": calendar[-1].isoformat() if calendar else None,
+            "data_end": data_end.isoformat() if data_end is not None else None,
         }
 
     def _prior_entries(

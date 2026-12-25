@@ -1282,7 +1282,7 @@ def test_entries_etag_changes_when_market_closes_change(tmp_path, monkeypatch) -
         monkeypatch.setattr(
             router,
             "_latest_closes",
-            lambda _request: {("SH", "600000"): (99.0, "2026-12-02")},
+            lambda _request, _symbols: {("SH", "600000"): (99.0, "2026-12-02")},
         )
         second = client.get("/api/v1/strategy-pool/entries", headers={"If-None-Match": etag})
 

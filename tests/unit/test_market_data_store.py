@@ -104,6 +104,15 @@ def test_latest_completed_closes_skips_provisional_and_other_bases(tmp_path: Pat
         ("SH", "600000"): (11.0, "2024-01-03"),
         ("SH", "600001"): (20.0, "2024-01-02"),
     }
+    assert store.latest_completed_closes(
+        [("SH", "600001"), ("SH", "600001"), ("SH", "600002"), ("SZ", "000001")]
+    ) == {("SH", "600001"): (20.0, "2024-01-02")}
+    assert store.latest_completed_closes([]) == {}
+    assert {ref.code: ref.last_close for ref in store.list_instruments()} == {
+        "600000": 11.0,
+        "600001": 20.0,
+        "600002": None,
+    }
 
 
 def test_research_trading_dates_ignore_provisional_and_hfq_only_sessions(

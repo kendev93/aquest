@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pandas as pd
+import pytest
 from fastapi.testclient import TestClient
 
 from aquest.market_data.store import MarketDataStore
@@ -291,6 +292,43 @@ def test_pool_research_snapshot_requires_owner_and_returns_saved_data(tmp_path) 
     assert data["settings"]["exclude_st"] is True
     assert data["entries"][0]["code"] == "600000"
     assert data["prior"][0][1] == "600000"
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        ({"mode": "full", "rebuild": True}, []),
+        ({"mode": "single", "market": "SH", "code": "600001"}, ["600001"]),
+    ],
+)
+def test_pool_research_snapshot_skips_unneeded_entries(tmp_path, payload, expected) -> None:
+    app = _app(tmp_path)
+    pool = app.state.strategy_pool_store
+    for code in ("600000", "600001"):
+        pool.set_manual_override("SH", code, "annual_return", {"candidate_id": code})
+    pool.save_research_settings(boards=["main"], exclude_st=True)
+    job_id = app.state.strategy_job_backend.submit(
+        "market_strategy_pool", payload, description="scoped-snapshot"
+    )
+
+    with TestClient(app) as client:
+        client.post(
+            "/internal/strategy-worker/jobs/claim",
+            headers=_headers(),
+            json={"worker_id": "worker-a"},
+        )
+        response = client.post(
+            f"/internal/strategy-worker/jobs/{job_id}/pool-research-snapshot",
+            headers=_headers(),
+            json={"worker_id": "worker-a"},
+        )
+
+    assert response.status_code == 200
+    snapshot = response.json()["data"]
+    assert snapshot["settings"]["exclude_st"] is True
+    assert [row["code"] for row in snapshot["entries"]] == expected
+    assert [row[1] for row in snapshot["prior"]] == expected
+    assert snapshot["summaries"] == []
 
 
 def test_research_followup_skips_signal_refresh_after_the_execution_window(

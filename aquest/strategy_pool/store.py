@@ -342,6 +342,13 @@ class StrategyPoolStore:
             ).fetchone()
         return _row_to_entry(row) if row else None
 
+    def has_entries(self) -> bool:
+        with self._read_connection() as connection:
+            row = connection.execute(
+                "SELECT EXISTS (SELECT 1 FROM strategy_pool_entries)"
+            ).fetchone()
+        return bool(row and row[0])
+
     def list_entries(self, *, objective: str | None = None) -> list[dict[str, object]]:
         annual, sharpe = "annual_candidate_json", "sharpe_candidate_json"
         manual_annual, manual_sharpe = "manual_annual_json", "manual_sharpe_json"

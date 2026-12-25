@@ -257,7 +257,9 @@ _LIST_SUMMARY_FIELDS = frozenset(
 _LATEST_CLOSE_TTL_SECONDS = 60.0
 
 
-def _latest_closes(request: Request) -> dict[tuple[str, str], tuple[float, str]]:
+def _latest_closes(
+    request: Request, symbols: frozenset[tuple[str, str]]
+) -> dict[tuple[str, str], tuple[float, str]]:
     """每只标的最后一根已完成日线的收盘价与日期，带 60 秒缓存。
 
     不走跟踪摘要里的字段：摘要只有"跑过全量回放"的版本才有，而列表要求每一行都给价，
@@ -265,19 +267,19 @@ def _latest_closes(request: Request) -> dict[tuple[str, str], tuple[float, str]]
     """
 
     state = request.app.state
-    cached: tuple[float, dict[tuple[str, str], tuple[float, str]]] | None = getattr(
-        state, "latest_close_cache", None
-    )
+    cached: (
+        tuple[float, frozenset[tuple[str, str]], dict[tuple[str, str], tuple[float, str]]] | None
+    ) = getattr(state, "latest_close_cache", None)
     now = monotonic()
-    if cached is not None and now - cached[0] < _LATEST_CLOSE_TTL_SECONDS:
-        return cached[1]
+    if cached is not None and cached[1] == symbols and now - cached[0] < _LATEST_CLOSE_TTL_SECONDS:
+        return cached[2]
     try:
-        closes = _market_store(request).latest_completed_closes()
+        closes = _market_store(request).latest_completed_closes(symbols)
     except (MarketDataStoreError, OSError, RuntimeError):
         # 读不到行情时宁可继续用上一轮那份（日期跟着一起给，不会假装是今天的价），
         # 也没有缓存就让整列留白——不能拿别的标的的价或旧的判定日期凑数。
-        return cached[1] if cached is not None else {}
-    state.latest_close_cache = (now, closes)
+        return {key: value for key, value in cached[2].items() if key in symbols} if cached else {}
+    state.latest_close_cache = (now, symbols, closes)
     return closes
 
 
@@ -363,7 +365,9 @@ def list_strategy_pool_entries(
     # 列表只要摘要：candidate_json 读出来会在投影里整个丢掉，所以干脆不读、不解析。
     tracks = PoolTrackingStore(_market_store(request)).current_versions(with_candidate=False)
     track_index = {(v["market"], v["code"], v["objective"], v["source"]): v for v in tracks}
-    closes = _latest_closes(request)
+    closes = _latest_closes(
+        request, frozenset((str(item["market"]), str(item["code"])) for item in items)
+    )
     # 弱 ETag：条目 updated_at + 跟踪版本 + 最新收盘价都参与，行情变了不能让
     # 浏览器继续拿旧价。只做条件请求，响应形状与分页行为都不变。
     fingerprint = {
@@ -707,17 +711,18 @@ def create_strategy_pool_job(payload: PoolJobRequest, request: Request) -> dict[
         if not refs:
             raise HTTPException(status_code=422, detail="本地行情没有可研究的 A 股日线")
         with _market_store(request).read_session() as connection:
-            completed_count = connection.execute(
+            has_completed = connection.execute(
                 """
-                SELECT COUNT(DISTINCT market || ':' || code)
-                FROM daily_bars
-                WHERE instrument_type = 'stock' AND bar_status = 'completed'
+                SELECT EXISTS (
+                    SELECT 1 FROM daily_bars
+                    WHERE instrument_type = 'stock' AND bar_status = 'completed'
+                )
                 """
             ).fetchone()
-        if completed_count is None or int(completed_count[0] or 0) == 0:
+        if not has_completed or not has_completed[0]:
             raise HTTPException(status_code=422, detail="本地行情没有已完成的 A 股日线")
     else:
-        if not _pool_store(request).list_entries():
+        if not _pool_store(request).has_entries():
             raise HTTPException(
                 status_code=422, detail="策略池还没有完成研究，暂时没有可扫描的策略"
             )

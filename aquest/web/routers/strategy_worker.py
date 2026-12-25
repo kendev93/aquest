@@ -235,22 +235,40 @@ def pool_research_snapshot(
         if not isinstance(envelope, Mapping) or envelope.get("operation") != "market_strategy_pool":
             raise ValueError("当前任务不是全市场策略池任务")
         store = request.app.state.market_data_store
-        with store.state_read_session() as connection:
-            rows = connection.execute(
-                "SELECT market, code, market_fingerprint, config_fingerprint, status, "
-                "benchmark_json IS NOT NULL AND benchmark_json LIKE ?, updated_at "
-                "FROM strategy_pool_entries",
-                [_BENCHMARK_VERSION_LIKE],
-            ).fetchall()
-        summaries = PoolTrackingStore(store).automatic_summaries()
-        return {
-            "data": {
-                "settings": _pool_store(request).read_research_settings(),
-                "entries": _pool_store(request).list_entries(),
-                "prior": [[*row[:6], row[6].isoformat() if row[6] else None] for row in rows],
-                "summaries": [[*key, value] for key, value in summaries.items()],
-            }
+        pool = _pool_store(request)
+        snapshot: dict[str, object] = {
+            "settings": pool.read_research_settings(),
+            "entries": [],
+            "prior": [],
+            "summaries": [],
         }
+        options = envelope.get("payload")
+        options = options if isinstance(options, Mapping) else {}
+        if options.get("mode", "full") == "full" and options.get("rebuild") is True:
+            return {"data": snapshot}
+
+        single = options.get("mode") == "single"
+        market, code = str(options.get("market") or ""), str(options.get("code") or "")
+        query = (
+            "SELECT market, code, market_fingerprint, config_fingerprint, status, "
+            "benchmark_json IS NOT NULL AND benchmark_json LIKE ?, updated_at "
+            "FROM strategy_pool_entries"
+        )
+        parameters = [_BENCHMARK_VERSION_LIKE]
+        if single:
+            query += " WHERE market = ? AND code = ?"
+            parameters.extend((market, code))
+        with store.state_read_session() as connection:
+            rows = connection.execute(query, parameters).fetchall()
+        snapshot["prior"] = [[*row[:6], row[6].isoformat() if row[6] else None] for row in rows]
+        if single:
+            entry = pool.get(market, code)
+            snapshot["entries"] = [entry] if entry is not None else []
+        else:
+            snapshot["entries"] = pool.list_entries()
+            summaries = PoolTrackingStore(store).automatic_summaries()
+            snapshot["summaries"] = [[*key, value] for key, value in summaries.items()]
+        return {"data": snapshot}
     except (MarketDataStoreError, OSError) as exc:
         raise _store_unavailable() from exc
     except ValueError as exc:
