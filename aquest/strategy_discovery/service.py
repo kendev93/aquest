@@ -13,8 +13,9 @@ import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
-from contextlib import contextmanager, nullcontext
-from dataclasses import replace
+from contextlib import ExitStack, contextmanager, nullcontext
+from contextvars import ContextVar
+from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from typing import Protocol, cast
 
@@ -125,6 +126,19 @@ class PortfolioServiceLike(Protocol):
     ) -> PortfolioBacktestReport | dict[str, object]: ...
 
 
+@dataclass
+class _RiskEvaluationPool:
+    requested_workers: int
+    resources: ExitStack = field(default_factory=ExitStack)
+    snapshot_path: str | None = None
+    executor: ProcessPoolExecutor | None = None
+
+    def close(self) -> None:
+        self.executor = None
+        self.snapshot_path = None
+        self.resources.close()
+
+
 class StrategyDiscoveryService:
     """Run bounded strategy discovery against local market data."""
 
@@ -156,6 +170,9 @@ class StrategyDiscoveryService:
         self._persist_indicator_cache = persist_indicator_cache
         self._discovery_snapshot_cache = discovery_snapshot_cache
         self._evaluation_worker_budget = evaluation_worker_budget
+        self._risk_evaluation_pool: ContextVar[_RiskEvaluationPool | None] = ContextVar(
+            "risk_evaluation_pool", default=None
+        )
         self._evaluation_workers = validate_discovery_workers(
             resolve_discovery_workers() if evaluation_workers is None else evaluation_workers
         )
@@ -254,6 +271,7 @@ class StrategyDiscoveryService:
     ) -> dict[str, object]:
         started = time.monotonic()
         snapshot_metadata: Mapping[str, object] = {}
+        pool = self._risk_evaluation_pool.get() if request.candidate_mode == "risk_only" else None
         if self._parallel_enabled:
             self._assert_local_data(request)
             report_snapshot_progress: Callable[[int, int], None] | None = None
@@ -288,6 +306,7 @@ class StrategyDiscoveryService:
                 abort_check=abort_check,
                 persist_indicator_cache=self._persist_indicator_cache,
                 cache=self._discovery_snapshot_cache,
+                before_snapshot_replace=pool.close if pool is not None else None,
             ) as snapshot:
                 snapshot_build_seconds = max(0.0, time.monotonic() - snapshot_started)
                 snapshot_metadata = dict(snapshot.build_metadata)
@@ -316,8 +335,8 @@ class StrategyDiscoveryService:
                             ),
                         },
                     )
-                with self._evaluation_executor(
-                    str(snapshot.root), abort_check=abort_check
+                with self._snapshot_evaluation_executor(
+                    str(snapshot.root), pool, abort_check=abort_check
                 ) as evaluation_executor:
                     result = self._run_impl(
                         request,
@@ -430,6 +449,57 @@ class StrategyDiscoveryService:
                 and source_fingerprint != current_fingerprint
             )
         return result
+
+    @contextmanager
+    def reuse_risk_evaluation_pool(self) -> Iterator[None]:
+        """Keep a pool only for the risk searches of the current stock."""
+        if not self._parallel_enabled or self._discovery_snapshot_cache is None:
+            yield
+            return
+        pool = _RiskEvaluationPool(self._evaluation_workers)
+        token = self._risk_evaluation_pool.set(pool)
+        try:
+            yield
+        finally:
+            self._risk_evaluation_pool.reset(token)
+            pool.close()
+
+    @contextmanager
+    def _snapshot_evaluation_executor(
+        self,
+        snapshot_path: str,
+        pool: _RiskEvaluationPool | None,
+        *,
+        abort_check: Callable[[], bool] | None,
+    ) -> Iterator[ProcessPoolExecutor | None]:
+        if pool is None:
+            with self._evaluation_executor(snapshot_path, abort_check=abort_check) as executor:
+                yield executor
+            return
+
+        budget = self._evaluation_worker_budget
+        if pool.snapshot_path != snapshot_path or (
+            budget is not None
+            and pool.executor is not None
+            and not budget.can_reuse_lease(self._evaluation_workers, pool.requested_workers)
+        ):
+            pool.close()
+        try:
+            if abort_check is not None and abort_check():
+                raise TaskCancelledError("策略实验已取消")
+            if pool.executor is None:
+                pool.executor = pool.resources.enter_context(
+                    self._evaluation_executor(snapshot_path, abort_check=abort_check)
+                )
+                pool.snapshot_path = snapshot_path
+            yield pool.executor
+        except BaseException:
+            pool.close()
+            raise
+        if budget is not None and not budget.can_reuse_lease(
+            self._evaluation_workers, pool.requested_workers
+        ):
+            pool.close()
 
     @contextmanager
     def _evaluation_executor(

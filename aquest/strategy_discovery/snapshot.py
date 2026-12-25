@@ -134,14 +134,17 @@ class DiscoverySnapshotCache:
         self,
         key: str,
         builder: Callable[[Path], None],
+        *,
+        before_replace: Callable[[], None] | None = None,
     ) -> tuple[Path, bool]:
         current = self._path
         if key == self._key and current is not None and (current / "manifest.json").is_file():
             return current, True
 
-        # The strategy worker claims jobs serially and waits for its candidate
-        # pool to shut down before the next job, so its previous snapshot is no
-        # longer mapped when this single cache entry is replaced.
+        # An individual study can retain a pool between searches. Close its
+        # workers before removing the snapshot files they have mapped.
+        if before_replace is not None:
+            before_replace()
         self.invalidate()
         path = Path(mkdtemp(prefix="snapshot-", dir=self.root))
         try:
@@ -644,6 +647,7 @@ def build_discovery_snapshot(
     abort_check: Callable[[], bool] | None = None,
     persist_indicator_cache: bool = True,
     cache: DiscoverySnapshotCache | None = None,
+    before_snapshot_replace: Callable[[], None] | None = None,
 ) -> Iterator[DiscoverySnapshot]:
     """Materialize one run snapshot and keep it alive for all workers."""
 
@@ -667,12 +671,16 @@ def build_discovery_snapshot(
         if abort_check is not None and abort_check():
             raise RuntimeError("策略实验已取消")
         cache_key = _discovery_snapshot_cache_key(store, request, selected_adapter)
-        root, cache_hit = cache.get_or_build(cache_key, build)
+        root, cache_hit = cache.get_or_build(
+            cache_key, build, before_replace=before_snapshot_replace
+        )
         try:
             snapshot = DiscoverySnapshot(root)
         except (OSError, ValueError, KeyError, EOFError):
             if not cache_hit:
                 raise
+            if before_snapshot_replace is not None:
+                before_snapshot_replace()
             cache.invalidate()
             root, _ = cache.get_or_build(cache_key, build)
             snapshot = DiscoverySnapshot(root)

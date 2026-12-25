@@ -30,6 +30,16 @@ class EvaluationWorkerBudget:
         with self._condition:
             return self.capacity - self._available
 
+    def can_reuse_lease(self, allocated: int, requested: int) -> bool:
+        """Keep idle workers only when a fresh lease would grant the same share."""
+        with self._condition:
+            return not self._waiting and allocated == min(
+                requested, self._share(), self._available + allocated
+            )
+
+    def _share(self) -> int:
+        return max(1, self.capacity // max(1, self._stocks))
+
     def set_capacity(self, capacity: int) -> None:
         if capacity < 1:
             raise ValueError("评估进程预算必须大于 0")
@@ -77,8 +87,7 @@ class EvaluationWorkerBudget:
                     raise TaskCancelledError("等待风险评估进程期间已取消")
                 with self._condition:
                     if self._waiting[0] is ticket and self._available > 0:
-                        share = max(1, self.capacity // max(1, self._stocks))
-                        allocated = min(requested, share, self._available)
+                        allocated = min(requested, self._share(), self._available)
                         self._available -= allocated
                         self._waiting.popleft()
                         self._condition.notify_all()

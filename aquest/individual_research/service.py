@@ -6,7 +6,7 @@ import hashlib
 import json
 import time
 from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
-from contextlib import closing
+from contextlib import closing, nullcontext
 from dataclasses import replace
 from datetime import date
 from itertools import combinations
@@ -307,70 +307,76 @@ class IndividualStockResearchService:
         risk_candidates: list[dict[str, object]] = []
         risk_search_runs: list[dict[str, object]] = []
         risk_data_fingerprints: set[str] = set()
-        for pair_index, pair in enumerate(selected_rule_pairs, start=1):
-            self._check_cancelled(abort_check)
-            pair_id = str(pair["candidate_id"])
-            buy_rule = _parse_rule(pair.get("buy_rule"))
-            sell_rule = _parse_rule(pair.get("sell_rule"))
-            if buy_rule is None or sell_rule is None:
-                continue
-            request_payload = self._risk_base_payload(config, buy_rule, sell_rule)
-            discovery_request = self._risk_discovery_request(
-                request_payload,
-                config,
-                windows,
-                seed=_stable_seed(config, pair_id),
-            )
-            try:
-                result = self._strategy_service.run(
-                    discovery_request,
-                    progress_callback=self._risk_progress(
-                        progress_callback,
-                        pair_index,
-                        len(selected_rule_pairs),
-                        pair_id,
-                        pair,
-                    ),
-                    abort_check=abort_check,
+        evaluation_scope = (
+            self._strategy_service.reuse_risk_evaluation_pool()
+            if isinstance(self._strategy_service, StrategyDiscoveryService)
+            else nullcontext()
+        )
+        with evaluation_scope:
+            for pair_index, pair in enumerate(selected_rule_pairs, start=1):
+                self._check_cancelled(abort_check)
+                pair_id = str(pair["candidate_id"])
+                buy_rule = _parse_rule(pair.get("buy_rule"))
+                sell_rule = _parse_rule(pair.get("sell_rule"))
+                if buy_rule is None or sell_rule is None:
+                    continue
+                request_payload = self._risk_base_payload(config, buy_rule, sell_rule)
+                discovery_request = self._risk_discovery_request(
+                    request_payload,
+                    config,
+                    windows,
+                    seed=_stable_seed(config, pair_id),
                 )
-            except (RuntimeError, ValueError) as exc:
-                if abort_check is not None and abort_check():
-                    raise TaskCancelledError("个股研究已取消") from exc
+                try:
+                    result = self._strategy_service.run(
+                        discovery_request,
+                        progress_callback=self._risk_progress(
+                            progress_callback,
+                            pair_index,
+                            len(selected_rule_pairs),
+                            pair_id,
+                            pair,
+                        ),
+                        abort_check=abort_check,
+                    )
+                except (RuntimeError, ValueError) as exc:
+                    if abort_check is not None and abort_check():
+                        raise TaskCancelledError("个股研究已取消") from exc
+                    risk_search_runs.append(
+                        {
+                            "rule_id": pair_id,
+                            "search_metadata": {
+                                "max_trials": config.risk_trials,
+                                "stop_reason": "failed",
+                            },
+                            "error": str(exc),
+                        }
+                    )
+                    risk_candidates.append(
+                        {
+                            "candidate_id": pair_id,
+                            "condition_candidate_id": pair_id,
+                            "error": str(exc),
+                            "config": request_payload,
+                            "metrics": {},
+                        }
+                    )
+                    continue
                 risk_search_runs.append(
                     {
                         "rule_id": pair_id,
-                        "search_metadata": {
-                            "max_trials": config.risk_trials,
-                            "stop_reason": "failed",
-                        },
-                        "error": str(exc),
+                        "search_metadata": result.get("search_metadata", {}),
+                        "stage_durations_seconds": result.get("stage_durations_seconds", {}),
                     }
                 )
-                risk_candidates.append(
-                    {
-                        "candidate_id": pair_id,
-                        "condition_candidate_id": pair_id,
-                        "error": str(exc),
-                        "config": request_payload,
-                        "metrics": {},
-                    }
-                )
-                continue
-            risk_search_runs.append(
-                {
-                    "rule_id": pair_id,
-                    "search_metadata": result.get("search_metadata", {}),
-                    "stage_durations_seconds": result.get("stage_durations_seconds", {}),
-                }
-            )
-            risk_fingerprint = result.get("data_fingerprint")
-            if isinstance(risk_fingerprint, str) and risk_fingerprint:
-                risk_data_fingerprints.add(risk_fingerprint)
-            for board in ("results_by_sharpe", "results_by_return"):
-                for raw_candidate in _mapping_sequence(result.get(board)):
-                    enriched = _individual_risk_candidate(raw_candidate, pair)
-                    enriched["research_search"] = risk_search_runs[-1]
-                    risk_candidates.append(enriched)
+                risk_fingerprint = result.get("data_fingerprint")
+                if isinstance(risk_fingerprint, str) and risk_fingerprint:
+                    risk_data_fingerprints.add(risk_fingerprint)
+                for board in ("results_by_sharpe", "results_by_return"):
+                    for raw_candidate in _mapping_sequence(result.get(board)):
+                        enriched = _individual_risk_candidate(raw_candidate, pair)
+                        enriched["research_search"] = risk_search_runs[-1]
+                        risk_candidates.append(enriched)
 
         stage_durations["risk_search"] = time.perf_counter() - stage_started
         stage_started = time.perf_counter()
