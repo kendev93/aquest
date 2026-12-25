@@ -4,7 +4,7 @@
 > 不代表已经立项或排期；历史性能实测与已被推翻的结论见 `docs/research-performance-log.md`
 > （2026-10，当时仍是 DuckDB/SQLite 存储，部分环境变量与结论已过期）。
 >
-> 近期更新：以 `40126fd` 为基线补测 PERF-1 至 PERF-6 的剩余热点。下面的新增数据来自本机合成数据实验。
+> 近期更新：PERF-3 完成批量日线 COPY 读取，PERF-6 完成置换重评分的布尔计数优化。新增基准使用本机合成数据。
 
 ## 一、边界与已确认结论
 
@@ -25,10 +25,10 @@
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | PERF-1 | 复用 spawn 进程池，消除每任务/每阶段重启 | **P1** | 消除多阶段/多标的重复启动与 import 开销；减少 spawn 风暴 | `strategy_discovery/service.py`、`condition_research/parallel.py`、`individual_research/parallel_validation.py`、`strategy_discovery/replay_service.py` | 中：快照临时目录生命周期、BrokenProcessPool 隔离、预算租约 | 部分完成（`da5260b`）。同快照复用有收益，跨任务待验证 |
 | PERF-2 | 压掉寻优/规则对路径的每候选固定开销 | **P1** | 直接缩短单个候选评估与规则对验证的墙钟 | `strategy_discovery/service.py:_evaluate_candidate`、`portfolio_backtest/report.py:_build_search_summary`、`snapshot.py` | 中：指标口径必须与 `PerformanceAnalyzer` 差分对拍 | 已实测。数组指标原型已撤销，其余候选开销暂缓 |
-| PERF-3 | PostgreSQL 批量读写路径 | **P1/P2** | 全市场快照读取与指标缓存批量读的 I/O 与 Python 对象化开销 | `market_data/postgres_state.py`、`store_bars.py`、`store_indicator_cache.py` | 中低：可用 `EXPLAIN (ANALYZE, BUFFERS)` 与大数据量 fixture 验证 | 部分完成（`40126fd`）。大结果集读取和缓存索引值得验证 |
+| PERF-3 | PostgreSQL 批量读写路径 | **P1/P2** | 全市场快照读取与指标缓存批量读的 I/O 与 Python 对象化开销 | `market_data/postgres_state.py`、`store_bars.py`、`store_indicator_cache.py` | 中低：可用 `EXPLAIN (ANALYZE, BUFFERS)` 与大数据量 fixture 验证 | 部分完成。指定标的预热、批量日线 COPY（`992f078`）已落地，缓存索引待评估 |
 | PERF-4 | 快照与指标构建热点 | **P2** | 缩短首次构建/缓存未命中时的 `snapshot_seconds` 与 `indicator_compute_seconds` | `strategy_discovery/snapshot.py`、`indicators/precompute.py`、`portfolio_backtest/context.py` | 低：输出必须与现快照逐值一致 | 已实测。暂缓，先量全市场峰值内存 |
 | PERF-5 | 并发默认值与过订阅 | **P2** | 8 核（6P+2E）下减少重进程争抢 P 核与主进程饥饿 | `concurrency.py`、`strategy_pool/service.py`、`condition_research/resources.py` | 需实测 6/7/8 worker 与不同形状，先量后改 | 已实测。维持现有默认并发 |
-| PERF-6 | 低优先级微优化（挖掘循环、掩码拼接等） | **P3** | 视 profile 而定 | `condition_research/mining.py`、`screening/engine.py`、`fast_sim.py`/`fast_engine.py` | 低；无 profile 证据前不动 | 已实测。置换计数可作为独立小改动 |
+| PERF-6 | 低优先级微优化（挖掘循环、掩码拼接等） | **P3** | 视 profile 而定 | `condition_research/mining.py`、`screening/engine.py`、`fast_sim.py`/`fast_engine.py` | 低；无 profile 证据前不动 | 部分完成。置换重评分已改用布尔计数 |
 
 排序原则：先消除数量级上的重复启动与每候选固定税，再动存储 I/O 与构建，最后才是并发
 默认值和内核微优化。每一项开始前先跑基准取得改前数字，完成后把提交号、改前/改后实测
@@ -118,7 +118,17 @@
 **已完成（`40126fd`）**：指定标的列表时，预热改为逐标的 `LATERAL … LIMIT` 查询。
 约 122 万条合成行情的 SQL 对照中，6 组查询结果全部相同。50 标的、60 根预热的查询及
 结果取回中位数从 60.03 ms 降至 7.13 ms，500 标的同口径从 358.50 ms 降至 88.81 ms。
-数据库无迁移。全市场无标的列表、指标缓存批读和内存峰值仍待测量。
+本次预热优化只覆盖指定标的，无数据库迁移。
+
+**已完成（`992f078`，批量日线 COPY）**：`read_many_bars` 在全市场或显式请求至少 32 个不同标的时，使用
+CSV COPY 读取。小范围显式查询继续使用普通游标。CSV 暂存超过 16 MiB 时转到临时文件，
+保留行情顺序、字符串、日期与时间戳列类型以及浮点精度，无数据库迁移。
+
+从实际仓储入口进行 A/B，含 60 根预热。64 标的、8 万行从 **416 ms → 325 ms**，
+进程峰值 RSS 从 **227.0 MiB → 170.8 MiB**。200 标的、25 万行从 **923 ms → 607 ms**，
+峰值 RSS 从 **510.8 MiB → 228.0 MiB**。结果指纹和列类型一致。
+160 标的按默认批次构建快照，墙钟中位数从 **2.450 秒 → 2.330 秒**，进程峰值 RSS 从
+**317.2 MiB → 285.5 MiB**。生成的数组文件哈希及除计时统计外的 manifest 一致。
 
 两项已实施改动一起在隔离目录通过 `sh scripts/verify_ci.sh python`。2025 项测试通过，
 覆盖率 87.29%，Ruff 和 mypy 通过。
@@ -142,21 +152,21 @@
   `copy.write_row(tuple(_frame_value(v) ...))`；`_postgres_sql()` 每次 `execute` 都跑多层
   正则替换。
 - `aquest/market_data/store_bars.py:read_many_bars`（约 L1914 起）：`warmup_bars > 0` 时用
-  `ROW_NUMBER() OVER (PARTITION BY market, code ORDER BY trade_date DESC)` 扫描全部历史再筛
-  `<= warmup_bars`；可改为每标的有界 `LATERAL ... ORDER BY trade_date DESC LIMIT warmup_bars`
-  或等价写法，并检查 `postgres_schema.py:_INDEXES` 中部分索引（当前覆盖
-  `price_basis='raw' AND bar_status='completed'` 且 `INCLUDE (close)`）是否匹配真实查询列。
+  未指定标的的全市场查询仍用 `ROW_NUMBER() OVER (PARTITION BY market, code ORDER BY trade_date DESC)`
+  选取预热行。该分支的查询计划与索引收益待单独测量。
 - `aquest/market_data/store_indicator_cache.py:read_indicator_caches_batch`（约 L261 起）：
   连接条件含 `OR substr(cache.data_fingerprint, ...) = ...`，容易让索引失效；拆成精确匹配
   与年度块匹配两条查询，或引入可索引的规范化版本列。
 
 **改动方向**
 
-1. 评估用 `COPY (query) TO STDOUT`（CSV/二进制）或类型化游标直接构造 NumPy/DataFrame，
-   替换大结果集的 `df()` 路径；`_postgres_sql` 加 `lru_cache`；`register` 批量类型转换。
+1. 批量日线 COPY 已完成。其他大结果集、`_postgres_sql` 查询改写缓存和 `register` 批量类型转换待测。
 2. 用 `EXPLAIN (ANALYZE, BUFFERS)` 验证 `read_many_bars` 与指标缓存批量查询的执行计划；
    按需补索引或改写查询。
 3. 对读写路径做真实规模基准（全市场窗口读取、指标缓存批量命中/未命中），记录内存峰值。
+
+**本次验证**：`sh scripts/verify_ci.sh python` 通过。2027 项测试通过，覆盖率 87.30%，
+Ruff 与 mypy 检查通过。
 
 **验收与测试**
 
@@ -221,10 +231,12 @@
 
 ### PERF-6 低优先级微优化（P3，profile 驱动）
 
-**实验结果**：1,600 行、14 个特征、20 次置换的同 seed 合成挖掘，profile 中置换重评分约占
-三成。用布尔计数除以匹配行数代替逐候选求均值后，挖掘墙钟中位数从 **90.1 ms → 82.0 ms**，
-候选及其字段一致。掩码逐条归约对 `all` 有微秒级收益，5,000 行、32 条规则的
-`at_least` 反从 **111.8 µs 增至 118.6 µs**。置换计数可单独复测，掩码和仿真内核暂缓。
+**已完成（`d7749cb`，置换重评分）**：对同一批布尔标签直接计数，再除以候选匹配行数。已落地代码在
+同 seed 的合成基准上对拍了候选及其字段。1,600 行、14 个特征、20 次置换，整段挖掘墙钟
+中位数从 **88.6 ms → 81.4 ms**。采样序列、候选池和置换次数保持原口径。
+
+掩码逐条归约对 `all` 有微秒级收益，5,000 行、32 条规则的 `at_least` 从
+**111.8 µs 增至 118.6 µs**。掩码与仿真内核优化暂缓。
 
 - `aquest/condition_research/mining.py`：特征对枚举与置换循环仍为 Python 双层循环，可在
   profile 指向后向量化或用 Numba 改写。
