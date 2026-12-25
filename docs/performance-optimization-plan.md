@@ -1,0 +1,258 @@
+# 性能优化开发计划（2026-12-25）
+
+> 来源：2026-12-25 对当前代码库的 compute/性能路径评估。本文是待排期清单与验收口径，
+> 不代表已经立项或排期；历史性能实测与已被推翻的结论见 `docs/research-performance-log.md`
+> （2026-10，当时仍是 DuckDB/SQLite 存储，部分环境变量与结论已过期）。
+>
+> 近期更新：以 `40126fd` 为基线补测 PERF-1 至 PERF-6 的剩余热点。下面的新增数据来自本机合成数据实验。
+
+## 一、边界与已确认结论
+
+- 运行环境参考：Apple M1 Pro，8 核（6 性能核 + 2 能效核），16 GiB 统一内存；当前本地
+  开发环境为 Python 3.14.9 / arm64、Numba 0.68。内存是并发上限，性能日志实测全市场
+  研究约 1.2 GiB/股、评估 worker 常驻约 128 MiB。
+- **不做 GPU / Metal 加速。** 本项目 Numba 走 CPU-only `njit(cache=True)`，LightGBM
+  surrogate 也是 CPU 单线程；任务粒度小、以逐候选串行为主，Metal 没有低成本的可用路径。
+- **不改数值口径。** 所有内核、指标和批处理优化都必须与现有实现逐位/逐键对拍；
+  不改变 trial 数、采样序列、约束与评分，不删除 Python 状态机（保留为内核回退路径）。
+- **DuckDB 清理已完成，无代码删除项。** 提交 `be4961f`（移除 DuckDB 与 SQLite 存储并统一
+  PostgreSQL）之后，`aquest/`、`scripts/`、`tests/`、`desktop/`、`packaging/`、依赖与配置中
+  均无 DuckDB 引用；仅 `CHANGELOG.md` 与 `docs/archive/` 等历史文档保留文字记录。
+
+## 二、优先级总览
+
+| 编号 | 方向 | 优先级 | 预期收益 | 主要位置 | 风险/前置 | 状态 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| PERF-1 | 复用 spawn 进程池，消除每任务/每阶段重启 | **P1** | 消除多阶段/多标的重复启动与 import 开销；减少 spawn 风暴 | `strategy_discovery/service.py`、`condition_research/parallel.py`、`individual_research/parallel_validation.py`、`strategy_discovery/replay_service.py` | 中：快照临时目录生命周期、BrokenProcessPool 隔离、预算租约 | 部分完成（`da5260b`）。同快照复用有收益，跨任务待验证 |
+| PERF-2 | 压掉寻优/规则对路径的每候选固定开销 | **P1** | 直接缩短单个候选评估与规则对验证的墙钟 | `strategy_discovery/service.py:_evaluate_candidate`、`portfolio_backtest/report.py:_build_search_summary`、`snapshot.py` | 中：指标口径必须与 `PerformanceAnalyzer` 差分对拍 | 已实测。数组指标原型已撤销，其余候选开销暂缓 |
+| PERF-3 | PostgreSQL 批量读写路径 | **P1/P2** | 全市场快照读取与指标缓存批量读的 I/O 与 Python 对象化开销 | `market_data/postgres_state.py`、`store_bars.py`、`store_indicator_cache.py` | 中低：可用 `EXPLAIN (ANALYZE, BUFFERS)` 与大数据量 fixture 验证 | 部分完成（`40126fd`）。大结果集读取和缓存索引值得验证 |
+| PERF-4 | 快照与指标构建热点 | **P2** | 缩短首次构建/缓存未命中时的 `snapshot_seconds` 与 `indicator_compute_seconds` | `strategy_discovery/snapshot.py`、`indicators/precompute.py`、`portfolio_backtest/context.py` | 低：输出必须与现快照逐值一致 | 已实测。暂缓，先量全市场峰值内存 |
+| PERF-5 | 并发默认值与过订阅 | **P2** | 8 核（6P+2E）下减少重进程争抢 P 核与主进程饥饿 | `concurrency.py`、`strategy_pool/service.py`、`condition_research/resources.py` | 需实测 6/7/8 worker 与不同形状，先量后改 | 已实测。维持现有默认并发 |
+| PERF-6 | 低优先级微优化（挖掘循环、掩码拼接等） | **P3** | 视 profile 而定 | `condition_research/mining.py`、`screening/engine.py`、`fast_sim.py`/`fast_engine.py` | 低；无 profile 证据前不动 | 已实测。置换计数可作为独立小改动 |
+
+排序原则：先消除数量级上的重复启动与每候选固定税，再动存储 I/O 与构建，最后才是并发
+默认值和内核微优化。每一项开始前先跑基准取得改前数字，完成后把提交号、改前/改后实测
+数字与未做项补回本文对应小节。
+
+## 三、详细计划
+
+### PERF-1 复用 spawn 进程池（P1）
+
+**已完成（`da5260b`）**：单次条件研究复用一个池，阶段参数由各 worker 按阶段加载一次。
+12 个合成标的、每标的 240 根 K 线、4 个 worker，基线和新版各跑 3 次。研究墙钟中位数
+从 3.630 秒降至 1.686 秒，6 次结果逐字段相同。该样本挖出 2 个候选，均未进入滚动复验，
+试验台账使用只读连接。跨任务常驻池、策略发现和个股规则对验证仍待评估。
+
+**追加实验**：使用策略发现的真实 worker 入口，4 个进程先后运行 3 批、每批 8 个候选，
+共用同一份 48 标的只读快照。每批重建池与复用池的墙钟中位数为 **3.649 秒 → 1.237 秒**，
+候选指标和交易指纹一致。跨 DSN、快照替换及失效、回退和进程预算仍待验证。
+
+**现状与问题**
+
+- `aquest/strategy_discovery/service.py:_evaluation_executor`：每次策略发现运行新建
+  `ProcessPoolExecutor(mp_context=spawn)`，运行结束即 shutdown；策略池按标的重跑时每个
+  标的/任务都会重新启动 worker 并重新导入 pandas/numpy/numba/lightgbm、重建服务。
+- `aquest/condition_research/parallel.py:research_executor` + `condition_research/service.py:_run_phase`：
+  单次条件研究的每个阶段各建一个 spawn 池（train、基线验证、基线留出、候选验证、候选留出，
+  至少 5 个阶段），每阶段都重新付一遍进程启动与初始化成本。
+- `aquest/individual_research/parallel_validation.py:evaluate_rule_pairs`：每个标的的规则对
+  验证调用都新建一个 spawn 池。
+- `aquest/strategy_discovery/replay_service.py:_evaluation_executor`：每次全量复核新建一个池。
+
+**改动方向**
+
+1. 引入按数据库 DSN 键控的常驻 worker 管理器，任务参数携带快照路径/实验配置（worker 侧
+   按路径缓存只读快照句柄与 `PortfolioBacktestService`），跨任务、跨阶段复用进程。
+2. 条件研究至少先把进程池提到 `_run_phase` 之外，一次研究共用一个池；由于当前
+   `research_executor` 的 `payload` 放在 initializer 里，跨阶段复用时需改成按任务传递
+   payload（或为每阶段显式 reset 状态）。
+3. 规则对验证复用单次个股研究期间的池；`evaluate_batch` 不再每个候选一个 submit /
+   `chunksize=1`（可与 PERF-2 合并实施）。
+
+**验收与测试**
+
+- 基准：`scripts/benchmark_research_search.py` 与策略池单股路径；记录单次条件研究/单股研究
+  的 spawn 进程数、阶段耗时、墙钟。
+- 回归：保留 `BrokenProcessPool` 隔离与任务失败不拖垮整批的测试；覆盖快照目录关闭后 worker
+  不会持有失效 memmap、复用池跨不同 DSN/快照正确失效；不改变同 seed 的候选与结果。
+- 注意：内存仍是并发上限，常驻 worker 数量必须继续受 `EvaluationWorkerBudget` 约束。
+
+### PERF-2 每候选固定开销（P1）
+
+**暂缓开发**：合成输入下，数组指标原型的摘要计算快约 3–13 倍，但空成交、单点净值、
+拒单和换手率存在差分。`report.py` 的指标原型已撤销。`snapshot.py` 的缓存原型尚未得到
+独立收益数据，实验改动也已撤销。后续如继续开发，先分别测量热点，并补上逐字段与寻优回放对拍。
+
+**追加实验**：风险参数仅变动止损比例时，128 个候选的完整配置对拍一致。每候选配置构造
+中位数从 **36.2 µs → 15.3 µs**，上下文 JSON 键另耗 **7.8 µs**。4 个真实评估 worker
+处理 96 个候选时，8 个候选一包使估算的 pickle 输入从 200,160 B 降到 50,532 B，
+墙钟仅 **219.4 ms → 214.0 ms**，指标和交易指纹一致。16 个候选时同样分包只形成两个任务，
+墙钟 **38.8 ms → 72.7 ms**。优先级维持暂缓。继续开发需对拍完整寻优与普通回测。
+
+**现状与问题**
+
+- `aquest/strategy_discovery/service.py:_evaluate_candidate`：每个候选执行
+  `candidate.to_config()` → `PortfolioBacktestRequest.model_validate(payload).to_config()`
+  的字典→Pydantic→配置往返。
+- 同文件 `evaluate_batch`：每个候选 job 都 pickle 完整的 `request`、
+  `database_path`、检查点，并用 `executor.map(..., chunksize=1)`；建议批量提交候选，
+  `request` 每批只传一次。
+- `aquest/portfolio_backtest/report.py:_build_search_summary`：`metrics_only=True` 仍为每个
+  候选构造 pandas 的净值/成交 DataFrame 并调用 `PerformanceAnalyzer(...).compute()`
+  （历史日志记录约 5.6 ms/候选）。收益来自用 NumPy 数组直接计算相同的绩效字段（净值总量
+  数组 + 成交 pnl/名义金额数组），完整 `PerformanceAnalyzer` 仍留给最终完整回测。
+- `aquest/strategy_discovery/snapshot.py:_context_config_cache_key`：`risk_only` 复用路径
+  每个候选做一次 `json.dumps` 生成上下文缓存键；候选结构不变时可复用键。
+- `aquest/individual_research/parallel_validation.py:config_payload`：每个规则对递归展开两份
+  完整配置字典再 IPC；可按规则对缓存或只传规则差异。
+
+**验收与测试**
+
+- 新增数组指标实现与 `_build_search_summary` 旧实现的差分测试：覆盖空成交、单笔、多笔、
+  拒单、不同初始资金/手续费、停牌缺口等边界，逐字段一致（含 NaN/None 口径）。
+- 同 seed、同 trial 数的寻优前后对比：入选候选、`performance`、`trades`、指纹一致。
+- 基准记录 `strategy_discovery` 每候选耗时与 `_build_search_summary` 占比。
+
+### PERF-3 PostgreSQL 批量读写路径（P1/P2）
+
+**已完成（`40126fd`）**：指定标的列表时，预热改为逐标的 `LATERAL … LIMIT` 查询。
+约 122 万条合成行情的 SQL 对照中，6 组查询结果全部相同。50 标的、60 根预热的查询及
+结果取回中位数从 60.03 ms 降至 7.13 ms，500 标的同口径从 358.50 ms 降至 88.81 ms。
+数据库无迁移。全市场无标的列表、指标缓存批读和内存峰值仍待测量。
+
+两项已实施改动一起在隔离目录通过 `sh scripts/verify_ci.sh python`。2025 项测试通过，
+覆盖率 87.29%，Ruff 和 mypy 通过。
+
+**追加实验**：
+
+- 大结果集：25 万条合成 OHLC 行，排序、取回与 DataFrame 构造均计时。现有取回路径与
+  CSV COPY 原型的墙钟中位数为 **555.7 ms → 301.3 ms**，独立进程峰值 RSS 为
+  **348.7 MiB → 306.6 MiB**。当前样本的字段值逐值一致。开发前需覆盖空值、日期、价格精度
+  和 Pandas 类型，并测真实查询结果的行宽与峰值内存。
+- 指标缓存：19.2 万条缓存、约 10% 请求未命中。100 标的批读时，原查询、拆 OR 和按
+  指纹前缀建表达式索引分别耗时 **65.32 / 71.20 / 22.02 ms**。500 标的分别为
+  **168.86 / 187.30 / 104.04 ms**，返回行一致。增加索引后，合成表索引占用从
+  21.59 MiB 增至 35.80 MiB。优先验证 COPY 在真实快照上的收益，缓存索引随后衡量写入和迁移成本。
+
+**现状与问题**
+
+- `aquest/market_data/postgres_state.py:PostgresCursor.df()`：`fetchall()` 成 Python 元组再
+  `pd.DataFrame.from_records`；全市场多年线读取时对象化内存与 CPU 开销大。
+- `PostgresStateSession.register()`：每次调用建/删临时表并逐行
+  `copy.write_row(tuple(_frame_value(v) ...))`；`_postgres_sql()` 每次 `execute` 都跑多层
+  正则替换。
+- `aquest/market_data/store_bars.py:read_many_bars`（约 L1914 起）：`warmup_bars > 0` 时用
+  `ROW_NUMBER() OVER (PARTITION BY market, code ORDER BY trade_date DESC)` 扫描全部历史再筛
+  `<= warmup_bars`；可改为每标的有界 `LATERAL ... ORDER BY trade_date DESC LIMIT warmup_bars`
+  或等价写法，并检查 `postgres_schema.py:_INDEXES` 中部分索引（当前覆盖
+  `price_basis='raw' AND bar_status='completed'` 且 `INCLUDE (close)`）是否匹配真实查询列。
+- `aquest/market_data/store_indicator_cache.py:read_indicator_caches_batch`（约 L261 起）：
+  连接条件含 `OR substr(cache.data_fingerprint, ...) = ...`，容易让索引失效；拆成精确匹配
+  与年度块匹配两条查询，或引入可索引的规范化版本列。
+
+**改动方向**
+
+1. 评估用 `COPY (query) TO STDOUT`（CSV/二进制）或类型化游标直接构造 NumPy/DataFrame，
+   替换大结果集的 `df()` 路径；`_postgres_sql` 加 `lru_cache`；`register` 批量类型转换。
+2. 用 `EXPLAIN (ANALYZE, BUFFERS)` 验证 `read_many_bars` 与指标缓存批量查询的执行计划；
+   按需补索引或改写查询。
+3. 对读写路径做真实规模基准（全市场窗口读取、指标缓存批量命中/未命中），记录内存峰值。
+
+**验收与测试**
+
+- 现有存储/快照/指标缓存测试全绿；新增针对 warmup 窗口边界、停牌缺口、年份块指纹匹配的
+  回归测试。
+- 基准给出改前/改后查询耗时与峰值内存。
+
+### PERF-4 快照与指标构建（P2）
+
+**实验结果**：160 个合成标的、默认每批 64 个标的，分别测试日期整数转换和略去批末 GC，
+保留最终 GC。基线、日期方案和 GC 方案的暖态墙钟中位数分别为 **2.603 / 2.561 / 2.530 秒**，
+峰值 RSS 分别为 **300.7 / 312.1 / 307.8 MiB**。数组文件哈希及除计时统计外的 manifest
+一致。7 个内置公式在单份合成输入上去掉深拷贝后逐数组相同，250 根、1,500 根的总用时
+差异低于 1%，5,000 根约快 5%。目前保留现有实现，指纹复用需先验证原始行情与复权行情的适用范围。
+
+**现状与问题**（`aquest/strategy_discovery/snapshot.py` 构建循环，约 L760-930）
+
+- `_prepare_frame` 已把 `date` 转成 datetime，循环内又 `timestamps = pd.to_datetime(...)`，
+  随后 `timestamps.iloc[positions].dt.strftime("%Y%m%d")` 逐行字符串格式化；可用一次
+  `.to_numpy()` 加整数运算生成 YYYYMMDD（需保持与现有日期整数逐值一致，含无效日期过滤口径）。
+- 每个标的 `frame_fingerprint(prepared)` 对整段窗口重新哈希；可复用读取/已计算指纹，
+  或在批级别合并计算。
+- 每批末尾 `gc.collect()` 会造成多次全量 GC 停顿；改为按数量/时间间隔触发并用实测确认。
+- `aquest/indicators/precompute.py:_compute_year`：每个公式都 `prepared.copy(deep=True)`
+  后再算；可明确公式只读输入契约避免重复深拷贝。预计算用的是 `ThreadPoolExecutor`，
+  若公式路径受 GIL 限制，可评估进程池（同时计入内存上限）。
+- `aquest/portfolio_backtest/context.py:_calculate_results` 的无指标缓存回退分支同样对每个
+  公式 `frame.copy(deep=True)`。
+
+**验收与测试**
+
+- 构建同一请求前后快照 manifest、每行行情/指标值、`data_fingerprint`、`total_rows` 完全一致；
+  对比 `build_metadata.snapshot_seconds`、`indicator_compute_seconds` 与缓存命中口径。
+- 指标缓存写入/读取数量与现有测试一致，缓存失效语义不变。
+
+### PERF-5 并发默认值与过订阅（P2）
+
+**实验结果**：48 个合成标的，6、7、8 个 worker 各跑 3 轮，循环换序。短窗口墙钟中位数
+依次为 **6.820 / 6.540 / 7.117 秒**，长窗口为 **8.210 / 7.931 / 8.228 秒**，
+同窗口的结果逐字段一致。7 个 worker 两种窗口都略快于 6 个，幅度为 3%–4%。
+现有样本只覆盖一次条件研究，维持当前默认值。策略池外层并发形状和全进程总峰值内存仍待测。
+
+**现状与问题**
+
+- `aquest/concurrency.py:MAX_WORKERS = 8`；`strategy_discovery` 自动 worker 数为
+  `visible_cpu_count()`（8）；`condition_research/resources.py` 默认按 `visible_cpu_count() // 2`；
+  评估进程预算自动约 12.8 GiB。
+- M1 Pro 是 6P+2E：8 个 CPU 密集型进程会占满 P 核并挤占协调/主进程或落到 E 核；
+  `strategy_pool/service.py` 的标的级 `ThreadPoolExecutor`（约 L940 起）与内层
+  discovery/validation 进程池通过 `EvaluationWorkerBudget` 共用租约，需核实总可运行并发。
+
+**改动方向**
+
+- 实测 6/7/8 个重 worker 以及「少量标的 × 每标的多进程」形状的吞吐、墙钟、内存与失败率；
+  根据结果给重进程池一个更保守的默认值或显式保留协调核。
+- 若调整默认值，同步 `.env.example` 和文档；不改变已有显式配置的语义。
+
+**验收与测试**
+
+- 基准对比表（不同 worker 数/形状的墙钟、CPU 利用率、峰值内存、失败数）；无回归后更新默认值。
+- 租约/预算相关单测通过；多任务并发不出现总进程数超过预算。
+
+### PERF-6 低优先级微优化（P3，profile 驱动）
+
+**实验结果**：1,600 行、14 个特征、20 次置换的同 seed 合成挖掘，profile 中置换重评分约占
+三成。用布尔计数除以匹配行数代替逐候选求均值后，挖掘墙钟中位数从 **90.1 ms → 82.0 ms**，
+候选及其字段一致。掩码逐条归约对 `all` 有微秒级收益，5,000 行、32 条规则的
+`at_least` 反从 **111.8 µs 增至 118.6 µs**。置换计数可单独复测，掩码和仿真内核暂缓。
+
+- `aquest/condition_research/mining.py`：特征对枚举与置换循环仍为 Python 双层循环，可在
+  profile 指向后向量化或用 Numba 改写。
+- `aquest/screening/engine.py:combine_masks` 的 `np.vstack` 拷贝、逐条件掩码拼接可减少临时分配。
+- `aquest/portfolio_backtest/fast_sim.py`、`aquest/backtest/fast_engine.py` 已是
+  `njit(cache=True)` 串行内核，外层用进程池并行方向正确；**不建议**加 `parallel=True`
+  或 GPU（Numba 无 Metal 后端、LightGBM 不支持 Apple GPU，且会改变数值/复杂度语义）。
+  若做，只把多个候选合并为单个 worker 任务以摊薄上下文与报告开销。
+
+**验收**：先给出 profile 证据与可复现基准，再改；所有内核改动必须有与现有实现的差分测试。
+
+## 四、通用验证与基准方法
+
+- 代码改动后运行：`sh scripts/verify_ci.sh python`（含 pytest + coverage、Ruff、mypy；
+  需要 PostgreSQL 测试库，可用本地 `build/desktop/postgres` 或设置 `AQUEST_TEST_POSTGRES_DSN`）。
+- 性能基准：
+  - 策略发现：`scripts/benchmark_strategy_discovery.py`
+  - 条件研究/搜索：`scripts/benchmark_research_search.py`
+  - 快照构建：读取 manifest `build_metadata` 中的 `snapshot_seconds`、
+    `indicator_compute_seconds`、缓存命中数与计算数
+  - 内核命中与回退：`aquest/jit.py` 的 outcome 统计（`fast_sim_stats`）
+- A/B 要求同 seed、同 trial 数、同输入标的；对比墙钟、每阶段耗时、峰值内存，并确认结果与
+  入选候选逐位一致。验证/提交按仓库 hooks 执行，不绕过校验。
+- 并发改动额外记录 `visible_cpu_count()`、实际 worker 数、租约预算与 `ps`/系统采样峰值进程数。
+
+## 五、状态记录约定
+
+- 立项/开工时在对应条目下补「负责人 / 目标版本 / 改前基准数字」。
+- 完成后补：提交号、改前/改后实测、测试命令与结果、明确未做项；若方案被实测推翻，
+  写入 `docs/research-performance-log.md` 的决策记录并在本文件标注状态。
+- 新的功能需求仍只进 `docs/feature-backlog.md`；本文件只收性能/计算优化项。
