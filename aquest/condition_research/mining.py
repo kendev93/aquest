@@ -278,7 +278,7 @@ def _permutation_max_lifts(
             baseline = baseline_rates[baseline_key]
             if not baseline > 0.0:
                 continue
-            rate = float(np.mean(shuffled[matched]))
+            rate = np.count_nonzero(shuffled[matched]) / matched.size
             if rate <= baseline:
                 continue
             lift = rate / baseline
