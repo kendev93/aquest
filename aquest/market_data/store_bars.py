@@ -1974,15 +1974,25 @@ class BarsStore:
                     if not include_provisional:
                         prior_conditions.append("bars.bar_status = 'completed'")
                     prior_where = " WHERE " + " AND ".join(prior_conditions)
+                    if symbols:
+                        prior_query = (
+                            f"SELECT {qualified_output_columns} FROM _requested_symbols requested "
+                            f"CROSS JOIN LATERAL (SELECT {selected_columns} FROM daily_bars bars"
+                            f"{prior_where} AND bars.market = requested.market "
+                            "AND bars.code = requested.code "
+                            "ORDER BY bars.trade_date DESC LIMIT ?) AS selected"
+                        )
+                    else:
+                        prior_query = (
+                            f"SELECT {output_columns} FROM ("
+                            f"SELECT {selected_columns}, ROW_NUMBER() OVER ("
+                            "PARTITION BY bars.market, bars.code ORDER BY bars.trade_date DESC"
+                            f") AS warmup_rank FROM daily_bars AS bars{prior_where}"
+                            ") AS ranked WHERE warmup_rank <= ?"
+                        )
                     query = (
-                        "WITH window_rows AS ("
-                        f"{window_query}), prior_rows AS ("
-                        f"SELECT {selected_columns}, ROW_NUMBER() OVER ("
-                        "PARTITION BY bars.market, bars.code ORDER BY bars.trade_date DESC"
-                        f") AS warmup_rank FROM daily_bars AS bars{join_clause}{prior_where}) "
                         f"SELECT {qualified_output_columns} FROM ("
-                        f"SELECT {output_columns} FROM window_rows UNION ALL "
-                        f"SELECT {output_columns} FROM prior_rows WHERE warmup_rank <= ?"
+                        f"{window_query} UNION ALL {prior_query}"
                         ") AS selected ORDER BY selected.market, selected.code, selected.trade_date"
                     )
                     prior_parameters = [DEFAULT_PRICE_BASIS, start_date, warmup_bars]

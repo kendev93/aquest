@@ -244,6 +244,53 @@ def test_batch_query_can_include_bounded_warmup_bars_before_window(tmp_path: Pat
     ]
 
 
+@pytest.mark.parametrize("include_provisional", [False, True])
+def test_bounded_warmup_matches_universe_query_with_gaps_and_prior_only_symbol(
+    tmp_path: Path, include_provisional: bool
+) -> None:
+    store = MarketDataStore(tmp_path / "market-db")
+    rows = _bars(
+        ("SH", "600000", "2024-01-01", 10.0, "local"),
+        ("SH", "600000", "2024-01-03", 11.0, "local"),
+        ("SH", "600000", "2024-01-05", 12.0, "local"),
+        ("SH", "600000", "2024-01-08", 13.0, "local"),
+    )
+    rows.loc[2, "bar_status"] = "provisional"
+    store.replace_local_bars("SH", "600000", "stock", rows, price_basis="raw")
+    store.replace_local_bars(
+        "SH",
+        "600001",
+        "stock",
+        _bars(("SH", "600001", "2024-01-02", 14.0, "local")),
+        price_basis="raw",
+    )
+    store.replace_local_bars(
+        "SH",
+        "600002",
+        "stock",
+        _bars(("SH", "600002", "2024-01-04", 15.0, "local")),
+        price_basis="hfq",
+    )
+    refs = [InstrumentRef("SH", code, "stock") for code in ("600000", "600000", "600001", "600002")]
+    options = dict(
+        start_date=date(2024, 1, 8),
+        end_date=date(2024, 1, 8),
+        warmup_bars=2,
+        include_provisional=include_provisional,
+    )
+    actual = store.read_many_bars(refs, **options)
+    pd.testing.assert_frame_equal(actual, store.read_many_bars(**options))
+    assert actual["code"].tolist() == ["600000", "600000", "600000", "600001"]
+    prior_dates = (
+        ["2024-01-03", "2024-01-05"] if include_provisional else ["2024-01-01", "2024-01-03"]
+    )
+    assert actual["date"].dt.strftime("%Y-%m-%d").tolist() == [
+        *prior_dates,
+        "2024-01-08",
+        "2024-01-02",
+    ]
+
+
 def test_store_status_reports_counts_and_range(tmp_path: Path) -> None:
     store = MarketDataStore(tmp_path / "market-db")
     store.replace_local_bars("SH", "600000", "stock", _bars(), price_basis="raw")
