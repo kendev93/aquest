@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import date, datetime
 from pathlib import Path
+from tempfile import SpooledTemporaryFile
 from typing import cast
 
 import pandas as pd
@@ -24,6 +25,45 @@ from .store_base import (
     _now,
     _StoreBase,
 )
+
+# Snapshot builds request 64 symbols at a time. Small explicit reads keep the
+# direct cursor path, where CSV setup would dominate the row conversion.
+_BATCH_COPY_MIN_SYMBOLS = 32
+_DAILY_BAR_FLOAT_COLUMNS = frozenset(("open", "high", "low", "close", "volume", "amount"))
+# Match pandas' inference for the native date and datetime objects from psycopg.
+_DAILY_BAR_DATE_DTYPE = pd.to_datetime([date(2000, 1, 1)]).dtype
+_DAILY_BAR_TIMESTAMP_DTYPE = pd.Series([datetime(2000, 1, 1)]).dtype
+
+
+def _copy_daily_bars_frame(
+    connection: PostgresStateSession, query: str, parameters: Sequence[object]
+) -> pd.DataFrame:
+    # A large history can exceed the size of the decoded frame on the wire.
+    # Spill the encoded data to disk instead of retaining both in memory.
+    dtypes = {
+        name: "float64" if name in _DAILY_BAR_FLOAT_COLUMNS else "str" for name in _BAR_COLUMNS
+    }
+    pandas_version = tuple(int(part) for part in pd.__version__.split(".")[:2])
+    with SpooledTemporaryFile(max_size=16 * 1024 * 1024, mode="w+b") as stream:
+        connection.copy_query_csv(query, parameters, stream)
+        stream.seek(0)
+        result = pd.read_csv(
+            stream,
+            names=_BAR_COLUMNS,
+            header=None,
+            dtype=dtypes,
+            keep_default_na=False,
+            na_values={name: ["NaN"] for name in _DAILY_BAR_FLOAT_COLUMNS},
+            float_precision="round_trip" if pandas_version < (3, 1) else None,
+        )
+    if not result.empty:
+        result["trade_date"] = pd.to_datetime(result["trade_date"], format="%Y-%m-%d").astype(
+            _DAILY_BAR_DATE_DTYPE
+        )
+        result["imported_at"] = pd.to_datetime(result["imported_at"], format="ISO8601").astype(
+            _DAILY_BAR_TIMESTAMP_DTYPE
+        )
+    return result
 
 
 def corporate_actions_from_frame(frame: pd.DataFrame) -> list[CorporateAction]:
@@ -1946,15 +1986,9 @@ class BarsStore:
         if not include_provisional:
             conditions.append("bars.bar_status = 'completed'")
         where = f" WHERE {' AND '.join(conditions)}" if conditions else ""
-        selected_columns = (
-            "bars.market, bars.code, bars.instrument_type, bars.board, bars.trade_date, "
-            "bars.open, bars.high, bars.low, bars.close, bars.volume, bars.amount, bars.source, "
-            "bars.provider, bars.price_basis, bars.bar_status, bars.imported_at"
-        )
-        output_columns = selected_columns.replace("bars.", "")
-        qualified_output_columns = ", ".join(
-            f"selected.{column.strip()}" for column in output_columns.split(",")
-        )
+        selected_columns = ", ".join(f"bars.{column}" for column in _BAR_COLUMNS)
+        output_columns = ", ".join(_BAR_COLUMNS)
+        qualified_output_columns = ", ".join(f"selected.{column}" for column in _BAR_COLUMNS)
         join_clause = ""
         if symbols:
             join_clause = (
@@ -1995,16 +2029,15 @@ class BarsStore:
                         f"{window_query} UNION ALL {prior_query}"
                         ") AS selected ORDER BY selected.market, selected.code, selected.trade_date"
                     )
-                    prior_parameters = [DEFAULT_PRICE_BASIS, start_date, warmup_bars]
-                    result = connection.execute(
-                        query,
-                        [*parameters, *prior_parameters],
-                    ).df()
+                    parameters.extend((DEFAULT_PRICE_BASIS, start_date, warmup_bars))
                 else:
                     query = (
                         f"SELECT {selected_columns} FROM daily_bars AS bars{join_clause}"
                         f"{where} ORDER BY bars.market, bars.code, bars.trade_date"
                     )
+                if requested is None or len(symbol_frame) >= _BATCH_COPY_MIN_SYMBOLS:
+                    result = _copy_daily_bars_frame(connection, query, parameters)
+                else:
                     result = connection.execute(query, parameters).df()
             finally:
                 if symbols:

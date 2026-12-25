@@ -4,6 +4,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from threading import Event, Thread
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -289,6 +290,50 @@ def test_bounded_warmup_matches_universe_query_with_gaps_and_prior_only_symbol(
         "2024-01-08",
         "2024-01-02",
     ]
+
+
+@pytest.mark.parametrize("warmup_bars", [0, 2])
+def test_batch_copy_matches_cursor_for_daily_bar_types(tmp_path: Path, warmup_bars: int) -> None:
+    store = MarketDataStore(tmp_path / "market-db")
+    stock = InstrumentRef("SZ", "000001", "stock")
+    rows = _bars(
+        ("SZ", "000001", "2024-01-01", 11.0, "local"),
+        ("SZ", "000001", "2024-01-02", 12.0, "local"),
+        ("SZ", "000001", "2024-01-03", 13.0, "local"),
+    )
+    store.replace_local_bars("SZ", "000001", "stock", rows, price_basis="raw")
+    with store.write_transaction() as session:
+        session.execute(
+            "UPDATE daily_bars SET close = ?, volume = ?, amount = ?, source = ?, "
+            "provider = ?, imported_at = ? WHERE trade_date = ?",
+            [
+                np.nextafter(12.0, np.inf).item(),
+                -0.0,
+                float("nan"),
+                '行情,"源"\n第二行',
+                "NaN",
+                datetime(2024, 1, 2, 10, 30, 0, 789),
+                date(2024, 1, 2),
+            ],
+        )
+        session.execute(
+            "UPDATE daily_bars SET close = ?, volume = ?, source = ?, imported_at = ? "
+            "WHERE trade_date = ?",
+            [5e-324, float("inf"), "", datetime(2024, 1, 3, 9), date(2024, 1, 3)],
+        )
+
+    options = dict(start_date=date(2024, 1, 2), end_date=date(2024, 1, 3), warmup_bars=warmup_bars)
+    expected = store.read_many_bars([stock], **options)
+    other_refs = [InstrumentRef("SZ", f"{i:06d}", "stock") for i in range(2, 66)]
+    actual = store.read_many_bars([stock, *other_refs], **options)
+    pd.testing.assert_frame_equal(actual, expected, check_exact=True)
+    for column in ("close", "volume", "amount"):
+        np.testing.assert_array_equal(
+            actual[column].to_numpy().view(np.uint64), expected[column].to_numpy().view(np.uint64)
+        )
+    assert actual["code"].eq("000001").all()
+    assert actual.iloc[-1]["source"] == ""
+    assert actual.iloc[-2]["provider"] == "NaN"
 
 
 def test_store_status_reports_counts_and_range(tmp_path: Path) -> None:

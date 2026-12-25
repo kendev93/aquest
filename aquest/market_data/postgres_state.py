@@ -5,9 +5,10 @@ from __future__ import annotations
 import hashlib
 import os
 import re
-from collections.abc import Iterator, Sequence
+from collections.abc import Buffer, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import date, datetime
+from io import Writer
 from pathlib import Path
 from threading import RLock
 from typing import Any
@@ -186,6 +187,18 @@ class PostgresStateSession:
             self._connection.execute(
                 pg_sql.SQL("DROP TABLE IF EXISTS pg_temp.{}").format(pg_sql.Identifier(name))
             )
+
+    def copy_query_csv(
+        self, query: str, parameters: Sequence[object], destination: Writer[Buffer]
+    ) -> None:
+        """Stream the repository's parameterized SELECT in a stable CSV format."""
+        statement = f"COPY ({_postgres_sql(query, True)}) TO STDOUT (FORMAT CSV, ENCODING 'UTF8')"
+        with self._connection.transaction(), ClientCursor(self._connection) as cursor:
+            cursor.execute("SET LOCAL DateStyle TO 'ISO, YMD'")
+            cursor.execute("SET LOCAL extra_float_digits TO 3")
+            with cursor.copy(statement, parameters) as copy:
+                for row in copy:
+                    destination.write(row)
 
     def copy_csv(self, table: str, path: Path) -> None:
         with self._connection.cursor() as cursor, path.open("rb") as source:
