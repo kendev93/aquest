@@ -6,9 +6,11 @@ import asyncio
 import json
 import logging
 import math
+from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Mapping
 from dataclasses import replace
 from datetime import date, datetime, time
+from itertools import islice
 from threading import Lock
 from time import monotonic
 from typing import Any, cast
@@ -424,7 +426,9 @@ class PoolSimulations:
         self.engine = PortfolioBacktestService(adapter=self.adapter)
         self.lock = Lock()
         # 持仓等权基准要反推成员、读整段收盘价；列表每 30 秒轮询一次，按净值日期缓存。
-        self._holdings_cache: dict[tuple[str, str, str], tuple[float, dict[str, Any] | None]] = {}
+        self._holdings_cache: dict[
+            tuple[str, str, tuple[str, ...]], tuple[float, dict[str, Any] | None]
+        ] = {}
 
     def initialize(self) -> None:
         with self.store.state_write_transaction() as connection:
@@ -633,8 +637,25 @@ class PoolSimulations:
     def read(
         self, key: str | None = None, *, offset: int = 0, limit: int = 50
     ) -> list[dict[str, Any]]:
+        accounts = self._read(key)
+        latest = max(
+            (
+                date.fromisoformat(state["equity"][-1]["date"])
+                for _, _, state in accounts
+                if state["equity"]
+            ),
+            default=None,
+        )
+        benchmark_rows = (
+            self.store.read_benchmark_bars(
+                BENCHMARK_SYMBOL, start_date=BENCHMARK_START_DATE, end_date=latest
+            )
+            if latest is not None
+            else []
+        )
+        benchmark_days = [day for day, _ in benchmark_rows]
         items = []
-        for ident, config, state in self._read(key):
+        for ident, config, state in accounts:
             equity = state["equity"]
             high = config["initial_cash"]
             drawdown = 0.0
@@ -645,7 +666,7 @@ class PoolSimulations:
             initial = float(config["initial_cash"])
             total_return = value / initial - 1
             positions = list(state["positions"].values())
-            benchmark = self._benchmark(state)
+            benchmark = self._benchmark(state, benchmark_rows, benchmark_days)
             holdings = self._holdings_benchmark(config, state)
             benchmark_return = series_return(benchmark)
             holdings_return = series_return(holdings)
@@ -698,7 +719,10 @@ class PoolSimulations:
             items.append(output)
         return items
 
-    def _benchmark(self, state: dict[str, Any]) -> dict[str, Any] | None:
+    @staticmethod
+    def _benchmark(
+        state: dict[str, Any], rows: list[tuple[date, float]], dates: list[date]
+    ) -> dict[str, Any] | None:
         """从成立日到最新净值日的 510300 前复权收盘；没同步过基准时返回 None。
 
         期初取首个净值日之前最近一根收盘：模拟盘首日是开盘买入，基准按前收
@@ -709,19 +733,13 @@ class PoolSimulations:
         if not equity:
             return None
         first = date.fromisoformat(equity[0]["date"])
-        rows = self.store.read_benchmark_bars(
-            BENCHMARK_SYMBOL,
-            start_date=BENCHMARK_START_DATE,
-            end_date=date.fromisoformat(equity[-1]["date"]),
-        )
-        if not rows:
+        end = bisect_right(dates, date.fromisoformat(equity[-1]["date"]))
+        index = bisect_left(dates, first, hi=end)
+        if index >= end:
             return None
-        index = next((i for i, (day, _) in enumerate(rows) if day >= first), len(rows))
-        if index >= len(rows):
-            return None
-        if index > 0 and (first - rows[index - 1][0]).days <= 10:
+        if index > 0 and (first - dates[index - 1]).days <= 10:
             index -= 1
-        rows = rows[index:]
+        rows = rows[index:end]
         return {
             "label": BENCHMARK_LABEL,
             "dates": [day.isoformat() for day, _ in rows],
@@ -759,7 +777,9 @@ class PoolSimulations:
         equity = state["equity"]
         if not equity:
             return None
-        key = (str(config["objective"]), str(equity[0]["date"]), str(equity[-1]["date"]))
+        equity_dates = tuple(str(point["date"]) for point in equity)
+        start = str(config.get("start_date") or "")
+        key = (str(config["objective"]), start, equity_dates)
         now = monotonic()
         cached = self._holdings_cache.get(key)
         if cached is not None and now - cached[0] < 300:
@@ -768,8 +788,8 @@ class PoolSimulations:
             value = holdings_benchmark(
                 self.store,
                 objective=str(config["objective"]),
-                equity_dates=[point["date"] for point in equity],
-                start_date=str(config.get("start_date") or "") or None,
+                equity_dates=equity_dates,
+                start_date=start or None,
             )
         except Exception:  # noqa: BLE001 - 参考线失败不影响持仓与成交
             logger.exception("持仓等权基准计算失败")
@@ -882,12 +902,14 @@ class PoolSimulations:
         # 再平衡也用信号日收盘价重算权重，和执行时的判定同一口径：已排队卖出的仓位
         # 仍留在总权益里，只是不参与再平衡（直接把它的市值从分母拿掉会误判其余超配）。
         plan_positions = {symbol: dict(position) for symbol, position in state["positions"].items()}
-        for symbol, position in plan_positions.items():
-            bars = self.store.read_bars(
-                position["market"], position["code"], start_date=signal_day, end_date=signal_day
-            )
-            if not bars.empty:
-                position["mark"] = float(bars.iloc[0]["close"])
+        refs = [
+            InstrumentRef(market=position["market"], code=position["code"], instrument_type="stock")
+            for position in plan_positions.values()
+        ]
+        bars = self.store.read_many_bars(refs, start_date=signal_day, end_date=signal_day)
+        for bar in bars.itertuples(index=False):
+            symbol = f"{bar.market}{bar.code}"
+            plan_positions[symbol]["mark"] = float(bar.close)
         targets = rebalance_targets(
             {
                 "positions": plan_positions,
@@ -1243,25 +1265,28 @@ class PoolSimulations:
         # Resume from the last valued day so the skipped tail can be replayed once.
         if cursor and last_valued_day <= cursor:
             cursor = ""
+        steps = list(
+            islice(
+                (
+                    (signal_day, trade_day)
+                    for signal_day, trade_day in zip(days, days[1:])
+                    if str(signal_day) >= state["minimum_signal_date"]
+                    and str(signal_day) > cursor
+                    and str(trade_day) > last_valued_day
+                ),
+                20,
+            )
+        )
+        if not steps:
+            return
         with STATE_WRITE_LOCK, self.store.state_read_session() as connection:
             rows = connection.execute(
-                "SELECT trade_date, entries_json, archived_at FROM pool_simulation_signals "
-                "WHERE objective = ? AND trade_date >= ? AND trade_date > ?",
-                [
-                    config["objective"],
-                    state["minimum_signal_date"],
-                    cursor or "1900-01-01",
-                ],
+                "SELECT trade_date, entries_json FROM pool_simulation_signals "
+                "WHERE objective = ? AND trade_date BETWEEN ? AND ?",
+                [config["objective"], steps[0][0], steps[-1][0]],
             ).fetchall()
-        archives = {row[0]: (row[1], row[2]) for row in rows}
-        processed = 0
-        for signal_day, trade_day in zip(days, days[1:]):
-            if (
-                str(signal_day) < state["minimum_signal_date"]
-                or str(signal_day) <= cursor
-                or str(trade_day) <= last_valued_day
-            ):
-                continue
+        archives = dict(rows)
+        for signal_day, trade_day in steps:
             if trade_day not in completed:
                 state["warning"] = f"等待 {trade_day} 的完整行情，尚未模拟成交"
                 self._save(key, state)
@@ -1270,8 +1295,7 @@ class PoolSimulations:
                 state["warning"] = f"缺少 {signal_day} 的完整历史信号，等待补齐后继续"
                 self._save(key, state)
                 return
-            encoded, _archived_at = archives[signal_day]
-            data = json.loads(encoded)
+            data = json.loads(archives[signal_day])
             if int(data.get("rank_version") or 0) < required_rank_version(config["ranking"]):
                 state["warning"] = f"{signal_day} 的归档缺少该排序所需指标，无法推进"
                 self._save(key, state)
@@ -1290,9 +1314,6 @@ class PoolSimulations:
             )
             state["warning"] = None
             self._save(key, state)
-            processed += 1
-            if processed >= 20:
-                break
 
     async def run(self) -> None:
         while True:

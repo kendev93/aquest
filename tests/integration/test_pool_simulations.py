@@ -18,6 +18,51 @@ from aquest.strategy_pool.tracking_store import PoolTrackingStore, dumps
 from aquest.web.app import create_app
 
 
+def test_simulation_list_reads_benchmark_once_and_respects_each_account_window(
+    tmp_path, monkeypatch
+) -> None:
+    store = MarketDataStore(tmp_path / "market-db")
+    pool = PoolSimulations(store)
+    store.replace_benchmark_bars(
+        BENCHMARK_SYMBOL,
+        [(date(2026, 11, 24), 4.0), (date(2026, 11, 25), 4.2), (date(2026, 11, 26), 4.4)],
+    )
+
+    def account(key, days):
+        return (
+            key,
+            {"objective": "annual_return", "initial_cash": 100.0, "start_date": "2026-11-24"},
+            {
+                "paused": False,
+                "warning": None,
+                "cash": 100.0,
+                "positions": {},
+                "trades": [],
+                "equity": [{"date": day, "value": 100.0} for day in days],
+            },
+        )
+
+    accounts = [
+        account("short", ["2026-11-25"]),
+        account("long", ["2026-11-25", "2026-11-26"]),
+        account("empty", []),
+    ]
+    monkeypatch.setattr(pool, "_read", lambda _key: accounts)
+    read = store.read_benchmark_bars
+    calls = []
+
+    def benchmark(symbol, *, start_date, end_date):
+        calls.append(end_date)
+        return read(symbol, start_date=start_date, end_date=end_date)
+
+    monkeypatch.setattr(store, "read_benchmark_bars", benchmark)
+    short, long, empty = pool.read()
+    assert calls == [date(2026, 11, 26)]
+    assert short["benchmark_return"] == pytest.approx(0.05)
+    assert long["benchmark_return"] == pytest.approx(0.10)
+    assert empty["benchmark_return"] is None
+
+
 def _signal(code: str, score: float) -> dict:
     return {
         "market": "SH",
