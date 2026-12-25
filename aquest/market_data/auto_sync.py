@@ -23,6 +23,7 @@ from aquest.indicators.precompute import (
     IndicatorPrecomputeService,
     should_defer_precompute,
 )
+from aquest.market_data.benchmark import BENCHMARK_SYMBOL, sync_benchmark
 from aquest.market_data.dates import parse_iso_date
 from aquest.market_data.models import stored_end_year
 from aquest.market_data.store import MarketDataStore
@@ -190,10 +191,17 @@ class AutomaticMarketSyncScheduler:
                 # 也不能因为判不出交易日而整天不补行情。
                 logger.warning("交易日历判不出最新交易日，自动同步回退到自然日范围")
                 end_date = today
+        benchmark_only = False
         if end_date is not None:
             # 判据是「最近一个已发布交易日是否已经完整同步」，不是「今天有没有同步过」：
             # 早上点过一次手动同步只补了昨天的日线，不该因此压掉当晚这一轮。
-            if session_fully_downloaded(self._store, session=end_date):
+            benchmark_only = session_fully_downloaded(self._store, session=end_date)
+            if benchmark_only and (
+                not callable(getattr(self._market_sync, "fetch_benchmark_bars", None))
+                or self._store.read_benchmark_bars(
+                    BENCHMARK_SYMBOL, start_date=end_date, end_date=end_date
+                )
+            ):
                 self._note_check(today, end_date)
                 logger.info(
                     "自动行情同步跳过：本地已完成日线已覆盖最近交易日 %s（核对日 %s）",
@@ -210,7 +218,9 @@ class AutomaticMarketSyncScheduler:
         self._active_job_id = job_id
         try:
             self._runner.submit_callable(
-                lambda progress: self._run_sync(progress, end_date=end_date),
+                lambda progress: self._run_sync(
+                    progress, end_date=end_date, benchmark_only=benchmark_only
+                ),
                 description=AUTO_SYNC_DESCRIPTION,
                 job_id=job_id,
                 exclusive_group=MARKET_SYNC_EXCLUSIVE_GROUP,
@@ -328,11 +338,17 @@ class AutomaticMarketSyncScheduler:
         progress: ProgressReporter,
         *,
         end_date: date | None = None,
+        benchmark_only: bool = False,
     ) -> dict[str, object]:
         job_id = self._active_job_id or ""
 
         def abort_check() -> bool:
             return bool(job_id) and self._runner.is_cancel_requested(job_id)
+
+        if benchmark_only:
+            if abort_check():
+                raise TaskCancelledError("行情同步已取消")
+            return {"benchmark": self._sync_benchmark(end_date)}
 
         try:
             result = call_market_sync(
@@ -355,6 +371,8 @@ class AutomaticMarketSyncScheduler:
         payload = result.to_dict() if isinstance(result, MarketSyncReport) else dict(result)
         if abort_check():
             raise TaskCancelledError("行情同步已取消")
+        if callable(getattr(self._market_sync, "fetch_benchmark_bars", None)):
+            payload["benchmark"] = self._sync_benchmark(end_date)
         # 行情已经写进库了，进程内的指标缓存和标的版本号副本必须一起丢掉，
         # 否则「日期不变、数值变了」的重写会继续命中旧条目——自动同步每天都
         # 可能触发这种重写。必须在预计算之前做：预计算也会读版本号。
@@ -393,6 +411,11 @@ class AutomaticMarketSyncScheduler:
                 "message": "指标预计算未完成，后续筛选或回测会按需重建",
             }
         return payload
+
+    def _sync_benchmark(self, end_date: date | None) -> dict[str, object]:
+        return sync_benchmark(
+            self._store, self._market_sync, now=_as_shanghai(self._clock()), end_date=end_date
+        )
 
 
 def _as_shanghai(value: datetime) -> datetime:

@@ -120,7 +120,14 @@ def test_auto_sync_skips_holiday_after_calendar_check_and_persists_the_check_dat
     assert sync.calendar_calls == 1
 
 
-def test_auto_sync_uses_latest_exchange_session_as_provider_end_date() -> None:
+@pytest.mark.parametrize("stocks_covered", [False, True])
+def test_auto_sync_uses_latest_exchange_session_as_provider_end_date(
+    monkeypatch, stocks_covered: bool
+) -> None:
+    monkeypatch.setattr(
+        "aquest.market_data.auto_sync.session_fully_downloaded",
+        lambda *_args, **_kwargs: stocks_covered,
+    )
     now = [datetime(2026, 10, 9, 10, 0, tzinfo=SHANGHAI)]
 
     class Store:
@@ -133,6 +140,7 @@ def test_auto_sync_uses_latest_exchange_session_as_provider_end_date() -> None:
             )
 
         def __init__(self) -> None:
+            self.benchmark_rows = []
             self.saved_calendar = None
             self.metadata: dict[str, str] = {}
 
@@ -141,6 +149,16 @@ def test_auto_sync_uses_latest_exchange_session_as_provider_end_date() -> None:
 
         def set_meta(self, key, value):
             self.metadata[key] = value
+
+        def read_benchmark_bars(self, symbol, *, start_date, end_date):
+            assert symbol == "510300"
+            assert start_date == end_date == date(2026, 10, 9)
+            return self.benchmark_rows
+
+        def replace_benchmark_bars(self, symbol, rows):
+            assert symbol == "510300"
+            self.benchmark_rows = rows
+            return len(rows)
 
         def save_market_trading_calendar(
             self,
@@ -187,6 +205,11 @@ def test_auto_sync_uses_latest_exchange_session_as_provider_end_date() -> None:
             self.calendar_calls += 1
             return (date(2026, 9, 30), date(2026, 10, 9))
 
+        def fetch_benchmark_bars(self, start_date, end_date, *, timeout):
+            assert start_date == date(2015, 1, 1)
+            assert end_date == date(2026, 10, 9)
+            return [(end_date, 4.123)]
+
         def sync(self, config, progress_callback=None, *, detail_callback=None, abort_check=None):
             del progress_callback, detail_callback, abort_check
             self.configs.append(config)
@@ -194,8 +217,9 @@ def test_auto_sync_uses_latest_exchange_session_as_provider_end_date() -> None:
 
     runner = Runner()
     sync = Sync()
+    store = Store()
     scheduler = AutomaticMarketSyncScheduler(
-        store=Store(),
+        store=store,
         runner=runner,
         market_sync=sync,
         precomputer=object(),
@@ -209,8 +233,13 @@ def test_auto_sync_uses_latest_exchange_session_as_provider_end_date() -> None:
     now[0] = datetime(2026, 10, 9, 19, 0, tzinfo=SHANGHAI)
     assert scheduler.submit_if_due() is not None
     assert runner.target is not None
-    runner.target(lambda _current, _total: None)
-    assert sync.configs[0].end_date == date(2026, 10, 9)
+    result = runner.target(lambda _current, _total: None)
+    assert result["benchmark"] == {"status": "ok", "bars": 1}
+    assert store.benchmark_rows == [(date(2026, 10, 9), 4.123)]
+    assert '"status": "ok"' in store.metadata["benchmark_sync_last_result"]
+    assert [config.end_date for config in sync.configs] == (
+        [] if stocks_covered else [date(2026, 10, 9)]
+    )
     # 18:30 之后必须再取一次：上游在收盘发布之前不会把当天列进日历，只按"今天取过了"
     # 记一次的话，当天那根交易日要等到第二天才看得见，行情就天天晚一天。
     assert sync.calendar_calls == 2

@@ -7,9 +7,11 @@
 
 from __future__ import annotations
 
+import json
+import logging
 import math
 from collections.abc import Sequence
-from datetime import date
+from datetime import date, datetime
 from typing import Protocol
 
 from aquest.market_data.store import MarketDataStore
@@ -66,3 +68,34 @@ def refresh_benchmark_bars(
         return store.replace_benchmark_bars(BENCHMARK_SYMBOL, rows)
     except Exception as exc:
         raise BenchmarkSyncError(f"基准行情写入失败：{exc}") from exc
+
+
+def sync_benchmark(
+    store: MarketDataStore,
+    source: object,
+    *,
+    now: datetime,
+    end_date: date | None = None,
+) -> dict[str, object]:
+    """刷新基准并记录行情页使用的同步结果。"""
+
+    fetcher = getattr(source, "fetch_benchmark_bars", None)
+    result: dict[str, object]
+    if not callable(fetcher):
+        result = {"status": "skipped", "message": "当前行情源不支持基准行情"}
+    else:
+        try:
+            rows = refresh_benchmark_bars(store, fetcher, today=end_date or now.date())
+        except Exception as exc:
+            logging.getLogger(__name__).warning("基准行情刷新失败：%s", str(exc)[:200])
+            result = {"status": "failed", "message": "基准行情刷新失败，模拟盘曲线暂不显示对比"}
+        else:
+            result = {"status": "ok", "bars": rows}
+    try:
+        store.set_meta(
+            BENCHMARK_SYNC_META_KEY,
+            json.dumps({**result, "finished_at": now.isoformat()}, ensure_ascii=False),
+        )
+    except Exception:
+        logging.getLogger(__name__).debug("记录基准同步结果失败", exc_info=True)
+    return result
