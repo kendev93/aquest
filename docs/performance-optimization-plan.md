@@ -4,7 +4,7 @@
 > 不代表已经立项或排期；历史性能实测与已被推翻的结论见 `docs/research-performance-log.md`
 > （2026-10，当时仍是 DuckDB/SQLite 存储，部分环境变量与结论已过期）。
 >
-> 近期更新：PERF-3 完成批量日线 COPY 读取，PERF-6 完成置换重评分的布尔计数优化。新增基准使用本机合成数据。
+> 近期更新：PERF-3 完成批量日线 COPY 读取，PERF-6 完成置换重评分的布尔计数优化。新增基准使用本机合成数据。追加实测了策略池到期重研的进程池与快照复用。
 
 ## 一、边界与已确认结论
 
@@ -23,7 +23,7 @@
 
 | 编号 | 方向 | 优先级 | 预期收益 | 主要位置 | 风险/前置 | 状态 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| PERF-1 | 复用 spawn 进程池，消除每任务/每阶段重启 | **P1** | 消除多阶段/多标的重复启动与 import 开销；减少 spawn 风暴 | `strategy_discovery/service.py`、`condition_research/parallel.py`、`individual_research/parallel_validation.py`、`strategy_discovery/replay_service.py` | 中：快照临时目录生命周期、BrokenProcessPool 隔离、预算租约 | 部分完成（`da5260b`）。同快照复用有收益，跨任务待验证 |
+| PERF-1 | 复用 spawn 进程池，消除每任务/每阶段重启 | **P1** | 消除多阶段/多标的重复启动与 import 开销；减少 spawn 风暴 | `strategy_discovery/service.py`、`condition_research/parallel.py`、`individual_research/parallel_validation.py`、`strategy_discovery/replay_service.py` | 中：快照临时目录生命周期、BrokenProcessPool 隔离、预算租约 | 部分完成（`da5260b`）。策略池同股风控池复用已验证收益，待开发 |
 | PERF-2 | 压掉寻优/规则对路径的每候选固定开销 | **P1** | 直接缩短单个候选评估与规则对验证的墙钟 | `strategy_discovery/service.py:_evaluate_candidate`、`portfolio_backtest/report.py:_build_search_summary`、`snapshot.py` | 中：指标口径必须与 `PerformanceAnalyzer` 差分对拍 | 已实测。数组指标原型已撤销，其余候选开销暂缓 |
 | PERF-3 | PostgreSQL 批量读写路径 | **P1/P2** | 全市场快照读取与指标缓存批量读的 I/O 与 Python 对象化开销 | `market_data/postgres_state.py`、`store_bars.py`、`store_indicator_cache.py` | 中低：可用 `EXPLAIN (ANALYZE, BUFFERS)` 与大数据量 fixture 验证 | 部分完成。指定标的预热、批量日线 COPY（`992f078`）已落地，缓存索引待评估 |
 | PERF-4 | 快照与指标构建热点 | **P2** | 缩短首次构建/缓存未命中时的 `snapshot_seconds` 与 `indicator_compute_seconds` | `strategy_discovery/snapshot.py`、`indicators/precompute.py`、`portfolio_backtest/context.py` | 低：输出必须与现快照逐值一致 | 已实测。暂缓，先量全市场峰值内存 |
@@ -46,6 +46,27 @@
 **追加实验**：使用策略发现的真实 worker 入口，4 个进程先后运行 3 批、每批 8 个候选，
 共用同一份 48 标的只读快照。每批重建池与复用池的墙钟中位数为 **3.649 秒 → 1.237 秒**，
 候选指标和交易指纹一致。跨 DSN、快照替换及失效、回退和进程预算仍待验证。
+
+**策略池增量实测**：通过 `MarketStrategyPoolService.run(mode="full")` 跑手动增量，
+临时 PostgreSQL 内有 4 个合成标的，每个 1,450 根日线。2 个结果未到期直接复用，
+2 个进入重研。一只运行 6 组风控寻优，另一只运行 10 组。单标的外层并发，
+每组最多 1,000 trials，风控评估预算为 2 个进程。下面是同一队列各运行一次的结果。
+
+| 方案 | 整轮墙钟 | 两只股票风控寻优合计 | 风控进程池创建次数 |
+| :--- | ---: | ---: | ---: |
+| 当前实现 | 49.16 s | 42.98 s | 16 |
+| 仅同股复用进程池 | 35.20 s | 28.60 s | 2 |
+| 仅额外复用快照底座 | 49.57 s | 43.39 s | 16 |
+| 两者叠加 | 35.78 s | 29.10 s | 2 |
+
+四组的 16 次寻优榜单、指标、交易指纹、快照数组和最终入池候选一致。抽取 4 个候选
+按其验证窗口跑普通回测，成交指纹、总收益、年化收益、夏普、最大回撤和成交笔数一致。
+基线的 16 组风控寻优已共用两份快照，每只股票一份。16 组增量请求的必选买卖条件均为空。
+同一只股票切换规则组时仍命中快照缓存，因此暂缓这条路径的快照拆分。
+
+优先开发一次个股研究内、同一快照路径下的评估进程池复用。合并前补测外层多标的并发
+的预算公平性与进程树峰值 RSS，并覆盖快照失效、取消和进程异常退出。本次峰值内存、
+生产全市场耗时和多标的并发尚未测量。
 
 **现状与问题**
 
