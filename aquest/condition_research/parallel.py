@@ -12,17 +12,21 @@ never needs the pooled sample set.
 from __future__ import annotations
 
 import multiprocessing
-from collections.abc import Iterator, Mapping
-from concurrent.futures import ProcessPoolExecutor
+import pickle
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from concurrent.futures import Future, ProcessPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date
-from typing import Literal, Protocol, cast
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Literal, Protocol, TypeVar, cast
 
 from aquest.backtest.service import BacktestMarketDataAdapter, BacktestService
 from aquest.condition_research.models import ConditionResearchConfig
 from aquest.condition_research.samples import MiningSamples
 from aquest.market_data.adapter import StoreMarketDataAdapter
+from aquest.market_data.models import StockRef
 from aquest.market_data.store import MarketDataStore
 from aquest.screening.models import ScreenCondition
 
@@ -113,7 +117,7 @@ def init_local_worker(service: BacktestService, payload: object) -> None:
     _STATE["payload"] = payload
 
 
-def init_research_worker(adapter_kind: str, database_path: str, payload: object) -> None:
+def init_research_worker(adapter_kind: str, database_path: str) -> None:
     """Process-pool initializer: build one read-only pipeline per worker.
 
     刻意不接持久化指标缓存。两次实测（4 worker、真实全市场库）都更慢：连接复用前
@@ -124,7 +128,6 @@ def init_research_worker(adapter_kind: str, database_path: str, payload: object)
     _STATE["service"] = BacktestService(
         adapter=cast(BacktestMarketDataAdapter, _build_adapter(adapter_kind, database_path))
     )
-    _STATE["payload"] = payload
 
 
 def worker_service() -> BacktestService:
@@ -152,25 +155,59 @@ def adapter_worker_target(adapter: object) -> tuple[AdapterKind, str] | None:
     return None
 
 
+OutcomeT = TypeVar("OutcomeT")
+
+
+def _run_phase_task(
+    payload_path: Path, task: Callable[[StockRef], OutcomeT], ref: StockRef
+) -> OutcomeT:
+    # The file lives in a private directory owned by this run. Each worker
+    # reads it once per phase, even when it processes many stocks.
+    if _STATE.get("payload_path") != payload_path:
+        with payload_path.open("rb") as stream:
+            _STATE["payload"] = pickle.load(stream)
+        _STATE["payload_path"] = payload_path
+    return task(ref)
+
+
+class ResearchExecutor:
+    def __init__(self, executor: ProcessPoolExecutor, directory: Path) -> None:
+        self._executor = executor
+        self._directory = directory
+        self._phase = 0
+
+    @contextmanager
+    def submit_phase(
+        self, payload: object, task: Callable[[StockRef], OutcomeT], refs: Sequence[StockRef]
+    ) -> Iterator[set[Future[OutcomeT]]]:
+        self._phase += 1
+        path = self._directory / f"{self._phase}.pickle"
+        with path.open("wb") as stream:
+            pickle.dump(payload, stream, protocol=pickle.HIGHEST_PROTOCOL)
+        yield {self._executor.submit(_run_phase_task, path, task, ref) for ref in refs}
+        # On failure the run shuts down the pool before deleting the directory,
+        # so already queued tasks can still open the phase payload.
+        path.unlink()
+
+
 @contextmanager
 def research_executor(
     plan: WorkerPlanLike,
     adapter_kind: str,
     database_path: str,
-    payload: object,
-) -> Iterator[ProcessPoolExecutor]:
-    """Open a spawn pool whose workers share one phase payload."""
-
-    executor = ProcessPoolExecutor(
-        max_workers=plan.selected_workers,
-        mp_context=multiprocessing.get_context("spawn"),
-        initializer=init_research_worker,
-        initargs=(adapter_kind, database_path, payload),
-    )
-    try:
-        yield executor
-    finally:
-        executor.shutdown(wait=True, cancel_futures=True)
+) -> Iterator[ResearchExecutor]:
+    """Keep a spawn pool and its phase data alive for one research run."""
+    with TemporaryDirectory(prefix="aquest-condition-") as directory:
+        executor = ProcessPoolExecutor(
+            max_workers=plan.selected_workers,
+            mp_context=multiprocessing.get_context("spawn"),
+            initializer=init_research_worker,
+            initargs=(adapter_kind, database_path),
+        )
+        try:
+            yield ResearchExecutor(executor, Path(directory))
+        finally:
+            executor.shutdown(wait=True, cancel_futures=True)
 
 
 def _build_adapter(adapter_kind: str, database_path: str) -> StoreMarketDataAdapter:

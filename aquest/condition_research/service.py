@@ -167,6 +167,20 @@ class ConditionResearchService:
         refs = self._list_stock_refs(config)
         if not refs:
             raise ValueError("所选市场没有可用于研究的本地股票行情")
+        plan = self._plan_for(refs, config)
+        if self._parallel_target is not None and plan.selected_workers > 1:
+            with parallel.research_executor(plan, *self._parallel_target) as executor:
+                return self._run(config, refs, progress_callback, cancel_check, executor)
+        return self._run(config, refs, progress_callback, cancel_check, None)
+
+    def _run(
+        self,
+        config: ConditionResearchConfig,
+        refs: Sequence[StockRef],
+        progress_callback: ProgressCallback | None,
+        cancel_check: CancelCheck | None,
+        executor: parallel.ResearchExecutor | None,
+    ) -> dict[str, object]:
         read_trading_dates = getattr(self._store, "read_completed_trading_dates", None)
         calendar_source = "completed_default_basis_bars"
         if not callable(read_trading_dates):
@@ -181,7 +195,6 @@ class ConditionResearchService:
             trading_dates=trading_dates,
         )
         feature_ids = self._feature_ids(config)
-        plan = self._plan_for(refs, config)
         # 滚动复验：留出段再切几段逐个回放。每多一个窗口就多一轮逐股回放，
         # 进度条的总量要跟着涨，否则后半程进度会卡在不动。
         rolling_windows = (
@@ -222,7 +235,7 @@ class ConditionResearchService:
             progress_offset=0,
             work_total=work_total,
             phase_label="挖掘盈利/亏损样本特征",
-            plan=plan,
+            executor=executor,
         ):
             if train_outcome.failure is not None:
                 failures[train_outcome.failure] += 1
@@ -278,7 +291,7 @@ class ConditionResearchService:
                 progress_offset=len(refs),
                 work_total=work_total,
                 phase_label="计算基础规则验证结果",
-                plan=plan,
+                executor=executor,
             ):
                 if validation_outcome.failure is not None:
                     failures[validation_outcome.failure] += 1
@@ -300,7 +313,7 @@ class ConditionResearchService:
                 progress_offset=len(refs) * 2,
                 work_total=work_total,
                 phase_label="计算基础规则留出结果",
-                plan=plan,
+                executor=executor,
             ):
                 if holdout_outcome.failure is not None:
                     failures[holdout_outcome.failure] += 1
@@ -350,7 +363,7 @@ class ConditionResearchService:
             progress_offset=len(refs),
             work_total=work_total,
             phase_label="验证候选条件",
-            plan=plan,
+            executor=executor,
         ):
             if validation_outcome.failure is not None:
                 failures[validation_outcome.failure] += 1
@@ -444,7 +457,7 @@ class ConditionResearchService:
             progress_offset=len(refs) * 2,
             work_total=work_total,
             phase_label="复验最终留出期",
-            plan=plan,
+            executor=executor,
         ):
             if holdout_outcome.failure is not None:
                 failures[holdout_outcome.failure] += 1
@@ -499,7 +512,7 @@ class ConditionResearchService:
                 failures=failures,
                 progress_callback=progress_callback,
                 cancel_check=cancel_check,
-                plan=plan,
+                executor=executor,
                 work_total=work_total,
             )
 
@@ -620,7 +633,7 @@ class ConditionResearchService:
         failures: Counter[str],
         progress_callback: ProgressCallback | None,
         cancel_check: CancelCheck | None,
-        plan: ResearchResourceEstimate,
+        executor: parallel.ResearchExecutor | None,
         work_total: int,
     ) -> list[dict[str, object]]:
         """Replay the same candidates on each slice of the holdout window.
@@ -651,7 +664,7 @@ class ConditionResearchService:
                 progress_offset=len(refs) * (3 + index),
                 work_total=work_total,
                 phase_label=f"复验第 {index + 1}/{len(windows)} 个窗口",
-                plan=plan,
+                executor=executor,
             ):
                 if outcome.failure is not None:
                     failures[outcome.failure] += 1
@@ -805,7 +818,7 @@ class ConditionResearchService:
         progress_offset: int,
         work_total: int,
         phase_label: str,
-        plan: ResearchResourceEstimate,
+        executor: parallel.ResearchExecutor | None,
     ) -> list[OutcomeT]:
         """Run one per-stock phase, in worker processes when parallel is enabled.
 
@@ -815,7 +828,7 @@ class ConditionResearchService:
 
         order = {_symbol_key(ref): index for index, ref in enumerate(refs)}
         outcomes: list[OutcomeT] = []
-        if self._parallel_target is None or plan.selected_workers <= 1:
+        if executor is None:
             parallel.init_local_worker(self._backtest_service, payload)
             for index, ref in enumerate(refs):
                 self._raise_if_cancelled(cancel_check)
@@ -829,13 +842,9 @@ class ConditionResearchService:
                     len(refs),
                 )
         else:
-            adapter_kind, database_path = self._parallel_target
             try:
-                with parallel.research_executor(
-                    plan, adapter_kind, database_path, payload
-                ) as executor:
-                    futures = {executor.submit(task, ref): ref for ref in refs}
-                    pending = set(futures)
+                self._raise_if_cancelled(cancel_check)
+                with executor.submit_phase(payload, task, refs) as pending:
                     completed = 0
                     while pending:
                         if cancel_check is not None and cancel_check():

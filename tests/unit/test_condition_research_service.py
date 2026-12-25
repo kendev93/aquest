@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from dataclasses import replace
 from datetime import date, datetime
 from pathlib import Path
@@ -11,6 +12,7 @@ import pytest
 from aquest.backtest.models import BacktestReport
 from aquest.condition_research.mining import DuplicateCondition, MinedCondition
 from aquest.condition_research.models import ConditionResearchConfig
+from aquest.condition_research.parallel import research_executor, worker_payload
 from aquest.condition_research.reporting import (
     _daily_hits,
     _resolved_ranking,
@@ -25,9 +27,30 @@ from aquest.condition_research.service import (
 )
 from aquest.condition_research.worker_tasks import _backtest_config, _compact_report
 from aquest.market_data.models import StockRef
+from aquest.market_data.store import MarketDataStore
 from aquest.screening.jobs import TaskUserError
 from aquest.screening.models import ScreenCondition
 from aquest.screening.rules import RuleGroup
+
+
+def _phase_observation(ref: StockRef) -> tuple[int, str, object]:
+    return os.getpid(), ref.code, worker_payload()
+
+
+def test_spawn_worker_reuses_process_and_loads_each_phase_payload(tmp_path: Path) -> None:
+    store = MarketDataStore(tmp_path / "market-db")
+    plan = SimpleNamespace(selected_workers=1)
+    refs = [StockRef("SH", code, tmp_path) for code in ("600000", "600001")]
+    observations = []
+    with research_executor(plan, "postgres", str(store.database_path)) as executor:
+        for payload in ("train", {"phase": "holdout"}, "train"):
+            with executor.submit_phase(payload, _phase_observation, refs) as futures:
+                rows = [future.result(timeout=30) for future in futures]
+            assert {code for _, code, _ in rows} == {"600000", "600001"}
+            assert all(actual == payload for _, _, actual in rows)
+            observations.extend(pid for pid, _, _ in rows)
+    assert len(set(observations)) == 1
+    assert observations[0] != os.getpid()
 
 
 def test_holdout_empty_or_unavailable_calendar_is_not_reported_as_success() -> None:
