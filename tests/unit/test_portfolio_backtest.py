@@ -520,6 +520,10 @@ class _CountingReadAdapter(FakeAdapter):
     def __init__(self) -> None:
         super().__init__()
         self.read_calls = 0
+        self.snapshot_token = object()
+
+    def stock_read_snapshot_token(self, ref: StockRef) -> object:
+        return self.snapshot_token
 
     def read_stock(self, ref: StockRef) -> pd.DataFrame:
         self.read_calls += 1
@@ -540,6 +544,58 @@ def test_context_dates_preserve_local_day_across_utc_boundary() -> None:
     )
 
     assert base.dates.tolist() == [19691231, 19700101, 19700102]
+
+
+@pytest.mark.parametrize("append", [False, True])
+def test_unpinned_context_reads_revised_stock_on_next_run(append: bool) -> None:
+    adapter = FakeAdapter()
+    service = PortfolioBacktestService(adapter=adapter)
+    ref = adapter.stock_ref("/tmp/vipdoc", "SH", "600000")
+    settings = config(end_date=date(2024, 1, 6))
+    before = service.run_stock(ref, settings)
+    prices = [10, 11, 12, 13, 14, 15, 30] if append else [10, 11, 12, 13, 14, 25]
+    adapter.frames[ref.code] = stock_frame(prices)
+    if append:
+        settings = config(end_date=date(2024, 1, 7))
+    updated = service.run_stock(ref, settings)
+    fresh = PortfolioBacktestService(adapter=adapter).run_stock(ref, settings)
+
+    assert updated.data_fingerprint != before.data_fingerprint
+    assert updated.to_dict() == fresh.to_dict()
+
+
+def test_clearing_pinned_stock_snapshot_invalidates_cached_context(tmp_path: Path) -> None:
+    from aquest.market_data.adapter import StoreMarketDataAdapter
+    from aquest.market_data.store import MarketDataStore
+
+    store = MarketDataStore(tmp_path / "market")
+    adapter = StoreMarketDataAdapter(store, cache_stock_reads=True)
+    service = PortfolioBacktestService(adapter=adapter)
+    store.replace_local_bars(
+        "SH",
+        "600000",
+        "stock",
+        stock_frame([10, 11, 12, 13, 14, 15]).assign(bar_status="completed"),
+    )
+    ref = adapter.stock_ref("", "SH", "600000")
+    settings = config()
+    initial = service.run_stock(ref, settings)
+
+    store.replace_local_bars(
+        "SH",
+        "600000",
+        "stock",
+        stock_frame([10, 11, 12, 13, 14, 25]).assign(bar_status="completed"),
+    )
+    assert service.run_stock(ref, settings).data_fingerprint == initial.data_fingerprint
+    adapter.clear_thread_stock_cache()
+
+    updated = service.run_stock(ref, settings)
+    assert updated.data_fingerprint != initial.data_fingerprint
+    assert (
+        updated.to_dict()
+        == PortfolioBacktestService(adapter=adapter).run_stock(ref, settings).to_dict()
+    )
 
 
 def test_context_base_cache_hits_within_same_window() -> None:
@@ -601,7 +657,7 @@ def test_prepared_stock_cache_reused_across_windows() -> None:
 
 
 def test_context_base_cache_evicts_oldest_entries() -> None:
-    adapter = FakeAdapter()
+    adapter = _CountingReadAdapter()
     service = PortfolioBacktestService(adapter=adapter)
     ref = adapter.stock_ref("/tmp/vipdoc", "SH", "600000")
 

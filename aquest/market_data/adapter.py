@@ -186,8 +186,9 @@ class StoreMarketDataAdapter:
 
     def read_stock(self, ref: StockRef) -> pd.DataFrame:
         key = (ref.market, ref.code)
-        cached_key = getattr(self._stock_read_cache, "key", None)
-        cached_frame = getattr(self._stock_read_cache, "frame", None)
+        cache = self._stock_read_cache
+        cached_key = getattr(cache, "key", None)
+        cached_frame = getattr(cache, "frame", None)
         if self._cache_stock_reads and cached_key == key and isinstance(cached_frame, pd.DataFrame):
             return cached_frame.copy(deep=True)
 
@@ -195,9 +196,18 @@ class StoreMarketDataAdapter:
         if self._cache_stock_reads:
             # Keep one immutable full-history frame per calling thread. Research
             # stages reuse it, while different tickers never share mutable frames.
-            self._stock_read_cache.key = key
-            self._stock_read_cache.frame = frame.copy(deep=True)
+            cache.key = key
+            cache.frame = frame.copy(deep=True)
+            cache.token = object()
         return frame
+
+    def stock_read_snapshot_token(self, ref: StockRef) -> object | None:
+        """Identify the pinned frame, or return None for fresh reads."""
+        if not self._cache_stock_reads:
+            return None
+        if getattr(self._stock_read_cache, "key", None) != (ref.market, ref.code):
+            self.read_stock(ref)
+        return getattr(self._stock_read_cache, "token", None)
 
     def clear_thread_stock_cache(self) -> None:
         """Forget the prior ticker snapshot before starting another research run.

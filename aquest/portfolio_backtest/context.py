@@ -369,15 +369,9 @@ class PortfolioContextMixin(_PortfolioServiceState):
         frame: pd.DataFrame | None,
         atr_period: int,
     ) -> _ContextBase:
-        """取规则无关底座；同股同窗口同 ATR 周期命中缓存，公司行动变化时自然重建。
-
-        缓存键里带公司行动的 repr：``run_stock`` 每次顶层调用都会刷新行动缓存并
-        重新查询（「每次运行都能看到最新除权价」是既有契约），行动变了键就变，
-        底座随之重建——脏数据进不了缓存，缓存因此不需要主动失效。行情帧本身在
-        适配器线程缓存里本来就是整个研究期间一份，底座复用不引入新的失效面。
-        """
-
+        """Reuse a context only for a pinned stock snapshot and matching window."""
         actions = self._corporate_actions(ref)
+        snapshot = self._stock_read_snapshot_token(ref) if frame is None else None
         key = (
             ref.market,
             ref.code,
@@ -385,8 +379,9 @@ class PortfolioContextMixin(_PortfolioServiceState):
             config.end_date,
             atr_period,
             repr(actions),
+            snapshot,
         )
-        use_cache = frame is None
+        use_cache = snapshot is not None
         cache: OrderedDict[tuple[object, ...], _ContextBase] | None = None
         if use_cache:
             with _CONTEXT_BASE_CACHE_LOCK:
@@ -406,29 +401,33 @@ class PortfolioContextMixin(_PortfolioServiceState):
                     cache.popitem(last=False)
         return base
 
+    def _stock_read_snapshot_token(self, ref: StockRef) -> object | None:
+        getter = getattr(self._adapter, "stock_read_snapshot_token", None)
+        return getter(ref) if callable(getter) else None
+
     def _prepared_stock(
         self,
         ref: StockRef,
         actions: tuple[CorporateAction, ...],
         atr_period: int,
     ) -> _PreparedStock:
-        """按标的缓存与窗口无关的行情预处理结果。
-
-        缓存键带公司行动 repr：行情或事件变化时自然重建，和 ``_context_base``
-        的失效口径一致。仅用于适配器整段行情路径（``frame is None``）。
-        """
-
-        key = (ref.market, ref.code, repr(actions), atr_period)
-        with _PREPARED_STOCK_CACHE_LOCK:
-            cache = getattr(self, "_prepared_stock_cache", None)
-            if cache is None:
-                cache = OrderedDict()
-                self._prepared_stock_cache = cache
-            cached: _PreparedStock | None = cache.get(key)
-            if cached is not None:
-                cache.move_to_end(key)
-                return cached
+        """Cache window-independent preprocessing for pinned market data only."""
+        snapshot = self._stock_read_snapshot_token(ref)
+        key = (ref.market, ref.code, repr(actions), atr_period, snapshot)
+        cache: OrderedDict[tuple[object, ...], _PreparedStock] | None = None
+        if snapshot is not None:
+            with _PREPARED_STOCK_CACHE_LOCK:
+                cache = getattr(self, "_prepared_stock_cache", None)
+                if cache is None:
+                    cache = OrderedDict()
+                    self._prepared_stock_cache = cache
+                cached = cache.get(key)
+                if cached is not None:
+                    cache.move_to_end(key)
+                    return cached
         prepared = self._prepare_frame(self._adapter.read_stock(ref))
+        if self._indicator_cache is not None:
+            self._indicator_cache.refresh_revisions(((ref.market, ref.code),))
         if prepared.empty:
             raise ValueError("数据为空")
         metric_frame = mark_adjusted(prepared, actions) if actions else prepared
@@ -438,11 +437,12 @@ class PortfolioContextMixin(_PortfolioServiceState):
             data_fingerprint=frame_fingerprint(metric_frame),
             atrs=_atr_series(prepared, atr_period),
         )
-        with _PREPARED_STOCK_CACHE_LOCK:
-            cache[key] = stock
-            cache.move_to_end(key)
-            while len(cache) > _PREPARED_STOCK_CACHE_SIZE:
-                cache.popitem(last=False)
+        if cache is not None:
+            with _PREPARED_STOCK_CACHE_LOCK:
+                cache[key] = stock
+                cache.move_to_end(key)
+                while len(cache) > _PREPARED_STOCK_CACHE_SIZE:
+                    cache.popitem(last=False)
         return stock
 
     def _build_context_base(
