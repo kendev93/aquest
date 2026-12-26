@@ -51,7 +51,8 @@ def encode_snapshot(snapshot: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
     （2026-10-30 实测写库等待 818 秒）。
     """
 
-    blob = zlib.compress(dumps(snapshot).encode())
+    # Keep the zlib format while trading some payload size for less encoding work.
+    blob = zlib.compress(dumps(snapshot).encode(), level=1)
     return base64.b64encode(blob).decode("ascii"), dict(snapshot["summary"])
 
 
