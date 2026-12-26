@@ -765,27 +765,28 @@ class IndividualStockResearchService:
         ):
             from .parallel_validation import RulePairJob, config_payload, evaluate_rule_pairs
 
+            if not pairs:
+                return
+            _, first_buy, first_sell = pairs[0]
+            buy_rule = cast(RuleGroup, first_buy["rule"])
+            sell_rule = cast(RuleGroup, first_sell["rule"])
+
             def jobs() -> Iterator[RulePairJob]:
                 for _pair_id, buy, sell in pairs:
-                    buy_rule = cast(RuleGroup, buy["rule"])
-                    sell_rule = cast(RuleGroup, sell["rule"])
-                    yield (
-                        ref,
-                        config_payload(
-                            _portfolio_config(
-                                config, buy_rule, sell_rule, train["start"], train["end"]
-                            )
-                        ),
-                        config_payload(
-                            _portfolio_config(
-                                config, buy_rule, sell_rule, validation["start"], validation["end"]
-                            )
-                        ),
-                    )
+                    yield cast(RuleGroup, buy["rule"]), cast(RuleGroup, sell["rule"])
 
             yield from evaluate_rule_pairs(
                 self._validation_database_path,
                 jobs(),
+                ref=ref,
+                train_payload=config_payload(
+                    _portfolio_config(config, buy_rule, sell_rule, train["start"], train["end"])
+                ),
+                validation_payload=config_payload(
+                    _portfolio_config(
+                        config, buy_rule, sell_rule, validation["start"], validation["end"]
+                    )
+                ),
                 budget=self._evaluation_worker_budget,
                 requested_workers=self._validation_workers,
                 abort_check=abort_check,

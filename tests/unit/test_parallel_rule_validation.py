@@ -30,7 +30,14 @@ def test_rule_validation_limits_pending_work_and_closing_refunds_capacity(monkey
     )
     budget = EvaluationWorkerBudget(2)
     results = evaluate_rule_pairs(
-        "unused", iter([("ref", {}, {})] * 10), budget=budget, requested_workers=8, abort_check=None
+        "unused",
+        iter([(None, None)] * 10),
+        ref="ref",
+        train_payload={},
+        validation_payload={},
+        budget=budget,
+        requested_workers=8,
+        abort_check=None,
     )
     assert next(results) == ({"result": "first"}, {})
     assert len(submitted) == 2
@@ -70,7 +77,10 @@ def test_rule_validation_cancellation_refunds_capacity(monkeypatch) -> None:
         list(
             evaluate_rule_pairs(
                 "unused",
-                iter([("ref", {}, {})] * 10),
+                iter([(None, None)] * 10),
+                ref="ref",
+                train_payload={},
+                validation_payload={},
                 budget=budget,
                 requested_workers=2,
                 abort_check=cancelled,
