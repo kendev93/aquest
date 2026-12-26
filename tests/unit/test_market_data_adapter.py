@@ -145,6 +145,43 @@ def _register_without_bars(store: MarketDataStore, market: str, code: str) -> No
         )
 
 
+def test_adapter_presence_scan_returns_window_dates_and_present_symbols(tmp_path: Path) -> None:
+    store = MarketDataStore(tmp_path / "presence-db")
+    store.replace_local_bars("SH", "600000", "stock", _frame())
+    store.replace_local_bars(
+        "SZ",
+        "000001",
+        "stock",
+        pd.DataFrame(
+            {
+                "date": [pd.Timestamp("2024-01-04")],
+                "open": [12.0],
+                "high": [12.0],
+                "low": [12.0],
+                "close": [12.0],
+                "volume": [1000.0],
+                "amount": [12000.0],
+                "bar_status": ["completed"],
+            }
+        ),
+    )
+    adapter = StoreMarketDataAdapter(store)
+    refs = adapter.list_stock_refs("/unused", "all")
+
+    dates, present = adapter.read_many_bar_presence(
+        refs, start_date=date(2024, 1, 3), end_date=date(2024, 1, 4)
+    )
+
+    assert dates == [date(2024, 1, 3), date(2024, 1, 4)]
+    assert present == [("SH", "600000"), ("SZ", "000001")]
+    # 窗口只到 1 月 3 日时，后一只票还没有行情，不该出现在标的集合里。
+    dates_only, present_only = adapter.read_many_bar_presence(
+        refs, start_date=date(2024, 1, 3), end_date=date(2024, 1, 3)
+    )
+    assert dates_only == [date(2024, 1, 3)]
+    assert present_only == [("SH", "600000")]
+
+
 def test_postgres_adapter_skips_instruments_without_bars(tmp_path: Path) -> None:
     """A catalog-only row cannot be backtested, so it must not reach the pool."""
 

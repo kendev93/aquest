@@ -311,6 +311,21 @@ class MarketDataStore(_StoreBase):
     def latest_market_trading_date(self, on_or_before: date) -> date | None:
         return self._bars.latest_market_trading_date(on_or_before)
 
+    def read_many_bar_presence(
+        self,
+        instruments: Iterable[InstrumentRef | StockRef] | None = None,
+        *,
+        start_date: date | None = None,
+        end_date: date | None = None,
+        include_provisional: bool = False,
+    ) -> tuple[list[date], list[tuple[str, str]]]:
+        return self._bars.read_many_bar_presence(
+            instruments,
+            start_date=start_date,
+            end_date=end_date,
+            include_provisional=include_provisional,
+        )
+
     def count_many_bars(
         self,
         instruments: Iterable[InstrumentRef | StockRef] | None = None,

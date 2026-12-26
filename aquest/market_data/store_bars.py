@@ -2089,6 +2089,81 @@ class BarsStore:
                 connection.unregister("_requested_symbols")
         return int(row[0]) if row and row[0] is not None else 0
 
+    def read_many_bar_presence(
+        self,
+        instruments: Iterable[InstrumentRef | StockRef] | None = None,
+        *,
+        start_date: date | None = None,
+        end_date: date | None = None,
+        include_provisional: bool = False,
+    ) -> tuple[list[date], list[tuple[str, str]]]:
+        """窗口内至少有一根日线的交易日与标的列表（不读价量列）。
+
+        因子检验与波段研究的第一遍扫描只需要日历轴和有行情的标的集合，不关心
+        开高低收。按批读回完整日线再收集日期，全市场三年要搬三百多万行；这里用
+        一次 GROUPING SETS 聚合只回日期和标的，口径与 ``read_many_bars`` 一致。
+
+        Args:
+            instruments: 限定标的范围；``None`` 表示全市场。
+            start_date: 窗口起始日（含）。
+            end_date: 窗口结束日（含）。
+            include_provisional: 是否把未收盘的临时 bar 也算进来。
+
+        Returns:
+            ``(dates, symbols)``：升序排列的交易日列表，以及按
+            ``(market, code)`` 排序的有行情标的列表。
+        """
+
+        requested = None if instruments is None else list(instruments)
+        symbols = requested or []
+        if requested is not None and not symbols:
+            return [], []
+        conditions: list[str] = ["bars.price_basis = ?"]
+        parameters: list[object] = [DEFAULT_PRICE_BASIS]
+        if start_date is not None:
+            conditions.append("bars.trade_date >= ?")
+            parameters.append(start_date)
+        if end_date is not None:
+            conditions.append("bars.trade_date <= ?")
+            parameters.append(end_date)
+        if not include_provisional:
+            conditions.append("bars.bar_status = 'completed'")
+        join_clause = ""
+        if symbols:
+            symbol_frame = pd.DataFrame(
+                [{"market": item.market, "code": item.code} for item in symbols]
+            ).drop_duplicates()
+            join_clause = (
+                " INNER JOIN _requested_symbols AS requested"
+                " ON bars.market = requested.market AND bars.code = requested.code"
+            )
+        query = (
+            "SELECT bars.trade_date, bars.market, bars.code FROM daily_bars AS bars"
+            f"{join_clause} WHERE {' AND '.join(conditions)} "
+            "GROUP BY GROUPING SETS ((bars.trade_date), (bars.market, bars.code))"
+        )
+        with self._store.read_session() as connection:
+            if symbols:
+                connection.register("_requested_symbols", symbol_frame)
+            try:
+                rows = connection.execute(query, parameters).fetchall()
+            finally:
+                if symbols:
+                    connection.unregister("_requested_symbols")
+        dates: set[date] = set()
+        present: set[tuple[str, str]] = set()
+        for trade_date, market, code in rows:
+            if trade_date is not None:
+                if isinstance(trade_date, datetime):
+                    dates.add(trade_date.date())
+                elif isinstance(trade_date, date):
+                    dates.add(trade_date)
+                else:
+                    dates.add(date.fromisoformat(str(trade_date)[:10]))
+            elif market is not None and code is not None:
+                present.add((str(market), str(code)))
+        return sorted(dates), sorted(present)
+
     def count_bars_before(
         self,
         instruments: Iterable[InstrumentRef | StockRef],

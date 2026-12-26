@@ -245,6 +245,17 @@ class StoreMarketDataAdapter:
             warmup_bars=warmup_bars,
         )
 
+    def read_many_bar_presence(
+        self,
+        refs: list[StockRef],
+        *,
+        start_date: date | None = None,
+        end_date: date | None = None,
+    ) -> tuple[list[date], list[tuple[str, str]]]:
+        """扫描窗口内有行情的交易日与标的，不读取价量列。"""
+
+        return self._store.read_many_bar_presence(refs, start_date=start_date, end_date=end_date)
+
     def count_many_stocks(
         self,
         refs: list[StockRef],

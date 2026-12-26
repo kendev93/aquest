@@ -148,6 +148,16 @@ def scan_calendar(
 
     seen_days: set[pd.Timestamp] = set()
     rows: dict[str, int] = {}
+    presence = getattr(adapter, "read_many_bar_presence", None)
+    if callable(presence):
+        # 只需要日历轴和「哪些票有行情」，不必把整段 OHLCV 搬进内存。
+        dates, present = presence(refs, start_date=config.start_date, end_date=config.end_date)
+        if progress is not None:
+            progress(len(refs), len(refs))
+        if not dates:
+            return np.array([], dtype="datetime64[ns]"), {}
+        rows = {f"{market}{code}": index for index, (market, code) in enumerate(present)}
+        return np.array(dates, dtype="datetime64[ns]"), rows
     total = len(refs)
     for offset in range(0, total, config.batch_size):
         batch = refs[offset : offset + config.batch_size]
