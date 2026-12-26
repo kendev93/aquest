@@ -1784,6 +1784,23 @@ class BarsStore:
         with self._store.read_session() as connection:
             return self._corporate_actions_frame(connection.execute(query, parameters).df())
 
+    def read_all_corporate_actions(self) -> pd.DataFrame:
+        """读取事件表全部事件。
+
+        全市场观察路径（股票组、模拟盘持仓基准）按标的拆批拼 OR 条件查询时，
+        五千多只标的会拆成十几次查询；事件表本身只有几万行，整表一次取回更快，
+        也避免把构造大量 InstrumentRef 的时间算进每次请求。
+        """
+
+        with self._store.read_session() as connection:
+            return self._corporate_actions_frame(
+                connection.execute(
+                    "SELECT market, code, ex_date, share_ratio, cash_per_share, factor_ratio, "
+                    "action_type, source, provider, imported_at FROM corporate_actions "
+                    "ORDER BY market, code, ex_date"
+                ).df()
+            )
+
     @staticmethod
     def _corporate_actions_frame(frame: pd.DataFrame) -> pd.DataFrame:
         """规范化事件表查询结果。

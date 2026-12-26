@@ -185,6 +185,31 @@ def test_member_spread_reports_the_distribution() -> None:
     assert spread.worst is not None and spread.worst["code"] == "600002"
 
 
+def test_actions_by_key_reads_all_actions_for_large_frames(tmp_path, monkeypatch) -> None:
+    """标的数达到阈值时整表读事件，结果与按标的查询一致。"""
+
+    from aquest.market_data.store import MarketDataStore
+    from aquest.stock_groups import performance as perf
+
+    store = MarketDataStore(tmp_path / "actions-db")
+    action = _dividend_action("SH", "600001", date(2026, 1, 3))
+    store.upsert_corporate_actions([action])
+    frame = pd.DataFrame(
+        {
+            "market": ["SH"],
+            "code": ["600001"],
+            "date": pd.to_datetime(["2026-01-02"]),
+            "close": [10.0],
+        }
+    )
+    monkeypatch.setattr(perf, "_ALL_ACTIONS_MIN_SYMBOLS", 1)
+
+    result = perf.actions_by_key(store, frame)
+
+    assert result["SH:600001"] == (action,)
+    assert len(store.read_all_corporate_actions()) == 1
+
+
 def test_pivot_closes_merges_market_case_and_averages_duplicate_rows() -> None:
     frame = pd.DataFrame(
         {

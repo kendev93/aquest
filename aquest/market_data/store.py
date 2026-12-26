@@ -211,6 +211,11 @@ class MarketDataStore(_StoreBase):
     ) -> pd.DataFrame:
         return self._bars.read_corporate_actions_batch(instruments)
 
+    def read_all_corporate_actions(self) -> pd.DataFrame:
+        """读取事件表全部事件，供全市场观察路径一次取回。"""
+
+        return self._bars.read_all_corporate_actions()
+
     def corporate_actions_version(self) -> str:
         return self._bars.corporate_actions_version()
 

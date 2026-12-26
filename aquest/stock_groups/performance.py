@@ -183,6 +183,9 @@ def pivot_closes(frame: pd.DataFrame) -> pd.DataFrame:
 #: 批量查事件时一次带多少只标的。全市场约 5000 只，一次性拼成 OR 条件会让 SQL
 #: 又长又慢，拆开走反而更快，单批失败也不会拖垮整批。
 _ACTION_BATCH_SIZE: Final = 500
+#: 标的数达到这个量级时改读整张事件表：拆批查询与构造标的引用的固定开销
+#: 会超过整表一次取回（事件表本身只有几万行）。
+_ALL_ACTIONS_MIN_SYMBOLS: Final = 1500
 
 
 def actions_by_key(
@@ -196,17 +199,22 @@ def actions_by_key(
 
     if frame.empty or "market" not in frame.columns or "code" not in frame.columns:
         return {}
-    unique = frame[["market", "code"]].drop_duplicates()
-    refs = [
-        InstrumentRef(
-            market=cast(MarketCode, str(row.market)),
-            code=str(row.code),
-            instrument_type="stock",
-        )
-        for row in unique.itertuples(index=False)
-    ]
     grouped: dict[str, list[CorporateAction]] = {}
     try:
+        all_reader = getattr(store, "read_all_corporate_actions", None)
+        if callable(all_reader) and int(frame["code"].nunique()) >= _ALL_ACTIONS_MIN_SYMBOLS:
+            for action in corporate_actions_from_frame(all_reader()):
+                grouped.setdefault(f"{action.market}:{action.code}", []).append(action)
+            return {key: tuple(value) for key, value in grouped.items()}
+        unique = frame[["market", "code"]].drop_duplicates()
+        refs = [
+            InstrumentRef(
+                market=cast(MarketCode, str(row.market)),
+                code=str(row.code),
+                instrument_type="stock",
+            )
+            for row in unique.itertuples(index=False)
+        ]
         for offset in range(0, len(refs), _ACTION_BATCH_SIZE):
             batch = store.read_corporate_actions_batch(refs[offset : offset + _ACTION_BATCH_SIZE])
             for action in corporate_actions_from_frame(batch):
