@@ -263,7 +263,9 @@ class BacktestHistoryMixin:
         ).fetchall()
         return {str(row[0]): str(row[1]) for row in rows}
 
-    def _persist_summary_repairs(self, repairs: Mapping[str, Mapping[str, object]]) -> None:
+    def _persist_summary_repairs(
+        self, repairs: Mapping[str, tuple[Mapping[str, object], object, object, str]]
+    ) -> None:
         """把老记录重算出的完整摘要一次性回写，后续列表不再解析完整 result。
 
         回写只是派生摘要缓存修复，失败不能影响列表读取，因此这里吞掉异常并记日志。
@@ -276,14 +278,24 @@ class BacktestHistoryMixin:
             with self._store.history_write_connection() as connection:
                 connection.execute("BEGIN")
                 try:
-                    for history_id, summary in repairs.items():
+                    for history_id, (
+                        summary,
+                        old_summary,
+                        old_result,
+                        backtest_type,
+                    ) in repairs.items():
                         connection.execute(
-                            "UPDATE backtest_history SET summary_json = ? WHERE history_id = ?",
+                            "UPDATE backtest_history SET summary_json = ? WHERE history_id = ? "
+                            "AND summary_json IS NOT DISTINCT FROM ? AND result_json = ? "
+                            "AND backtest_type = ?",
                             [
                                 json.dumps(
                                     dict(summary), ensure_ascii=False, separators=(",", ":")
                                 ),
                                 history_id,
+                                old_summary,
+                                old_result,
+                                backtest_type,
                             ],
                         )
                     connection.execute("COMMIT")
@@ -314,7 +326,7 @@ class BacktestHistoryMixin:
             result_payloads = self._history_result_payloads(connection, stale_ids)
             instrument_names = self._history_instrument_names(connection)
         decoded: list[dict[str, object]] = []
-        repairs: dict[str, dict[str, object]] = {}
+        repairs: dict[str, tuple[Mapping[str, object], object, object, str]] = {}
         for row in rows:
             record, repaired = _decode_backtest_history_row_details(
                 row,
@@ -324,7 +336,12 @@ class BacktestHistoryMixin:
             )
             decoded.append(record)
             if repaired is not None:
-                repairs[str(row[0])] = repaired
+                repairs[str(row[0])] = (
+                    repaired,
+                    row[6],
+                    result_payloads.get(str(row[0])),
+                    backtest_type,
+                )
         self._persist_summary_repairs(repairs)
         return decoded
 
@@ -364,7 +381,7 @@ class BacktestHistoryMixin:
             result_payloads = self._history_result_payloads(connection, stale_ids)
             instrument_names = self._history_instrument_names(connection)
         decoded: list[dict[str, object]] = []
-        repairs: dict[str, dict[str, object]] = {}
+        repairs: dict[str, tuple[Mapping[str, object], object, object, str]] = {}
         for row, backtest_type in selected:
             record, repaired = _decode_backtest_history_row_details(
                 row,
@@ -374,7 +391,12 @@ class BacktestHistoryMixin:
             )
             decoded.append(record)
             if repaired is not None:
-                repairs[str(row[0])] = repaired
+                repairs[str(row[0])] = (
+                    repaired,
+                    row[6],
+                    result_payloads.get(str(row[0])),
+                    backtest_type,
+                )
         self._persist_summary_repairs(repairs)
         return decoded
 

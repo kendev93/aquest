@@ -521,3 +521,34 @@ def test_read_backtest_histories_keeps_request_order_and_skips_missing(tmp_path)
     assert [record["history_id"] for record in records] == ["b", "a"]
     assert records[0]["request"] == {"max_positions": 5}
     assert store.read_backtest_histories([]) == []
+
+
+def test_history_summary_repair_does_not_overwrite_a_new_save(tmp_path, monkeypatch) -> None:
+    store = MarketDataStore(tmp_path / "market-db")
+    timestamp = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    options = dict(
+        backtest_type="condition_research", request={}, started_at=timestamp, finished_at=timestamp
+    )
+    store.save_backtest_history(
+        "same-id", result={"candidates": [{"side": "buy", "mining": {"lift": 2}}]}, **options
+    )
+    with store.history_write_connection() as connection:
+        connection.execute(
+            "UPDATE backtest_history SET summary_json = ? WHERE history_id = ?",
+            ['{"processed":1}', "same-id"],
+        )
+
+    original = store._history._persist_summary_repairs
+
+    def save_new_result_before_repair(repairs):
+        assert "same-id" in repairs
+        store.save_backtest_history("same-id", result={"candidates": []}, **options)
+        original(repairs)
+
+    monkeypatch.setattr(store._history, "_persist_summary_repairs", save_new_result_before_repair)
+    store.list_backtest_history("condition_research")
+    with store.history_read_session() as connection:
+        row = connection.execute(
+            "SELECT summary_json FROM backtest_history WHERE history_id = ?", ["same-id"]
+        ).fetchone()
+    assert json.loads(row[0])["candidate_count"] == 0
