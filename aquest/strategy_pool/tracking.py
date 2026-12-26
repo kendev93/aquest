@@ -45,8 +45,8 @@ def account_summary(
     first_equity = str(equity[0]["date"])
     if boundary < first_equity:
         boundary = first_equity
-    prior = [point for point in equity if point["date"] <= boundary]
-    launch_equity = float(prior[-1]["total"]) if prior else initial_cash
+    prior = next((point for point in reversed(equity) if point["date"] <= boundary), None)
+    launch_equity = float(prior["total"]) if prior is not None else initial_cash
     state: dict[str, Any] = next((row for row in reversed(states) if row["date"] <= boundary), {})
     holdings = state.get("holdings", [])
     baseline = launch_equity
@@ -129,7 +129,7 @@ TRACKING_BENCHMARK_CALIBER = "tracking-window-buy-hold-v1"
 
 
 def _full_period_projection(
-    report: Mapping[str, object],
+    report: Mapping[str, object], trades: Sequence[object]
 ) -> tuple[dict[str, object], dict[str, object] | None]:
     """把这一轮回放的绩效与同窗口基准投影成摘要字段。
 
@@ -141,8 +141,7 @@ def _full_period_projection(
     performance = report.get("performance")
     if not isinstance(performance, Mapping):
         return {}, None
-    trades = report.get("trades")
-    closed = count_closed_trades(trades if isinstance(trades, Sequence) else [])
+    closed = count_closed_trades(trades)
     full_period: dict[str, object] = {
         "as_of_date": str(report.get("end_date") or ""),
         "closed_trades": closed,
@@ -405,13 +404,14 @@ def replay_account(
         if context.symbol not in captured.positions and cooldown_until > last_index
         else None
     )
+    # The checkpoint already stores the full series used by the curve and trade APIs.
     report = service._build_report(
-        config, dates, 1, 1, 0, {}, simulation, fingerprint, None, [context]
+        config, dates, 1, 1, 0, {}, simulation, fingerprint, None, [context], include_history=False
     )
     detail = report.to_dict()
     # 绩效与同窗口基准就地从报告投影：这是「当前策略回放到最新收盘」的口径，
     # 每天跟着信号扫描刷新，不再等于研究那一刻冻结的数字。
-    full_period, benchmark = _full_period_projection(detail)
+    full_period, benchmark = _full_period_projection(detail, captured.trades)
     if full_period:
         summary["full_period"] = full_period
     if benchmark is not None:

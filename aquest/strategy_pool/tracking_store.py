@@ -433,6 +433,15 @@ class PoolTrackingStore:
             "WHERE is_current ORDER BY market,code,objective,source", with_candidate=with_candidate
         )
 
+    def current_version_ids(self, market: str, code: str) -> list[str]:
+        with self.store.state_read_session() as connection:
+            rows = connection.execute(
+                "SELECT version_id FROM pool_tracking_versions "
+                "WHERE is_current AND market = ? AND code = ? ORDER BY objective, source",
+                [market, code],
+            ).fetchall()
+        return [str(row[0]) for row in rows]
+
     def versions(
         self,
         market: str,

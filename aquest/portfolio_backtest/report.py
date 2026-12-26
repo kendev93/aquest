@@ -160,6 +160,8 @@ class PortfolioReportMixin(_PortfolioServiceState):
         data_fingerprint: str = "",
         resolved: _ResolvedRefs | None = None,
         benchmark_contexts: Sequence[_StockSeries] | None = None,
+        *,
+        include_history: bool = True,
     ) -> PortfolioBacktestReport:
         equity = cast(list[dict[str, PortfolioJsonValue]], simulation["equity"])
         trades = cast(list[dict[str, PortfolioJsonValue]], simulation["trades"])
@@ -203,14 +205,6 @@ class PortfolioReportMixin(_PortfolioServiceState):
             performance: dict[str, float | None] = {}
             diagnostic = "没有可用于回测的组合净值数据"
         else:
-            peak = equity_frame["total"].cummax()
-            equity_frame["drawdown"] = peak - equity_frame["total"]
-            equity_frame["drawdown_pct"] = np.divide(
-                equity_frame["drawdown"],
-                peak,
-                out=np.zeros(len(equity_frame), dtype=float),
-                where=peak.to_numpy() != 0,
-            )
             analyzer = PerformanceAnalyzer(equity_frame, trade_frame)
             performance = {
                 name: _finite_number(value) for name, value in analyzer.compute().items()
@@ -225,14 +219,24 @@ class PortfolioReportMixin(_PortfolioServiceState):
                 if isinstance(simulation_diagnostic, str) and simulation_diagnostic
                 else analyzer.diagnostic
             )
-        serialized_equity = tuple(
-            {
-                **record,
-                "drawdown": float(equity_frame.iloc[index]["drawdown"]),
-                "drawdown_pct": float(equity_frame.iloc[index]["drawdown_pct"]),
-            }
-            for index, record in enumerate(equity)
-        )
+        serialized_equity: tuple[Mapping[str, PortfolioJsonValue], ...] = ()
+        if include_history and equity:
+            peak = equity_frame["total"].cummax()
+            equity_frame["drawdown"] = peak - equity_frame["total"]
+            equity_frame["drawdown_pct"] = np.divide(
+                equity_frame["drawdown"],
+                peak,
+                out=np.zeros(len(equity_frame), dtype=float),
+                where=peak.to_numpy() != 0,
+            )
+            serialized_equity = tuple(
+                {
+                    **record,
+                    "drawdown": float(equity_frame.iloc[index]["drawdown"]),
+                    "drawdown_pct": float(equity_frame.iloc[index]["drawdown_pct"]),
+                }
+                for index, record in enumerate(equity)
+            )
         return PortfolioBacktestReport(
             universe=config.universe,
             total_candidates=total_candidates,
@@ -250,9 +254,9 @@ class PortfolioReportMixin(_PortfolioServiceState):
             fitness_max_drawdown=config.fitness_max_drawdown,
             performance=performance,
             equity_curve=serialized_equity,
-            trades=tuple(trades),
-            states=tuple(states),
-            ranking_events=tuple(ranking_events),
+            trades=tuple(trades) if include_history else (),
+            states=tuple(states) if include_history else (),
+            ranking_events=tuple(ranking_events) if include_history else (),
             failure_reasons=failure_reasons,
             diagnostic=diagnostic,
             data_fingerprint=data_fingerprint,

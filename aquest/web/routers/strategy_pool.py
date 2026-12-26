@@ -766,11 +766,9 @@ def create_strategy_pool_job(payload: PoolJobRequest, request: Request) -> dict[
                             "deduplicated": True,
                         }
                     }
-            target_ids = [
-                v["version_id"]
-                for v in PoolTrackingStore(_market_store(request)).current_versions()
-                if v["market"] == payload.market and v["code"] == payload.code
-            ]
+            target_ids = PoolTrackingStore(_market_store(request)).current_version_ids(
+                payload.market, payload.code
+            )
         if active_tracking:
             raise HTTPException(status_code=409, detail="已有策略池跟踪任务正在运行")
         job_payload = payload.model_dump(exclude_none=True)

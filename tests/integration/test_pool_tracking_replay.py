@@ -55,6 +55,41 @@ def candidate():
     )
 
 
+def test_tracking_report_omits_history_without_changing_snapshot(tmp_path, monkeypatch):
+    store = MarketDataStore(tmp_path / "market-db")
+    store.replace_local_bars("SH", "600000", "stock", bars(3))
+    adapter = StoreMarketDataAdapter(store)
+    service = PortfolioBacktestService(adapter=adapter)
+    ref = adapter.stock_ref("", "SH", "600000")
+    value = candidate()
+    version = dict(
+        candidate=value,
+        signature=signature(value),
+        created_at="2026-09-01T00:00:00+00:00",
+        launch_data_date="2026-09-02",
+    )
+    initial = replay_account(service, ref, version)
+    store.replace_local_bars("SH", "600000", "stock", bars(4))
+    expected = replay_account(service, ref, version, initial)
+    build_report = service._build_report
+
+    def build_full(*args, **kwargs):
+        assert kwargs["include_history"] is False
+        kwargs["include_history"] = True
+        report = build_report(*args, **kwargs)
+        assert report.equity_curve and report.trades
+        return report
+
+    monkeypatch.setattr(service, "_build_report", build_full)
+    full = replay_account(service, ref, version, initial)
+    assert expected == full
+    assert expected["summary"]["mode"] == "incremental"
+    assert len(expected["checkpoint"]["equity"]) == 4
+    assert (
+        expected["report"].keys().isdisjoint({"equity_curve", "trades", "states", "ranking_events"})
+    )
+
+
 def test_summary_full_period_and_benchmark_follow_the_replay_window(tmp_path):
     """摘要里的全区间指标与基准就是这一轮回放报告的内容，窗口跟着最新 bar 走。
 
