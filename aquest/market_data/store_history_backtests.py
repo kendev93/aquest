@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
 
 from .postgres_state import PostgresStateSession
@@ -17,11 +17,14 @@ from .store_base import (
 from .store_history_common import (
     _BACKTEST_HISTORY_FULL_COLUMNS,
     _BACKTEST_HISTORY_LIST_COLUMNS,
+    _BACKTEST_HISTORY_SUMMARY_VERSION,
+    _BACKTEST_HISTORY_SUMMARY_VERSION_KEY,
     _backtest_history_summary,
     _decode_backtest_history_row,
     _decode_full_backtest_history_row,
     _instrument_name_map,
     _normalize_timestamp,
+    _stored_summary_is_current,
     _validate_backtest_history_type,
 )
 
@@ -66,6 +69,8 @@ class BacktestHistoryMixin:
         request_payload = dict(request)
         result_payload = dict(result)
         summary = _backtest_history_summary(result_payload, backtest_type)
+        # 带上版本标记，列表接口据此直接复用落库摘要，不必再解析完整 result。
+        summary[_BACKTEST_HISTORY_SUMMARY_VERSION_KEY] = _BACKTEST_HISTORY_SUMMARY_VERSION
         with self._store.history_write_connection() as connection:
             connection.execute("BEGIN")
             try:
@@ -228,6 +233,33 @@ class BacktestHistoryMixin:
                 raise
         return removed
 
+    def _history_result_payloads(
+        self,
+        connection: PostgresStateSession,
+        history_ids: Sequence[str],
+    ) -> dict[str, str]:
+        """按需读取老记录的完整 result，用于列表摘要兜底重算。
+
+        Args:
+            connection: 已打开的只读会话。
+            history_ids: 需要重算摘要的历史记录 ID。
+
+        Returns:
+            ``history_id`` 到 ``result_json`` 原文的映射；没有老记录时为空字典。
+        """
+
+        if not history_ids:
+            return {}
+        placeholders = ", ".join("?" for _ in history_ids)
+        rows = connection.execute(
+            f"""
+            SELECT history_id, result_json FROM backtest_history
+            WHERE history_id IN ({placeholders})
+            """,
+            list(history_ids),
+        ).fetchall()
+        return {str(row[0]): str(row[1]) for row in rows}
+
     def list_backtest_history(self, backtest_type: str) -> list[dict[str, object]]:
         """Return recent summaries for one kind of backtest."""
 
@@ -243,8 +275,20 @@ class BacktestHistoryMixin:
                 """,
                 [backtest_type, BACKTEST_HISTORY_LIMIT],
             ).fetchall()
+            stale_ids = [
+                str(row[0]) for row in rows if not _stored_summary_is_current(row[6], backtest_type)
+            ]
+            result_payloads = self._history_result_payloads(connection, stale_ids)
             instrument_names = self._history_instrument_names(connection)
-        return [_decode_backtest_history_row(row, instrument_names, backtest_type) for row in rows]
+        return [
+            _decode_backtest_history_row(
+                row,
+                instrument_names,
+                backtest_type,
+                result_payloads.get(str(row[0])),
+            )
+            for row in rows
+        ]
 
     def list_backtest_history_all(
         self,
@@ -266,16 +310,30 @@ class BacktestHistoryMixin:
                 ORDER BY finished_at DESC, history_id DESC
                 """
             ).fetchall()
+            kept: dict[str, int] = {}
+            selected: list[tuple[tuple[object, ...], str]] = []
+            for row in rows:
+                backtest_type = str(row[1])
+                if kept.get(backtest_type, 0) >= limit:
+                    continue
+                kept[backtest_type] = kept.get(backtest_type, 0) + 1
+                selected.append((row, backtest_type))
+            stale_ids = [
+                str(row[0])
+                for row, backtest_type in selected
+                if not _stored_summary_is_current(row[6], backtest_type)
+            ]
+            result_payloads = self._history_result_payloads(connection, stale_ids)
             instrument_names = self._history_instrument_names(connection)
-        kept: dict[str, int] = {}
-        decoded: list[dict[str, object]] = []
-        for row in rows:
-            backtest_type = str(row[1])
-            if kept.get(backtest_type, 0) >= limit:
-                continue
-            kept[backtest_type] = kept.get(backtest_type, 0) + 1
-            decoded.append(_decode_backtest_history_row(row, instrument_names, backtest_type))
-        return decoded
+        return [
+            _decode_backtest_history_row(
+                row,
+                instrument_names,
+                backtest_type,
+                result_payloads.get(str(row[0])),
+            )
+            for row, backtest_type in selected
+        ]
 
     def read_backtest_history(self, history_id: str) -> dict[str, object] | None:
         """Read one complete backtest history snapshot."""

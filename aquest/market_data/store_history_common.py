@@ -780,34 +780,101 @@ def _instrument_name_map(connection: PostgresStateSession) -> dict[tuple[str, st
     return {(str(row[0]), str(row[1])): str(row[2]) for row in rows if str(row[2]).strip()}
 
 
+#: 回测历史列表摘要的结构版本。摘要字段随研究类型扩展过几轮，老记录缺字段，
+#: 读取时仍要解完整 result 重算；新记录落库时带上这个标记，列表只读 summary_json。
+_BACKTEST_HISTORY_SUMMARY_VERSION = 2
+_BACKTEST_HISTORY_SUMMARY_VERSION_KEY = "_summary_version"
+#: 老记录没有版本标记时的完整性哨兵：这些字段是各研究类型后期才补进摘要的，
+#: 摘要里已经带了它们，说明该记录写入时用的就是当前摘要逻辑，不必再解完整 result。
+#: 未列出的类型只使用基础摘要字段，存量记录视为完整。
+_LEGACY_SUMMARY_SENTINELS: Mapping[str, str] = {
+    "condition_research": "candidate_count",
+    "swing_research": "significant_count",
+    "individual_research": "best_full_annual_return",
+}
+
+
+def _stored_summary_is_current(
+    raw_summary: object,
+    backtest_type: str | None = None,
+) -> bool:
+    """判断落库摘要是否可直接用于列表展示。
+
+    新记录带版本标记；老记录没有标记，但绝大多数在写入时摘要字段已经完整，
+    按回测类型检查后期补充的哨兵字段即可识别，避免每次列表都解析完整 result。
+
+    Args:
+        raw_summary: ``summary_json`` 列的原始文本。
+        backtest_type: 回测类型，用于选择对应类型的哨兵字段。
+
+    Returns:
+        可直接复用落库摘要时返回 ``True``；需要回退完整 result 重算时返回 ``False``。
+    """
+
+    try:
+        payload = json.loads(str(raw_summary))
+    except json.JSONDecodeError:
+        return False
+    if not isinstance(payload, dict):
+        return False
+    if payload.get(_BACKTEST_HISTORY_SUMMARY_VERSION_KEY) == _BACKTEST_HISTORY_SUMMARY_VERSION:
+        return True
+    if backtest_type == "individual_research" and payload.get("candidate_count") == 0:
+        # 零候选的研究本来就没有完整回测，摘要里不会出现 best_full_*。
+        return True
+    sentinel = _LEGACY_SUMMARY_SENTINELS.get(backtest_type or "")
+    return sentinel is None or sentinel in payload
+
+
 def _decode_backtest_history_row(
     row: tuple[object, ...],
     instrument_names: Mapping[tuple[str, str], str],
     backtest_type: str,
+    result_json: object | None = None,
 ) -> dict[str, object]:
     """Decode one ``backtest_history`` row into a list-friendly summary.
 
-    摘要在写入时就落库了，但**曲线只在完整 result 里**，而列表页为了性能和体积
-    不返回 result；这里把 result 一起解出来只是为了重算摘要（老记录的摘要字段
-    可能比现在少），解完就丢，不进返回值。
+    新记录的摘要落库时已包含当前摘要函数会算出的全部字段，且带版本标记，
+    列表读取只解析 ``summary_json`` 并补齐最新标的名称，不再读取几 MB 的
+    ``result_json``。老记录没有版本标记，由调用方按需传入 ``result_json``，
+    这里仍走原逻辑从完整 result 重算，保证旧数据的展示不退化。
+
+    Args:
+        row: 列表查询返回的列（第 7 列为 ``summary_json``）。
+        instrument_names: 最新标的名称映射，用于补齐历史快照里缺失的名称。
+        backtest_type: 回测类型，决定需要附带哪些研究摘要字段。
+        result_json: 老记录需要重算摘要时的 ``result_json`` 原文。
+
+    Returns:
+        列表接口使用的历史记录摘要字典。
+
+    Raises:
+        MarketDataStoreError: 摘要内容损坏或结构无效时抛出。
     """
 
     try:
-        summary: object = json.loads(str(row[7]))
+        summary: object = json.loads(str(row[6]))
     except json.JSONDecodeError as exc:
         raise MarketDataStoreError("回测历史内容损坏") from exc
     if not isinstance(summary, dict):
         raise MarketDataStoreError("回测历史摘要无效")
-    try:
-        result = json.loads(str(row[6]))
-    except json.JSONDecodeError:
-        result = None
-    if isinstance(result, dict):
-        enriched_result = _enrich_backtest_history_names(result, instrument_names)
-        if isinstance(enriched_result, dict):
-            enriched_summary = _enrich_backtest_history_names(summary, instrument_names)
-            summary = dict(enriched_summary) if isinstance(enriched_summary, dict) else {}
-            summary.update(_backtest_history_summary(enriched_result, backtest_type))
+    summary = dict(summary)
+    # 版本标记只是落库内部的元信息，不能透出给接口调用方。
+    summary.pop(_BACKTEST_HISTORY_SUMMARY_VERSION_KEY, None)
+    if result_json is not None:
+        try:
+            result = json.loads(str(result_json))
+        except json.JSONDecodeError:
+            result = None
+        if isinstance(result, dict):
+            enriched_result = _enrich_backtest_history_names(result, instrument_names)
+            if isinstance(enriched_result, dict):
+                enriched_summary = _enrich_backtest_history_names(summary, instrument_names)
+                summary = dict(enriched_summary) if isinstance(enriched_summary, dict) else {}
+                summary.update(_backtest_history_summary(enriched_result, backtest_type))
+    else:
+        enriched_summary = _enrich_backtest_history_names(summary, instrument_names)
+        summary = dict(enriched_summary) if isinstance(enriched_summary, dict) else {}
     return {
         "history_id": str(row[0]),
         "backtest_type": str(row[1]),
@@ -834,6 +901,8 @@ def _decode_full_backtest_history_row(
     if not all(isinstance(value, dict) for value in (request, result, summary)):
         raise MarketDataStoreError("回测历史内容无效")
     backtest_type = str(row[1])
+    summary = dict(summary)
+    summary.pop(_BACKTEST_HISTORY_SUMMARY_VERSION_KEY, None)
     enriched_result = _enrich_backtest_history_names(result, instrument_names)
     enriched_summary = _enrich_backtest_history_names(summary, instrument_names)
     if isinstance(enriched_result, dict):
@@ -854,9 +923,9 @@ def _decode_full_backtest_history_row(
     }
 
 
+#: 列表接口只取摘要；老记录需要重算时再按 history_id 单独补取 result_json。
 _BACKTEST_HISTORY_LIST_COLUMNS = (
-    "history_id, backtest_type, created_at, started_at, finished_at, "
-    "duration_seconds, result_json, summary_json"
+    "history_id, backtest_type, created_at, started_at, finished_at, duration_seconds, summary_json"
 )
 _BACKTEST_HISTORY_FULL_COLUMNS = (
     "history_id, backtest_type, created_at, started_at, finished_at, "

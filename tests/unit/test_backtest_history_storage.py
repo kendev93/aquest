@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
 
 import pandas as pd
@@ -158,6 +159,72 @@ def _saved(store: MarketDataStore, history_id: str, backtest_type: str, result) 
         finished_at=started + timedelta(minutes=2),
     )
     return store.list_backtest_history(backtest_type)[0]["summary"]
+
+
+def test_list_backtest_history_recomputes_legacy_summary_missing_new_fields(
+    tmp_path,
+) -> None:
+    """老记录摘要缺后期字段时，列表仍要回退完整 result 重算。"""
+
+    store = MarketDataStore(tmp_path / "market-db")
+    timestamp = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    result = {
+        "baseline": {"train": {"pooled_trades": {"win_rate": 0.6}}},
+        "candidates": [
+            {
+                "side": "buy",
+                "passed_constraints": True,
+                "condition": {"operator": "gte"},
+                "mining": {"lift": 1.5},
+            }
+        ],
+    }
+    with store.history_write_connection() as connection:
+        connection.execute("BEGIN")
+        connection.execute(
+            """
+            INSERT INTO backtest_history (
+                history_id, backtest_type, created_at, started_at, finished_at,
+                duration_seconds, request_json, result_json, summary_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                "legacy-cond",
+                "condition_research",
+                timestamp,
+                timestamp,
+                timestamp,
+                1.0,
+                "{}",
+                json.dumps(result, ensure_ascii=False),
+                json.dumps({"universe": "all", "processed": 10}, ensure_ascii=False),
+            ],
+        )
+        connection.execute("COMMIT")
+
+    summary = store.list_backtest_history("condition_research")[0]["summary"]
+
+    assert summary["candidate_count"] == 1
+    assert summary["qualified_count"] == 1
+    assert summary["top_lift"] == 1.5
+    assert summary["baseline_win_rate"] == 0.6
+
+
+def test_backtest_history_summary_hides_storage_version_marker(tmp_path) -> None:
+    """摘要版本标记只用于落库识别，不能暴露给列表或详情接口。"""
+
+    store = MarketDataStore(tmp_path / "market-db")
+    summary = _saved(
+        store,
+        "portfolio-marker",
+        "portfolio",
+        {"universe": "all", "performance": {"total_return": 0.1}},
+    )
+    detail = store.read_backtest_history("portfolio-marker")
+
+    assert "_summary_version" not in summary
+    assert detail is not None
+    assert "_summary_version" not in detail["summary"]
 
 
 def test_condition_research_summary_prefers_the_strongest_qualified_candidate(
