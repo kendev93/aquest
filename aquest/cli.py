@@ -74,7 +74,10 @@ def _run_server(host: str, port: int, *, reload: bool) -> None:
     from aquest.runtime_control import install_stdin_control
     from aquest.web.app import app
 
-    server = uvicorn.Server(uvicorn.Config(app, host=host, port=port))
+    # 桌面端把后端 stdout 落到 backend.log；uvicorn 默认访问日志会把 worker 每几秒一次的
+    # claim/progress 轮询和页面轮询全部记下来（实测 9 天 46 MB、99% 以上都是这类噪声）。
+    # 应用自己的告警与业务日志走 root logger，不受影响；本地开发热重载模式仍保留访问日志。
+    server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, access_log=False))
 
     def request_shutdown() -> None:
         server.should_exit = True

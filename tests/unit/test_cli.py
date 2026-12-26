@@ -162,6 +162,7 @@ def test_server_without_reload_installs_stdin_control(monkeypatch: pytest.Monkey
 
     server = instances[0]
     assert isinstance(server, FakeServer)
+    assert server.config.access_log is False
     assert server.ran is True
     assert server.should_exit is False
     callback = captured["callback"]
