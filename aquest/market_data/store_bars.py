@@ -29,6 +29,12 @@ from .store_base import (
 # Snapshot builds request 64 symbols at a time. Small explicit reads keep the
 # direct cursor path, where CSV setup would dominate the row conversion.
 _BATCH_COPY_MIN_SYMBOLS = 32
+#: 显式标的数不超过这个量级时，用逐标的 LATERAL + 索引扫描取行情。临时表没有
+#: 统计信息，普通 JOIN 会被规划成全表顺序扫描 + 哈希连接，200 只标的读三年日线
+#: 也要扫完整张表（实测 2.4 秒）；LATERAL 强制走 (market, code, trade_date) 索引
+#: 后同一批降到约 0.3 秒。超过阈值（如全市场扫描）仍走普通 JOIN，避免上万次索引
+#: 随机回表。
+_BATCH_LATERAL_MAX_SYMBOLS = 1000
 _DAILY_BAR_FLOAT_COLUMNS = frozenset(("open", "high", "low", "close", "volume", "amount"))
 # Match pandas' inference for the native date and datetime objects from psycopg.
 _DAILY_BAR_DATE_DTYPE = pd.to_datetime([date(2000, 1, 1)]).dtype
@@ -1420,20 +1426,38 @@ class BarsStore:
             conditions.append("bars.trade_date <= ?")
             parameters.append(end_date)
         join_clause = ""
+        symbol_frame = pd.DataFrame(columns=["market", "code"])
+        use_lateral = False
         if symbols:
             symbol_frame = pd.DataFrame(
                 [{"market": item.market, "code": item.code} for item in symbols]
             ).drop_duplicates()
-            join_clause = (
-                " INNER JOIN _requested_symbols AS requested"
-                " ON bars.market = requested.market AND bars.code = requested.code"
-            )
+            use_lateral = len(symbol_frame) <= _BATCH_LATERAL_MAX_SYMBOLS
+            if not use_lateral:
+                join_clause = (
+                    " INNER JOIN _requested_symbols AS requested"
+                    " ON bars.market = requested.market AND bars.code = requested.code"
+                )
         open_column = ", bars.open" if include_open else ""
-        query = (
-            f"SELECT bars.market, bars.code, bars.trade_date, bars.close{open_column} "
-            f"FROM daily_bars AS bars{join_clause} WHERE {' AND '.join(conditions)} "
-            "ORDER BY bars.trade_date"
-        )
+        selected_open = ", selected.open" if include_open else ""
+        condition_text = " AND ".join(conditions)
+        if use_lateral:
+            query = (
+                "SELECT selected.market, selected.code, selected.trade_date, "
+                f"selected.close{selected_open} FROM _requested_symbols AS requested "
+                "CROSS JOIN LATERAL ("
+                "SELECT bars.market, bars.code, bars.trade_date, "
+                f"bars.close{open_column} FROM daily_bars AS bars "
+                "WHERE bars.market = requested.market AND bars.code = requested.code "
+                f"AND {condition_text} ORDER BY bars.trade_date"
+                ") AS selected ORDER BY selected.trade_date"
+            )
+        else:
+            query = (
+                f"SELECT bars.market, bars.code, bars.trade_date, bars.close{open_column} "
+                f"FROM daily_bars AS bars{join_clause} WHERE {condition_text} "
+                "ORDER BY bars.trade_date"
+            )
         with self._store.read_session() as connection:
             if symbols:
                 connection.register("_requested_symbols", symbol_frame)
@@ -2007,20 +2031,36 @@ class BarsStore:
         output_columns = ", ".join(_BAR_COLUMNS)
         qualified_output_columns = ", ".join(f"selected.{column}" for column in _BAR_COLUMNS)
         join_clause = ""
+        use_lateral = False
         if symbols:
-            join_clause = (
-                " INNER JOIN _requested_symbols AS requested"
-                " ON bars.market = requested.market AND bars.code = requested.code"
-            )
+            use_lateral = len(symbol_frame) <= _BATCH_LATERAL_MAX_SYMBOLS
+            if not use_lateral:
+                join_clause = (
+                    " INNER JOIN _requested_symbols AS requested"
+                    " ON bars.market = requested.market AND bars.code = requested.code"
+                )
+        condition_text = " AND ".join(conditions)
+        lateral_where = (
+            f"bars.market = requested.market AND bars.code = requested.code AND {condition_text}"
+        )
         with self._store.read_session() as connection:
             if symbols:
                 connection.register("_requested_symbols", symbol_frame)
             try:
                 if warmup_bars > 0:
                     assert start_date is not None
-                    window_query = (
-                        f"SELECT {selected_columns} FROM daily_bars AS bars{join_clause}{where}"
-                    )
+                    if use_lateral:
+                        window_query = (
+                            f"SELECT {qualified_output_columns} "
+                            "FROM _requested_symbols AS requested CROSS JOIN LATERAL ("
+                            f"SELECT {selected_columns} FROM daily_bars AS bars "
+                            f"WHERE {lateral_where} ORDER BY bars.trade_date"
+                            ") AS selected"
+                        )
+                    else:
+                        window_query = (
+                            f"SELECT {selected_columns} FROM daily_bars AS bars{join_clause}{where}"
+                        )
                     prior_conditions = ["bars.price_basis = ?", "bars.trade_date < ?"]
                     if not include_provisional:
                         prior_conditions.append("bars.bar_status = 'completed'")
@@ -2047,6 +2087,15 @@ class BarsStore:
                         ") AS selected ORDER BY selected.market, selected.code, selected.trade_date"
                     )
                     parameters.extend((DEFAULT_PRICE_BASIS, start_date, warmup_bars))
+                elif use_lateral:
+                    query = (
+                        f"SELECT {qualified_output_columns} "
+                        "FROM _requested_symbols AS requested CROSS JOIN LATERAL ("
+                        f"SELECT {selected_columns} FROM daily_bars AS bars "
+                        f"WHERE {lateral_where} ORDER BY bars.trade_date"
+                        ") AS selected "
+                        "ORDER BY selected.market, selected.code, selected.trade_date"
+                    )
                 else:
                     query = (
                         f"SELECT {selected_columns} FROM daily_bars AS bars{join_clause}"
