@@ -85,6 +85,27 @@ _CONTEXT_BASE_CACHE_SIZE = 4
 _CONTEXT_BASE_CACHE_LOCK = RLock()
 
 
+@dataclass(frozen=True)
+class _PreparedStock:
+    """与回测窗口无关的单股预处理结果。
+
+    适配性评估这类任务会对同一只股票依次跑训练/验证/测试三个窗口，而行情预处理、
+    复权、全帧指纹和 ATR 只取决于标的与公司行动，与窗口无关；按标的缓存后三个窗口
+    只需付一次准备成本。
+    """
+
+    prepared: pd.DataFrame
+    metric_frame: pd.DataFrame
+    data_fingerprint: str
+    atrs: np.ndarray
+
+
+#: 预处理缓存的条目上限。适配性评估按线程并发处理不同标的，每只股票连续跑三个
+#: 窗口，留出几十个槽位即可让各线程当前标的保持命中，内存只多出这些股票的帧。
+_PREPARED_STOCK_CACHE_SIZE = 32
+_PREPARED_STOCK_CACHE_LOCK = RLock()
+
+
 class SortedDateIndex(Mapping[int, int]):
     """Compact mapping facade over sorted integer dates."""
 
@@ -385,6 +406,45 @@ class PortfolioContextMixin(_PortfolioServiceState):
                     cache.popitem(last=False)
         return base
 
+    def _prepared_stock(
+        self,
+        ref: StockRef,
+        actions: tuple[CorporateAction, ...],
+        atr_period: int,
+    ) -> _PreparedStock:
+        """按标的缓存与窗口无关的行情预处理结果。
+
+        缓存键带公司行动 repr：行情或事件变化时自然重建，和 ``_context_base``
+        的失效口径一致。仅用于适配器整段行情路径（``frame is None``）。
+        """
+
+        key = (ref.market, ref.code, repr(actions), atr_period)
+        with _PREPARED_STOCK_CACHE_LOCK:
+            cache = getattr(self, "_prepared_stock_cache", None)
+            if cache is None:
+                cache = OrderedDict()
+                self._prepared_stock_cache = cache
+            cached: _PreparedStock | None = cache.get(key)
+            if cached is not None:
+                cache.move_to_end(key)
+                return cached
+        prepared = self._prepare_frame(self._adapter.read_stock(ref))
+        if prepared.empty:
+            raise ValueError("数据为空")
+        metric_frame = mark_adjusted(prepared, actions) if actions else prepared
+        stock = _PreparedStock(
+            prepared=prepared,
+            metric_frame=metric_frame,
+            data_fingerprint=frame_fingerprint(metric_frame),
+            atrs=_atr_series(prepared, atr_period),
+        )
+        with _PREPARED_STOCK_CACHE_LOCK:
+            cache[key] = stock
+            cache.move_to_end(key)
+            while len(cache) > _PREPARED_STOCK_CACHE_SIZE:
+                cache.popitem(last=False)
+        return stock
+
     def _build_context_base(
         self,
         ref: StockRef,
@@ -395,23 +455,29 @@ class PortfolioContextMixin(_PortfolioServiceState):
     ) -> _ContextBase:
         """构建规则无关底座。批量路径传入的窗口帧（带 warmup）不进缓存。"""
 
-        prepared = self._prepare_frame(
-            frame if frame is not None else self._adapter.read_stock(ref)
-        )
-        if prepared.empty:
-            raise ValueError("数据为空")
-        # 同一份行情在这里分成两个口径，各司其职：
-        #
-        # * ``metric_frame`` —— 指标、选股条件、排序值。除权日的 raw 跳空是价格
-        #   序列里的一个假断崖（浦发银行 2017-05-25 一天 -24%），留着它算出来的
-        #   ATR、动量、均线全是假的。
-        # * ``frame`` —— 成交价、整手取整、ATR。ATR 的单位是"元"，会和成交价直接
-        #   加减运算（``risk._risk_level``），一旦用复权价算，所有 ATR 止损/止盈
-        #   的阈值会完全错乱；除权当天开盘大幅低开是真实市场现象，ATR 反映它是
-        #   合理的。成交价更不能碰复权价：后复权价会随分红累积无限变大，股数和
-        #   整手全都不再对应现实。
-        metric_frame = mark_adjusted(prepared, actions) if actions else prepared
-        data_fingerprint = frame_fingerprint(metric_frame)
+        if frame is None:
+            stock = self._prepared_stock(ref, actions, atr_period)
+            prepared = stock.prepared
+            metric_frame = stock.metric_frame
+            data_fingerprint = stock.data_fingerprint
+            atrs = stock.atrs
+        else:
+            prepared = self._prepare_frame(frame)
+            if prepared.empty:
+                raise ValueError("数据为空")
+            # 同一份行情在这里分成两个口径，各司其职：
+            #
+            # * ``metric_frame`` —— 指标、选股条件、排序值。除权日的 raw 跳空是价格
+            #   序列里的一个假断崖（浦发银行 2017-05-25 一天 -24%），留着它算出来的
+            #   ATR、动量、均线全是假的。
+            # * ``frame`` —— 成交价、整手取整、ATR。ATR 的单位是"元"，会和成交价直接
+            #   加减运算（``risk._risk_level``），一旦用复权价算，所有 ATR 止损/止盈
+            #   的阈值会完全错乱；除权当天开盘大幅低开是真实市场现象，ATR 反映它是
+            #   合理的。成交价更不能碰复权价：后复权价会随分红累积无限变大，股数和
+            #   整手全都不再对应现实。
+            metric_frame = mark_adjusted(prepared, actions) if actions else prepared
+            data_fingerprint = frame_fingerprint(metric_frame)
+            atrs = _atr_series(prepared, atr_period)
         indices = self._window_indices(prepared, config.start_date, config.end_date)
         window = prepared.iloc[indices].reset_index(drop=True)
         metric_closes = metric_frame["close"].to_numpy(dtype=float)[indices].copy()
@@ -436,7 +502,7 @@ class PortfolioContextMixin(_PortfolioServiceState):
             highs=window["high"].to_numpy(dtype=float, copy=True),
             lows=window["low"].to_numpy(dtype=float, copy=True),
             closes=window["close"].to_numpy(dtype=float, copy=True),
-            atrs=_atr_series(prepared, atr_period)[indices].copy(),
+            atrs=atrs[indices].copy(),
             metric_closes=metric_closes,
             dates=dates,
         )

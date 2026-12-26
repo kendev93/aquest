@@ -572,8 +572,32 @@ def test_context_base_cache_keeps_both_research_windows() -> None:
         service.run_stock(ref, train)
         service.run_stock(ref, validation)
 
-    assert adapter.read_calls == 2
+    # 两个窗口共享同一份行情预处理结果，适配器只读一次；底座仍按窗口各存一份。
+    assert adapter.read_calls == 1
     assert len(service._context_base_cache) == 2  # type: ignore[attr-defined]
+
+
+def test_prepared_stock_cache_reused_across_windows() -> None:
+    """同一只票不同窗口复用预处理与全帧指纹，三个窗口只准备一次。"""
+
+    adapter = _CountingReadAdapter()
+    service = PortfolioBacktestService(adapter=adapter)
+    ref = adapter.stock_ref("/tmp/vipdoc", "SH", "600000")
+    windows = [
+        config(max_positions=1, start_date=date(2024, 1, 1), end_date=date(2024, 1, 2)),
+        config(max_positions=1, start_date=date(2024, 1, 3), end_date=date(2024, 1, 4)),
+        config(max_positions=1, start_date=date(2024, 1, 5), end_date=date(2024, 1, 6)),
+    ]
+
+    bases = [service._build_context_base(ref, window, None, (), 14) for window in windows]
+
+    assert adapter.read_calls == 1
+    assert len({base.data_fingerprint for base in bases}) == 1
+    assert [base.dates.tolist() for base in bases] == [
+        [20240101, 20240102],
+        [20240103, 20240104],
+        [20240105, 20240106],
+    ]
 
 
 def test_context_base_cache_evicts_oldest_entries() -> None:
