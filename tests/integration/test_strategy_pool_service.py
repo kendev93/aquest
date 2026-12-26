@@ -1680,7 +1680,7 @@ def test_pool_research_reports_contention_after_exhausting_retries(tmp_path, mon
     assert "增量更新策略池" in message
 
 
-def test_estimate_reports_exactly_what_the_next_run_will_do(tmp_path) -> None:
+def test_estimate_reports_exactly_what_the_next_run_will_do(tmp_path, monkeypatch) -> None:
     """预估必须和任务预扫描给出同一个数：用户是拿这个数字决定要不要点增量更新的。"""
 
     store, pool_store = _busy_market_setup(tmp_path)
@@ -1694,6 +1694,13 @@ def test_estimate_reports_exactly_what_the_next_run_will_do(tmp_path) -> None:
 
     def persist(item):  # noqa: ANN001
         pool_store.persist_worker_entry(item, source_job_id="first-run")
+
+    def unexpected_candidate_read():
+        pytest.fail("全新策略池无需读取候选")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "_pool_entries_index", unexpected_candidate_read)
+        assert service.estimate_incremental(payload)["pending_symbols"] == 2
 
     first = service.run(payload, job_id="first-run", entry_writer=persist)
     estimate = service.estimate_incremental(payload)

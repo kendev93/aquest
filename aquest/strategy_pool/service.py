@@ -2314,11 +2314,19 @@ class MarketStrategyPoolService:
                 "exclude_st": exclude_st,
                 "data_end": data_end.isoformat() if data_end is not None else None,
             }
-        entries = self._pool_entries_index()
-        summaries = PoolTrackingStore(self._store).automatic_summaries()
+        prior_entries = self._prior_entries()
+        needs_candidate_data = any(
+            self._can_reuse(prior_entries[key], config_fingerprint)
+            and prior_entries[key][2] in {"ready", "partial"}
+            and prior_entries[key][3]
+            for ref in refs
+            if (key := (ref.market, ref.code)) in prior_entries
+        )
+        entries = self._pool_entries_index() if needs_candidate_data else {}
+        summaries = PoolTrackingStore(self._store).automatic_summaries() if entries else {}
         pending, reused, deferred = self._filter_reusable(
             refs,
-            self._prior_entries(),
+            prior_entries,
             config_fingerprint,
             post_launch_summaries=summaries,
             entries=entries,
