@@ -7,6 +7,7 @@ import uuid
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
+from threading import Lock
 from typing import Literal, cast
 
 from aquest.market_data.postgres_state import PostgresStateSession
@@ -30,6 +31,10 @@ class StrategyPoolStore:
 
     def __init__(self, store: MarketDataStore) -> None:
         self._store = store
+        self._entries_cache_lock = Lock()
+        self._entries_cache: (
+            tuple[str | None, tuple[int, object], list[dict[str, object]]] | None
+        ) = None
 
     def initialize(self) -> None:
         # Main database initialization creates the table; this additive DDL upgrades old pools.
@@ -366,6 +371,17 @@ class StrategyPoolStore:
             ) THEN annual_candidate_json END"""
             manual_annual = "NULL"
         with self._read_connection() as connection:
+            signature_row = connection.execute(
+                "SELECT COUNT(*), MAX(updated_at) FROM strategy_pool_entries"
+            ).fetchone()
+            signature = (
+                int(signature_row[0]) if signature_row and signature_row[0] is not None else 0,
+                signature_row[1] if signature_row else None,
+            )
+            with self._entries_cache_lock:
+                cached = self._entries_cache
+            if cached is not None and cached[0] == objective and cached[1] == signature:
+                return _clone_entries(cached[2])
             rows = connection.execute(
                 f"""
                 SELECT market, code, name, {annual}, {sharpe},
@@ -375,7 +391,10 @@ class StrategyPoolStore:
                 FROM strategy_pool_entries ORDER BY market, code
                 """
             ).fetchall()
-        return [_row_to_entry(row) for row in rows]
+        entries = [_row_to_entry(row) for row in rows]
+        with self._entries_cache_lock:
+            self._entries_cache = (objective, signature, entries)
+        return _clone_entries(entries)
 
     def upsert_automatic(
         self,
@@ -711,6 +730,19 @@ class StrategyPoolStore:
     def _transaction(self) -> Iterator[PostgresStateSession]:
         with self._store.state_write_transaction() as connection:
             yield connection
+
+
+def _clone_entries(entries: list[dict[str, object]]) -> list[dict[str, object]]:
+    """拷贝每条记录的顶层与候选映射容器，避免调用方改写污染进程内缓存。"""
+
+    return [
+        {
+            **item,
+            "automatic_candidates": dict(cast(Mapping[str, object], item["automatic_candidates"])),
+            "manual_overrides": dict(cast(Mapping[str, object], item["manual_overrides"])),
+        }
+        for item in entries
+    ]
 
 
 def _row_to_entry(row: object) -> dict[str, object]:
