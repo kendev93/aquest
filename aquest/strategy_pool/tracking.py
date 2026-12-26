@@ -218,7 +218,8 @@ def replay_account(
 
     service._refresh_corporate_action_cache()
     candidate = version["candidate"]
-    raw = service._adapter.read_stock(ref)
+    source_frame = service._adapter.read_stock(ref)
+    raw = source_frame
     if "bar_status" in raw:
         raw = raw.loc[raw["bar_status"].eq("completed")].reset_index(drop=True)
     if version.get("target_data_date"):
@@ -268,7 +269,8 @@ def replay_account(
         {key: value for key, value in config_payload.items() if key in fields}
     ).to_config()
     service._validate_outputs(config, None)
-    context = service._build_context(ref, config, None)
+    # Use this replay's full input, including warmup, even on a reused service.
+    context = service._build_context(ref, config, None, frame=source_frame)
     if context is None:
         raise ValueError("股票没有可用于跟踪的行情")
     dates = service._global_dates([context])
