@@ -9,6 +9,7 @@ import json
 import math
 import multiprocessing
 import os
+import pickle
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
@@ -34,6 +35,7 @@ from aquest.portfolio_backtest.service import (
 )
 from aquest.screening.jobs import TaskCancelledError
 from aquest.web.schemas import PortfolioBacktestRequest
+from aquest.web.schemas.portfolio import PortfolioRiskParameters
 
 from .candidates import build_random_candidate
 from .catalog import default_indicator_catalog
@@ -60,6 +62,8 @@ from .snapshot import (
     _request_refs,
     build_discovery_snapshot,
 )
+
+_RISK_PARAMETER_FIELDS = frozenset(PortfolioRiskParameters.model_fields)
 
 ProgressCallback = Callable[[int, int, str, Mapping[str, object]], None]
 
@@ -167,6 +171,7 @@ class StrategyDiscoveryService:
         )
         self._store = selected_store
         self._discovery_snapshot = discovery_snapshot
+        self._risk_config_template: tuple[bytes, PortfolioBacktestConfig] | None = None
         self._persist_indicator_cache = persist_indicator_cache
         self._discovery_snapshot_cache = discovery_snapshot_cache
         self._evaluation_worker_budget = evaluation_worker_budget
@@ -891,6 +896,39 @@ class StrategyDiscoveryService:
         result["duration_seconds"] = max(0.0, time.monotonic() - started)
         return result
 
+    def _candidate_config(
+        self, payload: dict[str, object], *, reuse_risk_template: bool
+    ) -> PortfolioBacktestConfig:
+        if not reuse_risk_template:
+            return PortfolioBacktestRequest.model_validate(payload).to_config()
+
+        try:
+            # Preserve input types in the key rather than letting JSON coerce mapping keys.
+            fixed_key = pickle.dumps(
+                {k: v for k, v in payload.items() if k not in _RISK_PARAMETER_FIELDS},
+                protocol=pickle.HIGHEST_PROTOCOL,
+            )
+        except (pickle.PickleError, TypeError, ValueError):
+            return PortfolioBacktestRequest.model_validate(payload).to_config()
+
+        template = self._risk_config_template
+        if template is not None and template[0] == fixed_key:
+            try:
+                risk = PortfolioRiskParameters.model_validate(
+                    {k: v for k, v in payload.items() if k in _RISK_PARAMETER_FIELDS}
+                )
+                # The dataclass still enforces the relationships between risk fields.
+                return replace(template[1], **risk.model_dump())
+            except ValueError:
+                # Preserve the full request's validation and error contract.
+                pass
+
+        config = PortfolioBacktestRequest.model_validate(payload).to_config()
+        # With an independent sell rule, changing risk cannot remove the last exit.
+        if config.sell_rule is not None:
+            self._risk_config_template = fixed_key, config
+        return config
+
     def _evaluate_candidate(
         self,
         candidate: StrategyCandidate,
@@ -923,7 +961,12 @@ class StrategyDiscoveryService:
             checkpoint_fallback = checkpoint_resume_attempted
         captured_checkpoint: SimulationCheckpoint | None = None
         try:
-            config = PortfolioBacktestRequest.model_validate(payload).to_config()
+            config = self._candidate_config(
+                payload,
+                reuse_risk_template=(
+                    request.candidate_mode == "risk_only" and candidate.preserve_base_config
+                ),
+            )
             report: PortfolioBacktestReport | dict[str, object]
             if self._discovery_snapshot is not None and isinstance(
                 self._portfolio_service, PortfolioBacktestService

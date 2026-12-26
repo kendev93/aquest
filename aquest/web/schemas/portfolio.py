@@ -27,7 +27,25 @@ from ._shared import (
 from .screening import RuleGroupRequest
 
 
-class PortfolioBacktestRequest(BaseModel):
+class PortfolioRiskParameters(BaseModel):
+    """Scalar risk fields shared by requests and fixed-rule candidate evaluation."""
+
+    stop_loss_pct: float | None = Field(default=None, gt=0, le=1)
+    take_profit_pct: float | None = Field(default=None, gt=0, le=10)
+    take_profit_mode: Literal["pct", "atr"] = "pct"
+    take_profit_atr_multiplier: float | None = Field(default=None, gt=0, le=100)
+    take_profit_cooldown_days: int = Field(default=0, ge=0, le=10_000)
+    stop_loss_mode: Literal["pct", "atr"] = "pct"
+    stop_loss_atr_multiplier: float | None = Field(default=None, gt=0, le=100)
+    stop_loss_cooldown_days: int = Field(default=0, ge=0, le=10_000)
+    trailing_stop_pct: float | None = Field(default=None, gt=0, le=10)
+    trailing_stop_mode: Literal["pct", "atr"] = "pct"
+    trailing_stop_atr_multiplier: float | None = Field(default=None, gt=0, le=100)
+    trailing_stop_cooldown_days: int = Field(default=0, ge=0, le=10_000)
+    atr_period: int = Field(default=14, ge=1, le=1_000)
+
+
+class PortfolioBacktestRequest(PortfolioRiskParameters):
     """Dynamic ranked-slot portfolio backtest request."""
 
     model_config = ConfigDict(extra="forbid")
@@ -50,22 +68,9 @@ class PortfolioBacktestRequest(BaseModel):
     formula_text: str | None = Field(default=None, max_length=20_000)
     formula_parameters: dict[str, float] = Field(default_factory=dict, max_length=32)
     sell_signal: str | None = Field(default=None, max_length=128)
-    stop_loss_pct: float | None = Field(default=None, gt=0, le=1)
-    take_profit_pct: float | None = Field(default=None, gt=0, le=10)
-    take_profit_mode: Literal["pct", "atr"] = "pct"
-    take_profit_atr_multiplier: float | None = Field(default=None, gt=0, le=100)
-    take_profit_cooldown_days: int = Field(default=0, ge=0, le=10_000)
-    stop_loss_mode: Literal["pct", "atr"] = "pct"
-    stop_loss_atr_multiplier: float | None = Field(default=None, gt=0, le=100)
-    stop_loss_cooldown_days: int = Field(default=0, ge=0, le=10_000)
-    trailing_stop_pct: float | None = Field(default=None, gt=0, le=10)
-    trailing_stop_mode: Literal["pct", "atr"] = "pct"
-    trailing_stop_atr_multiplier: float | None = Field(default=None, gt=0, le=100)
-    trailing_stop_cooldown_days: int = Field(default=0, ge=0, le=10_000)
     #: 最长持有交易日数。满 N 个交易日后按 next_open 卖出，与规则卖出同一出口。
     #: 止盈截断的是涨幅，这个截断的是时间，对盈利和亏损的持仓一视同仁。
     max_hold_days: int | None = Field(default=None, ge=1, le=10_000)
-    atr_period: int = Field(default=14, ge=1, le=1_000)
     sell_value: str | None = Field(default=None, max_length=128)
     sell_value_operator: Literal["gte", "lte"] | None = None
     sell_value_threshold: float | None = None

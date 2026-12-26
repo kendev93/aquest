@@ -368,3 +368,52 @@ def test_real_postgres_service_evaluates_candidates_in_configurable_process_pool
     assert result["algorithm_metadata"]["checkpoint_metrics"]["resume_attempts"] >= 1
     assert events[0][2] == "preparing_snapshot"
     assert len(result["data_fingerprint"]) == 64
+
+
+def test_risk_config_template_keeps_validation_and_window_scope(tmp_path: Path) -> None:
+    from pydantic import ValidationError
+
+    from aquest.web.schemas import PortfolioBacktestRequest
+
+    service = StrategyDiscoveryService(
+        store=MarketDataStore(tmp_path / "market"), portfolio_service=FakePortfolioService()
+    )
+    payload = {
+        "universe": "codes",
+        "codes": ["SH:600000"],
+        "single_security_mode": True,
+        "buy_rule": {
+            "conditions": [{"left_value": "price.close", "operator": "gt", "right_constant": 1.0}]
+        },
+        "sell_rule": {
+            "conditions": [{"left_value": "price.close", "operator": "lt", "right_constant": 1.0}]
+        },
+        "start_date": "2024-01-01",
+        "end_date": "2024-04-30",
+    }
+    for risk in (
+        {},
+        {"stop_loss_pct": 0.08, "stop_loss_cooldown_days": 5},
+        {"trailing_stop_mode": "atr", "trailing_stop_atr_multiplier": 2.0, "atr_period": 20},
+        {"end_date": "2024-05-31"},
+    ):
+        case = {**payload, **risk}
+        expected = PortfolioBacktestRequest.model_validate(case).to_config()
+        assert service._candidate_config(case, reuse_risk_template=True) == expected
+
+    service._candidate_config(payload, reuse_risk_template=True)
+    for invalid in (
+        {"stop_loss_pct": 1.01},
+        {"take_profit_cooldown_days": 10_001},
+        {"stop_loss_mode": "atr", "stop_loss_pct": 0.1},
+        {"atr_period": 1_001},
+    ):
+        with pytest.raises(ValidationError):
+            service._candidate_config({**payload, **invalid}, reuse_risk_template=True)
+
+    risk_exit_first = {**payload, "sell_rule": None, "stop_loss_pct": 0.1}
+    service._candidate_config(risk_exit_first, reuse_risk_template=True)
+    with pytest.raises(ValidationError):
+        service._candidate_config(
+            {**risk_exit_first, "stop_loss_pct": None}, reuse_risk_template=True
+        )
