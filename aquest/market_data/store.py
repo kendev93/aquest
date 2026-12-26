@@ -219,6 +219,11 @@ class MarketDataStore(_StoreBase):
     def corporate_actions_version(self) -> str:
         return self._bars.corporate_actions_version()
 
+    def market_data_revision(self) -> str:
+        """行情与除权事件的整体版本摘要，供全市场派生缓存判失效。"""
+
+        return self._bars.market_data_revision()
+
     def read_price_gap_candidates(self) -> pd.DataFrame:
         return self._bars.read_price_gap_candidates()
 

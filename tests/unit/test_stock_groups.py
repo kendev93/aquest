@@ -185,6 +185,19 @@ def test_member_spread_reports_the_distribution() -> None:
     assert spread.worst is not None and spread.worst["code"] == "600002"
 
 
+def test_market_data_revision_changes_when_actions_written(tmp_path) -> None:
+    """行情整体版本摘要要能感知除权事件写入，股票组缓存才会失效。"""
+
+    from aquest.market_data.store import MarketDataStore
+
+    store = MarketDataStore(tmp_path / "revision-db")
+    before = store.market_data_revision()
+
+    store.upsert_corporate_actions([_dividend_action("SH", "600001", date(2026, 1, 3))])
+
+    assert store.market_data_revision() != before
+
+
 def test_actions_by_key_reads_all_actions_for_large_frames(tmp_path, monkeypatch) -> None:
     """标的数达到阈值时整表读事件，结果与按标的查询一致。"""
 

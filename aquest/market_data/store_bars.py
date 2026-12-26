@@ -1842,6 +1842,38 @@ class BarsStore:
         normalized["ex_date"] = pd.to_datetime(normalized["ex_date"])
         return normalized
 
+    def market_data_revision(self) -> str:
+        """行情与除权事件的整体版本摘要（一次轻量查询）。
+
+        供股票组这类按全市场行情缓存派生矩阵的调用方判断缓存是否仍有效。相比
+        ``data_revisions()`` 逐标的返回版本号再在 Python 里拼摘要，这里直接在库里
+        聚合：标的表取内容哈希，事件表取行数与最新写入时间（写入总会刷新
+        ``imported_at``，删除会改变行数）。
+        """
+
+        with self._store.read_session() as connection:
+            row = connection.execute(
+                """
+                SELECT
+                    COALESCE((
+                        SELECT md5(string_agg(
+                            market || '|' || code || '|' || bar_count || '|' ||
+                            COALESCE(CAST(last_date AS VARCHAR), '') || '|' ||
+                            CAST(updated_at AS VARCHAR),
+                            '\n' ORDER BY market, code
+                        ))
+                        FROM instruments
+                    ), ''),
+                    (SELECT COUNT(*) FROM corporate_actions),
+                    COALESCE(
+                        (SELECT CAST(MAX(imported_at) AS VARCHAR) FROM corporate_actions), ''
+                    )
+                """
+            ).fetchone()
+        if row is None:
+            return ""
+        return f"{row[0]}|{row[1]}|{row[2]}"
+
     def corporate_actions_version(self) -> str:
         """全库事件表内容哈希，指标缓存靠它判断"事件有没有变过"。
 

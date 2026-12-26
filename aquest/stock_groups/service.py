@@ -72,11 +72,17 @@ class StockGroupService:
     def _market_revision(self) -> str | None:
         """返回行情与除权事件的整体版本摘要；存储层不支持版本时返回 ``None``。
 
-        日线或除权事件有任何改动，``data_revisions`` 给出的摘要都会变化，缓存矩阵
-        随之失效。存储层没有这个接口（测试替身）时退化为不缓存，宁可不缓存也不
-        拿旧行情算数。
+        日线或除权事件有任何改动，版本摘要都会变化，缓存矩阵随之失效。优先用
+        存储层一次查询算好的整体摘要；只有逐标的版本接口的替身走 Python 聚合，
+        两者都没有时退化为不缓存，宁可不缓存也不拿旧行情算数。
         """
 
+        market_revision = getattr(self._store, "market_data_revision", None)
+        if callable(market_revision):
+            try:
+                return str(market_revision())
+            except Exception:  # noqa: BLE001 - 版本取不到就退化为不缓存
+                return None
         revisions = getattr(self._store, "data_revisions", None)
         if not callable(revisions):
             return None
