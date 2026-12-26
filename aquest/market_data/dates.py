@@ -34,6 +34,9 @@ def parse_store_date(value: object) -> date | None:
     try:
         if "-" in text:
             return date.fromisoformat(text[:10])
-        return datetime.strptime(text[:8], "%Y%m%d").date()
+        compact = text[:8]
+        if len(compact) == 8 and compact.isascii() and compact.isdigit():
+            return date.fromisoformat(compact)
+        return datetime.strptime(compact, "%Y%m%d").date()
     except (TypeError, ValueError, OverflowError):
         return None

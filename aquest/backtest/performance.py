@@ -5,6 +5,7 @@ from __future__ import annotations
 from bisect import bisect_left
 from collections import deque
 from datetime import date
+from itertools import repeat
 
 import numpy as np
 import pandas as pd
@@ -198,21 +199,30 @@ class PerformanceAnalyzer:
         weighted_calendar = 0.0
         weighted_trading = 0.0
         total_size = 0.0
-        for row in self._trades.to_dict(orient="records"):
-            if bool(row.get("rejected", False)):
+        columns = self._trades.to_dict(orient="list")
+        rows = zip(
+            columns.get("rejected", repeat(False)),
+            columns["datetime"],
+            columns.get("size", repeat(0)),
+            columns.get("market", repeat("")),
+            columns.get("code", repeat("")),
+            columns.get("direction", repeat(None)),
+        )
+        for rejected, timestamp, quantity, market, code, direction in rows:
+            if bool(rejected):
                 continue
-            current_date = parse_store_date(row.get("datetime"))
+            current_date = parse_store_date(timestamp)
             if current_date is None:
                 continue
-            size = float(row.get("size", 0) or 0)
+            size = float(quantity or 0)
             if size <= 0:
                 continue
-            symbol = f"{row.get('market', '')}{row.get('code', '')}"
+            symbol = f"{market}{code}"
             queue = queues.setdefault(symbol, deque())
-            if row.get("direction") == "BUY":
+            if direction == "BUY":
                 queue.append((current_date, size))
                 continue
-            if row.get("direction") != "SELL":
+            if direction != "SELL":
                 continue
             remaining = size
             while remaining > 0 and queue:

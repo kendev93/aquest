@@ -120,3 +120,21 @@ def test_trading_holding_days_is_none_without_a_calendar() -> None:
 
     assert metrics["avg_holding_days"] == 14
     assert metrics["avg_holding_trading_days"] is None
+
+
+def test_holding_days_keep_fifo_and_rejected_trades_with_nullable_columns() -> None:
+    trades = pd.DataFrame(
+        {
+            "datetime": ["20240101", "20240102", "20240105", "20240108"],
+            "direction": ["BUY", "SELL", "BUY", "SELL"],
+            "size": pd.array([100, 100, 50, 130], dtype="Int64"),
+            "rejected": pd.array([False, True, False, False], dtype="boolean"),
+        }
+    )
+    equity = pd.DataFrame({"total": [1000.0, 1001.0, 1002.0]})
+
+    metrics = PerformanceAnalyzer(equity, trades).compute()
+
+    assert metrics["avg_holding_days"] == (100 * 7 + 30 * 3) / 130
+    assert metrics["avg_holding_trading_days"] is None
+    assert metrics["rejected_trades"] == 1.0
