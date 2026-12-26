@@ -420,24 +420,48 @@ def _enrich_backtest_history_names(
     value: object,
     names: Mapping[tuple[str, str], str],
 ) -> object:
-    """Add current instrument names to old history payloads on read."""
+    """Add current instrument names to old history payloads on read.
 
-    if isinstance(value, Mapping):
-        enriched = {
-            str(key): _enrich_backtest_history_names(child, names) for key, child in value.items()
-        }
-        market = enriched.get("market")
-        code = enriched.get("code")
-        if (not _clean_name(enriched.get("name"))) and market is not None and code is not None:
+    直接在解析出的对象上补齐名称，不重建整份嵌套结构：详情接口的 result 动辄
+    几 MB，为填几个名称重建所有 dict/list 会多花一倍时间。入参都是本次读取刚
+    解析出的独立对象，不存在与调用方共享的引用。
+    """
+
+    _fill_instrument_names(value, names)
+    return value
+
+
+def _missing_instrument_name(value: object) -> bool:
+    """判断快照里的名称字段是否为空，避免对每个节点调用较慢的 ``pd.isna``。"""
+
+    if value is None:
+        return True
+    if isinstance(value, float) and math.isnan(value):
+        return True
+    return not str(value).strip()
+
+
+def _fill_instrument_names(
+    value: object,
+    names: Mapping[tuple[str, str], str],
+) -> None:
+    """递归补齐嵌套快照里缺失的标的名称（就地修改）。"""
+
+    if isinstance(value, dict):
+        market = value.get("market")
+        code = value.get("code")
+        if market is not None and code is not None and _missing_instrument_name(value.get("name")):
             name = names.get((str(market), str(code)))
             if name is not None:
-                enriched["name"] = name
-        return enriched
-    if isinstance(value, list):
-        return [_enrich_backtest_history_names(child, names) for child in value]
-    if isinstance(value, tuple):
-        return tuple(_enrich_backtest_history_names(child, names) for child in value)
-    return value
+                value["name"] = name
+        for child in value.values():
+            _fill_instrument_names(child, names)
+    elif isinstance(value, list):
+        for child in value:
+            _fill_instrument_names(child, names)
+    elif isinstance(value, tuple):
+        for child in value:
+            _fill_instrument_names(child, names)
 
 
 def _tracking_fields(row: tuple[object, ...]) -> dict[str, object]:
@@ -901,6 +925,7 @@ def _decode_full_backtest_history_row(
     if not all(isinstance(value, dict) for value in (request, result, summary)):
         raise MarketDataStoreError("回测历史内容无效")
     backtest_type = str(row[1])
+    summary_is_current = _stored_summary_is_current(summary, backtest_type)
     summary = dict(summary)
     summary.pop(_BACKTEST_HISTORY_SUMMARY_VERSION_KEY, None)
     enriched_result = _enrich_backtest_history_names(result, instrument_names)
@@ -909,7 +934,8 @@ def _decode_full_backtest_history_row(
         result = enriched_result
         if isinstance(enriched_summary, dict):
             summary = dict(enriched_summary)
-            summary.update(_backtest_history_summary(result, backtest_type))
+            if not summary_is_current:
+                summary.update(_backtest_history_summary(result, backtest_type))
     return {
         "history_id": str(row[0]),
         "backtest_type": backtest_type,

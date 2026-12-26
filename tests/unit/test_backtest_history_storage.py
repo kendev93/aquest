@@ -210,6 +210,55 @@ def test_list_backtest_history_recomputes_legacy_summary_missing_new_fields(
     assert summary["baseline_win_rate"] == 0.6
 
 
+def test_read_backtest_history_recomputes_legacy_summary(tmp_path) -> None:
+    """详情读取同样按版本兜底：老记录摘要缺字段时从完整 result 重算。"""
+
+    store = MarketDataStore(tmp_path / "market-db")
+    timestamp = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    result = {
+        "market": "SH",
+        "code": "600000",
+        "baseline": {"train": {"pooled_trades": {"win_rate": 0.6}}},
+        "candidates": [
+            {
+                "side": "buy",
+                "passed_constraints": True,
+                "condition": {"operator": "gte"},
+                "mining": {"lift": 1.5},
+            }
+        ],
+    }
+    with store.history_write_connection() as connection:
+        connection.execute("BEGIN")
+        connection.execute(
+            """
+            INSERT INTO backtest_history (
+                history_id, backtest_type, created_at, started_at, finished_at,
+                duration_seconds, request_json, result_json, summary_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                "legacy-detail",
+                "condition_research",
+                timestamp,
+                timestamp,
+                timestamp,
+                1.0,
+                "{}",
+                json.dumps(result, ensure_ascii=False),
+                json.dumps({"universe": "all", "processed": 10}, ensure_ascii=False),
+            ],
+        )
+        connection.execute("COMMIT")
+
+    detail = store.read_backtest_history("legacy-detail")
+
+    assert detail is not None
+    assert detail["summary"]["candidate_count"] == 1
+    assert detail["summary"]["top_lift"] == 1.5
+    assert detail["result"]["candidates"][0]["mining"]["lift"] == 1.5
+
+
 def test_backtest_history_summary_hides_storage_version_marker(tmp_path) -> None:
     """摘要版本标记只用于落库识别，不能暴露给列表或详情接口。"""
 
