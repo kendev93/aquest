@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
@@ -20,13 +21,15 @@ from .store_history_common import (
     _BACKTEST_HISTORY_SUMMARY_VERSION,
     _BACKTEST_HISTORY_SUMMARY_VERSION_KEY,
     _backtest_history_summary,
-    _decode_backtest_history_row,
+    _decode_backtest_history_row_details,
     _decode_full_backtest_history_row,
     _instrument_name_map,
     _normalize_timestamp,
     _stored_summary_is_current,
     _validate_backtest_history_type,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class BacktestHistoryMixin:
@@ -260,6 +263,36 @@ class BacktestHistoryMixin:
         ).fetchall()
         return {str(row[0]): str(row[1]) for row in rows}
 
+    def _persist_summary_repairs(self, repairs: Mapping[str, Mapping[str, object]]) -> None:
+        """把老记录重算出的完整摘要一次性回写，后续列表不再解析完整 result。
+
+        回写只是派生摘要缓存修复，失败不能影响列表读取，因此这里吞掉异常并记日志。
+        只读存储（worker 等）直接跳过。
+        """
+
+        if not repairs or getattr(self._store, "read_only", False):
+            return
+        try:
+            with self._store.history_write_connection() as connection:
+                connection.execute("BEGIN")
+                try:
+                    for history_id, summary in repairs.items():
+                        connection.execute(
+                            "UPDATE backtest_history SET summary_json = ? WHERE history_id = ?",
+                            [
+                                json.dumps(
+                                    dict(summary), ensure_ascii=False, separators=(",", ":")
+                                ),
+                                history_id,
+                            ],
+                        )
+                    connection.execute("COMMIT")
+                except Exception:
+                    connection.execute("ROLLBACK")
+                    raise
+        except Exception:  # noqa: BLE001 - 摘要回写失败不影响列表返回
+            logger.warning("回写回测历史摘要失败", exc_info=True)
+
     def list_backtest_history(self, backtest_type: str) -> list[dict[str, object]]:
         """Return recent summaries for one kind of backtest."""
 
@@ -280,15 +313,20 @@ class BacktestHistoryMixin:
             ]
             result_payloads = self._history_result_payloads(connection, stale_ids)
             instrument_names = self._history_instrument_names(connection)
-        return [
-            _decode_backtest_history_row(
+        decoded: list[dict[str, object]] = []
+        repairs: dict[str, dict[str, object]] = {}
+        for row in rows:
+            record, repaired = _decode_backtest_history_row_details(
                 row,
                 instrument_names,
                 backtest_type,
                 result_payloads.get(str(row[0])),
             )
-            for row in rows
-        ]
+            decoded.append(record)
+            if repaired is not None:
+                repairs[str(row[0])] = repaired
+        self._persist_summary_repairs(repairs)
+        return decoded
 
     def list_backtest_history_all(
         self,
@@ -325,15 +363,20 @@ class BacktestHistoryMixin:
             ]
             result_payloads = self._history_result_payloads(connection, stale_ids)
             instrument_names = self._history_instrument_names(connection)
-        return [
-            _decode_backtest_history_row(
+        decoded: list[dict[str, object]] = []
+        repairs: dict[str, dict[str, object]] = {}
+        for row, backtest_type in selected:
+            record, repaired = _decode_backtest_history_row_details(
                 row,
                 instrument_names,
                 backtest_type,
                 result_payloads.get(str(row[0])),
             )
-            for row, backtest_type in selected
-        ]
+            decoded.append(record)
+            if repaired is not None:
+                repairs[str(row[0])] = repaired
+        self._persist_summary_repairs(repairs)
+        return decoded
 
     def read_backtest_history(self, history_id: str) -> dict[str, object] | None:
         """Read one complete backtest history snapshot."""

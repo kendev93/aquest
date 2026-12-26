@@ -876,15 +876,37 @@ def _decode_backtest_history_row(
         MarketDataStoreError: 摘要内容损坏或结构无效时抛出。
     """
 
+    record, _repaired = _decode_backtest_history_row_details(
+        row, instrument_names, backtest_type, result_json
+    )
+    return record
+
+
+def _decode_backtest_history_row_details(
+    row: tuple[object, ...],
+    instrument_names: Mapping[tuple[str, str], str],
+    backtest_type: str,
+    result_json: object | None = None,
+) -> tuple[dict[str, object], dict[str, object] | None]:
+    """解码列表记录，并返回可回写落库的完整摘要（仅老记录需要时）。
+
+    返回的第二个元素是带版本标记的摘要，供调用方在可写存储上做一次性回写修复，
+    避免同一条老记录每次列表都重新解析完整 result。
+    """
+
     try:
-        summary: object = json.loads(str(row[6]))
+        raw_summary: object = json.loads(str(row[6]))
     except json.JSONDecodeError as exc:
         raise MarketDataStoreError("回测历史内容损坏") from exc
-    if not isinstance(summary, dict):
+    if not isinstance(raw_summary, dict):
         raise MarketDataStoreError("回测历史摘要无效")
-    summary = dict(summary)
+    was_current = (
+        raw_summary.get(_BACKTEST_HISTORY_SUMMARY_VERSION_KEY) == _BACKTEST_HISTORY_SUMMARY_VERSION
+    )
+    summary = dict(raw_summary)
     # 版本标记只是落库内部的元信息，不能透出给接口调用方。
     summary.pop(_BACKTEST_HISTORY_SUMMARY_VERSION_KEY, None)
+    repaired: dict[str, object] | None = None
     if result_json is not None:
         try:
             result = json.loads(str(result_json))
@@ -896,10 +918,15 @@ def _decode_backtest_history_row(
                 enriched_summary = _enrich_backtest_history_names(summary, instrument_names)
                 summary = dict(enriched_summary) if isinstance(enriched_summary, dict) else {}
                 summary.update(_backtest_history_summary(enriched_result, backtest_type))
+                if not was_current:
+                    repaired = {
+                        **summary,
+                        _BACKTEST_HISTORY_SUMMARY_VERSION_KEY: _BACKTEST_HISTORY_SUMMARY_VERSION,
+                    }
     else:
         enriched_summary = _enrich_backtest_history_names(summary, instrument_names)
         summary = dict(enriched_summary) if isinstance(enriched_summary, dict) else {}
-    return {
+    record = {
         "history_id": str(row[0]),
         "backtest_type": str(row[1]),
         "created_at": str(row[2]),
@@ -908,6 +935,7 @@ def _decode_backtest_history_row(
         "duration_seconds": float(row[5]) if isinstance(row[5], (int, float)) else 0.0,
         "summary": summary,
     }
+    return record, repaired
 
 
 def _decode_full_backtest_history_row(

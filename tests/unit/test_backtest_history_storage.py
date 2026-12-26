@@ -210,6 +210,59 @@ def test_list_backtest_history_recomputes_legacy_summary_missing_new_fields(
     assert summary["baseline_win_rate"] == 0.6
 
 
+def test_list_backtest_history_repairs_legacy_summary_in_storage(tmp_path) -> None:
+    """老记录第一次列表读取后会回写带版本号的完整摘要，下次不再解析完整 result。"""
+
+    store = MarketDataStore(tmp_path / "market-db")
+    timestamp = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    result = {
+        "baseline": {"train": {"pooled_trades": {"win_rate": 0.6}}},
+        "candidates": [
+            {
+                "side": "buy",
+                "passed_constraints": True,
+                "condition": {"operator": "gte"},
+                "mining": {"lift": 1.5},
+            }
+        ],
+    }
+    with store.history_write_connection() as connection:
+        connection.execute("BEGIN")
+        connection.execute(
+            """
+            INSERT INTO backtest_history (
+                history_id, backtest_type, created_at, started_at, finished_at,
+                duration_seconds, request_json, result_json, summary_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                "legacy-repair",
+                "condition_research",
+                timestamp,
+                timestamp,
+                timestamp,
+                1.0,
+                "{}",
+                json.dumps(result, ensure_ascii=False),
+                json.dumps({"universe": "all", "processed": 10}, ensure_ascii=False),
+            ],
+        )
+        connection.execute("COMMIT")
+
+    summary = store.list_backtest_history("condition_research")[0]["summary"]
+
+    assert summary["candidate_count"] == 1
+    assert summary["top_lift"] == 1.5
+    with store.history_read_session() as connection:
+        row = connection.execute(
+            "SELECT summary_json FROM backtest_history WHERE history_id = ?",
+            ["legacy-repair"],
+        ).fetchone()
+    stored = json.loads(str(row[0]))
+    assert stored["_summary_version"] == 2
+    assert stored["candidate_count"] == 1
+
+
 def test_read_backtest_history_recomputes_legacy_summary(tmp_path) -> None:
     """详情读取同样按版本兜底：老记录摘要缺字段时从完整 result 重算。"""
 
