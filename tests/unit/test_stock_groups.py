@@ -185,6 +185,25 @@ def test_member_spread_reports_the_distribution() -> None:
     assert spread.worst is not None and spread.worst["code"] == "600002"
 
 
+def test_pivot_closes_merges_market_case_and_averages_duplicate_rows() -> None:
+    frame = pd.DataFrame(
+        {
+            "market": ["sh", "SH", "SH"],
+            "code": ["600001", "600001", "600001"],
+            "date": pd.to_datetime(["2026-01-01", "2026-01-01", "2026-01-02"]),
+            "close": [10.0, 12.0, 14.0],
+        }
+    )
+
+    wide = pivot_closes(frame)
+
+    assert list(wide.columns) == ["SH:600001"]
+    assert list(wide.index) == [20260101, 20260102]
+    # 大小写不同的市场要归到同一只票；同一 (交易日, 标的) 的重复行取均值。
+    assert wide.loc[20260101, "SH:600001"] == pytest.approx(11.0)
+    assert wide.loc[20260102, "SH:600001"] == pytest.approx(14.0)
+
+
 def test_pivot_closes_builds_a_date_by_symbol_matrix() -> None:
     frame = pd.DataFrame(
         {

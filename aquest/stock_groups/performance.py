@@ -42,6 +42,52 @@ from .models import (
 _INITIAL_CASH: Final = 1.0
 
 
+def _symbol_keys(frame: pd.DataFrame) -> tuple[np.ndarray, list[str]]:
+    """把行情行编码成「市场:代码」的整数分组号与唯一键列表。
+
+    全市场两年日线有两百多万行，逐行拼字符串再做 factorize 要 0.6 秒以上。这里分别
+    对市场和代码做因子化，用整数组合出 (市场, 代码) 对，只对唯一对拼字符串；市场
+    统一转大写后再合并，保证 ``sh`` 与 ``SH`` 落到同一个键。
+
+    Args:
+        frame: 至少包含 ``market`` 与 ``code`` 两列的行情长表。
+
+    Returns:
+        ``(codes, keys)``：``codes`` 为每行的分组编号（空值为 ``-1``），``keys`` 为
+        按首次出现顺序排列的唯一 ``市场:代码`` 字符串列表。
+    """
+
+    market_codes, market_values = pd.factorize(frame["market"])
+    code_codes, code_values = pd.factorize(frame["code"])
+    normalized: dict[str, int] = {}
+    market_remap = np.empty(len(market_values), dtype=np.int64)
+    market_names: list[str] = []
+    for index, value in enumerate(market_values):
+        text = str(value).upper()
+        target = normalized.get(text)
+        if target is None:
+            target = len(market_names)
+            normalized[text] = target
+            market_names.append(text)
+        market_remap[index] = target
+    width = max(1, len(code_values))
+    valid = (market_codes >= 0) & (code_codes >= 0)
+    if bool(valid.all()):
+        combined = market_remap[market_codes] * width + code_codes
+        pair_codes, pair_values = pd.factorize(combined)
+    else:
+        valid_combined = market_remap[market_codes[valid]] * width + code_codes[valid]
+        valid_codes, pair_values = pd.factorize(valid_combined)
+        pair_codes = np.full(len(frame), -1, dtype=valid_codes.dtype)
+        pair_codes[valid] = valid_codes
+    pair_markets, pair_code_index = np.divmod(pair_values, width)
+    keys = [
+        f"{market_names[int(market_index)]}:{code_values[int(code_index)]}"
+        for market_index, code_index in zip(pair_markets, pair_code_index)
+    ]
+    return pair_codes, keys
+
+
 def adjust_closes_for_dividends(
     frame: pd.DataFrame,
     actions_by_key: Mapping[str, Sequence[CorporateAction]],
@@ -62,16 +108,23 @@ def adjust_closes_for_dividends(
     date_column = "date" if "date" in frame.columns else "trade_date"
     if date_column not in frame.columns or "close" not in frame.columns:
         return frame
-    keys = frame["market"].astype(str).str.upper() + ":" + frame["code"].astype(str)
-    codes, uniques = pd.factorize(keys, sort=False)
+    codes, keys = _symbol_keys(frame)
     factors = np.ones(len(frame), dtype=float)
-    dates = frame[date_column]
-    for index, key in enumerate(uniques):
-        actions = actions_by_key.get(str(key))
+    date_values = frame[date_column].to_numpy()
+    # 先按标的把所有行号排好，再只对带除权事件的标的分段计算因子。原来的写法对每个
+    # 事件标的都做一次全表布尔掩码，全市场 5000 只 × 两年日线会退化成百亿次比较。
+    order = np.argsort(codes, kind="stable")
+    sorted_codes = codes[order]
+    boundaries = np.searchsorted(sorted_codes, np.arange(len(keys) + 1))
+    for index, key in enumerate(keys):
+        actions = actions_by_key.get(key)
         if not actions:
             continue
-        mask = codes == index
-        factors[mask] = build_factor_series(dates[mask], tuple(actions))
+        start, stop = int(boundaries[index]), int(boundaries[index + 1])
+        if start >= stop:
+            continue
+        positions = order[start:stop]
+        factors[positions] = build_factor_series(date_values[positions], tuple(actions))
     result = frame.copy()
     for column in ("open", "close"):
         if column in result:
@@ -93,18 +146,38 @@ def pivot_closes(frame: pd.DataFrame) -> pd.DataFrame:
     date_column = "date" if "date" in frame.columns else "trade_date"
     if date_column not in frame.columns:
         return pd.DataFrame()
-    work = pd.DataFrame(
-        {
-            "day": _as_day_numbers(frame[date_column]),
-            "key": frame["market"].astype(str).str.upper() + ":" + frame["code"].astype(str),
-            "close": pd.to_numeric(frame["close"], errors="coerce"),
-        }
-    )
-    work = work.dropna(subset=["day", "key"])
-    if work.empty:
+    day_numbers = pd.to_numeric(_as_day_numbers(frame[date_column]), errors="coerce")
+    codes, keys = _symbol_keys(frame)
+    day_values = day_numbers.to_numpy(dtype="float64", na_value=np.nan)
+    closes = pd.to_numeric(frame["close"], errors="coerce").to_numpy(dtype=float)
+    valid = ~np.isnan(day_values) & (codes >= 0)
+    if not bool(valid.any()):
         return pd.DataFrame()
-    wide = work.groupby(["day", "key"], sort=True)["close"].mean().unstack("key")
-    return wide.sort_index()
+    if not bool(valid.all()):
+        day_values = day_values[valid]
+        codes = codes[valid]
+        closes = closes[valid]
+    days, day_codes = np.unique(day_values.astype(np.int64), return_inverse=True)
+    # 列按字典序排，和原来 groupby(sort=True).unstack() 的列顺序保持一致。
+    key_order = np.argsort(np.asarray(keys, dtype=object), kind="stable")
+    column_order = np.empty(len(keys), dtype=np.int64)
+    column_order[key_order] = np.arange(len(keys))
+    columns = [keys[int(index)] for index in key_order]
+    width = len(keys)
+    flat = day_codes.astype(np.int64) * width + column_order[codes]
+    size = len(days) * width
+    # 同一 (交易日, 标的) 理论上唯一，这里仍按均值口径处理重复行，与旧实现一致。
+    close_valid = ~np.isnan(closes)
+    sums = np.bincount(flat[close_valid], weights=closes[close_valid], minlength=size)
+    counts = np.bincount(flat[close_valid], minlength=size)
+    values = np.full(size, np.nan, dtype=float)
+    filled = counts > 0
+    values[filled] = sums[filled] / counts[filled]
+    return pd.DataFrame(
+        values.reshape(len(days), width),
+        index=pd.Index(days, dtype="Int64"),
+        columns=pd.Index(columns, dtype="str"),
+    )
 
 
 #: 批量查事件时一次带多少只标的。全市场约 5000 只，一次性拼成 OR 条件会让 SQL

@@ -24,6 +24,7 @@ import pandas as pd
 from .models import (
     MARKET_CURVE_LABEL,
     MIN_TRADING_DAYS,
+    BasketCurve,
     GroupMember,
 )
 from .performance import equal_weight_curve, excess_return
@@ -107,11 +108,22 @@ def window_return(
     market_prices: pd.DataFrame,
     members: Sequence[GroupMember],
     window: int,
+    *,
+    market_curve: BasketCurve | None = None,
 ) -> WindowReturn | None:
     """Equal-weight return of ``members`` over the last ``window`` trading days.
 
     全市场对照用的是同一个窗口、同一份矩阵的**全部**标的，所以两边可以直接相减；
     组那一侧先按成员取子集，起点无价的照样剔除（口径与 performance 一致）。
+
+    Args:
+        market_prices: 日期 × 标的的复权收盘价宽表。
+        members: 该组的成员列表。
+        window: 回看的交易日数。
+        market_curve: 预先算好的同窗口全市场曲线；批量汇总时复用，单组调用可省略。
+
+    Returns:
+        该窗口的收益摘要；窗口不足最少交易日时返回 ``None``。
     """
 
     if market_prices.empty:
@@ -124,7 +136,8 @@ def window_return(
     # 静默少算几只。补成全 NaN 列，price_ratios 会当"起点无价"剔掉并如实计数。
     keys = [f"{member.market}:{member.code}" for member in members]
     group_curve = equal_weight_curve(window_prices.reindex(columns=keys), "组")
-    market_curve = equal_weight_curve(window_prices, MARKET_CURVE_LABEL)
+    if market_curve is None:
+        market_curve = equal_weight_curve(window_prices, MARKET_CURVE_LABEL)
     return WindowReturn(
         window=window,
         trading_days=days,
@@ -141,13 +154,24 @@ def summarize_groups(
     groups: Mapping[str, Sequence[GroupMember]],
     windows: Sequence[int],
 ) -> tuple[GroupSummary, ...]:
-    """Every group's numbers, from one already-loaded price matrix."""
+    """Every group's numbers, from one already-loaded price matrix.
 
+    同一窗口下全市场对照对所有组完全相同，先按窗口各算一次再复用，避免组数越多
+    重复扫全市场矩阵的次数越多。
+    """
+
+    market_curves: dict[int, BasketCurve | None] = {
+        window: equal_weight_curve(market_prices.tail(window), MARKET_CURVE_LABEL)
+        for window in windows
+    }
     summaries: list[GroupSummary] = []
     for group_id, members in groups.items():
         entries = [
             item
-            for item in (window_return(market_prices, members, w) for w in windows)
+            for item in (
+                window_return(market_prices, members, w, market_curve=market_curves[w])
+                for w in windows
+            )
             if item is not None
         ]
         summaries.append(GroupSummary(group_id=group_id, windows=tuple(entries)))

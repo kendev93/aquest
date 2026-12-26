@@ -11,14 +11,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import uuid
+from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from datetime import date, datetime, timedelta
-from typing import Any, cast
+from threading import Lock
+from typing import Any
 
 import pandas as pd
-
-from aquest.market_data.models import InstrumentRef, MarketCode
 
 from .models import (
     GROUP_CURVE_LABEL,
@@ -53,8 +54,75 @@ from .summary import (
 class StockGroupService:
     """Save baskets of instruments and report what they did afterwards."""
 
+    #: 全市场复权矩阵很贵（两年窗口约 20 MB、冷读数秒），同一窗口 + 同一份行情版本
+    #: 直接复用；只留最近两套，避免不同入组日把内存撑大。
+    _MAX_CACHED_MATRICES = 2
+
     def __init__(self, store: Any) -> None:
         self._store = store
+        self._matrix_cache: OrderedDict[tuple[date, date, str], pd.DataFrame] = OrderedDict()
+        self._matrix_cache_lock = Lock()
+
+    def clear_cache(self) -> None:
+        """清空进程内缓存的行情矩阵（行情重写后显式调用）。"""
+
+        with self._matrix_cache_lock:
+            self._matrix_cache.clear()
+
+    def _market_revision(self) -> str | None:
+        """返回行情与除权事件的整体版本摘要；存储层不支持版本时返回 ``None``。
+
+        日线或除权事件有任何改动，``data_revisions`` 给出的摘要都会变化，缓存矩阵
+        随之失效。存储层没有这个接口（测试替身）时退化为不缓存，宁可不缓存也不
+        拿旧行情算数。
+        """
+
+        revisions = getattr(self._store, "data_revisions", None)
+        if not callable(revisions):
+            return None
+        try:
+            mapping = revisions()
+        except Exception:  # noqa: BLE001 - 版本取不到就退化为不缓存
+            return None
+        digest = hashlib.sha256()
+        for key in sorted(mapping):
+            digest.update(f"{key[0]}:{key[1]}={mapping[key]}\n".encode())
+        return digest.hexdigest()
+
+    def _adjusted_market_matrix(
+        self,
+        start: date,
+        end: date,
+        revision: str | None,
+    ) -> pd.DataFrame:
+        """读取并缓存指定窗口的全市场复权收盘价矩阵。
+
+        Args:
+            start: 窗口起始日。
+            end: 窗口结束日。
+            revision: 行情与事件版本摘要；为 ``None`` 时跳过缓存直接读库。
+
+        Returns:
+            日期 × 标的的复权收盘价宽表。
+        """
+
+        key = (start, end, revision or "")
+        if revision is not None:
+            with self._matrix_cache_lock:
+                cached = self._matrix_cache.get(key)
+                if cached is not None:
+                    self._matrix_cache.move_to_end(key)
+                    return cached
+        matrix = adjusted_close_matrix(
+            self._store, self._store.read_close_matrix(start_date=start, end_date=end)
+        )
+        if revision is not None:
+            with self._matrix_cache_lock:
+                self._matrix_cache[key] = matrix
+                self._matrix_cache.move_to_end(key)
+                while len(self._matrix_cache) > self._MAX_CACHED_MATRICES:
+                    self._matrix_cache.popitem(last=False)
+        return matrix
 
     # ------------------------------------------------------------------
     # 读取
@@ -205,9 +273,7 @@ class StockGroupService:
         end = self._store.latest_trade_date() or date.today()
         # 交易日 → 自然日的换算宁可多读几天：少读了窗口就不满，多读只是多切几行。
         start = end - timedelta(days=span * 7 // 5 + 30)
-        market_prices = adjusted_close_matrix(
-            self._store, self._store.read_close_matrix(start_date=start, end_date=end)
-        )
+        market_prices = self._adjusted_market_matrix(start, end, self._market_revision())
         if market_prices.empty:
             return _summary_payload(chosen, (), None)
         summaries = summarize_groups(market_prices, groups, chosen)
@@ -268,17 +334,7 @@ class StockGroupService:
                     f"{format_day(latest)}——入组之后还没有新的交易日可观察，先同步行情再看。",
                 ),
             )
-        refs = [
-            InstrumentRef(
-                market=cast(MarketCode, member.market),
-                code=member.code,
-                instrument_type="stock",
-            )
-            for member in members
-        ]
-        market_prices = adjusted_close_matrix(
-            self._store, self._store.read_close_matrix(start_date=start, end_date=end)
-        )
+        market_prices = self._adjusted_market_matrix(start, end, self._market_revision())
         if market_prices.empty:
             return GroupPerformance(
                 group_id=str(record["group_id"]),
@@ -294,9 +350,10 @@ class StockGroupService:
                 truncated=truncated,
                 notes=(*notes, "这段时间里库里没有行情，无法计算表现"),
             )
-        group_prices = adjusted_close_matrix(
-            self._store, self._store.read_close_matrix(refs, start_date=start, end_date=end)
-        ).reindex(market_prices.index)
+        # 组内标的都在全市场矩阵里，按列取子集即可；库里没有行情的成员补成全 NaN
+        # 列，后续 excluded / stalled 会照旧把它们如实点名。
+        group_keys = [f"{member.market}:{member.code}" for member in members]
+        group_prices = market_prices.reindex(columns=group_keys)
         group_curve = equal_weight_curve(group_prices, GROUP_CURVE_LABEL)
         market_curve = equal_weight_curve(market_prices, MARKET_CURVE_LABEL)
         excluded = _excluded(group_prices, members)

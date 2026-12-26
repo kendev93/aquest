@@ -189,6 +189,36 @@ def test_performance_compares_the_group_with_the_whole_market(tmp_path: Path) ->
     assert spread["best"]["code"] == "600001"
 
 
+def test_cached_market_matrix_is_invalidated_when_bars_change(tmp_path: Path) -> None:
+    """行情改写后缓存矩阵必须失效：日期没变但数值变了也要看到新结果。"""
+
+    store = _store(tmp_path)
+    store.save_stock_group(
+        "g1",
+        name="探针组",
+        items=[{"market": "SH", "code": "600001", "name": "A"}],
+        created_at=datetime.combine(START, datetime.min.time()),
+    )
+    with TestClient(create_app(market_data_store=store, auto_sync_enabled=False)) as client:
+        before_perf = client.get("/api/v1/stock-groups/g1/performance").json()["data"]
+        before_summary = client.get(
+            "/api/v1/stock-groups/summary", params={"windows": "10"}
+        ).json()["data"]
+        # 同一段日期改写价格：版本摘要会变，缓存不能继续给旧矩阵。
+        store.replace_local_bars("SH", "600001", "stock", _bars(list(np.linspace(10, 15, DAYS))))
+        after_perf = client.get("/api/v1/stock-groups/g1/performance").json()["data"]
+        after_summary = client.get("/api/v1/stock-groups/summary", params={"windows": "10"}).json()[
+            "data"
+        ]
+
+    assert before_perf["group_curve"]["performance"]["total_return"] == pytest.approx(1.0)
+    assert after_perf["group_curve"]["performance"]["total_return"] == pytest.approx(0.5)
+    before_window = before_summary["groups"][0]["windows"][0]
+    after_window = after_summary["groups"][0]["windows"][0]
+    assert before_window["group_return"] == pytest.approx(1.0)
+    assert after_window["group_return"] == pytest.approx(0.5)
+
+
 def test_performance_names_members_that_stopped_having_prices(tmp_path: Path) -> None:
     """摘牌的票不能悄悄冻在曲线里：要点名，但也不替用户把它按末次价卖掉。"""
 
