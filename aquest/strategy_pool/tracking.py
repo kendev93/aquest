@@ -13,7 +13,7 @@ import numpy as np
 import pandas as pd
 
 from aquest.backtest.trades import count_closed_trades
-from aquest.indicators.cache import frame_fingerprint
+from aquest.indicators.cache import frame_fingerprint, frame_prefix_fingerprints
 from aquest.market_data.adjustment import mark_adjusted
 from aquest.market_data.models import StockRef
 from aquest.market_data.store_base import RESEARCH_START
@@ -106,21 +106,34 @@ def account_summary(
     )
 
 
-def _context_prefix(context: _StockSeries, count: int, raw: pd.DataFrame) -> str:
+def _context_prefix(context: _StockSeries, count: int, raw_fingerprint: str = "") -> str:
     digest = hashlib.sha256(ENGINE_VERSION.encode())
+
+    def update(name: str, values: np.ndarray) -> None:
+        prefix = np.ascontiguousarray(values[:count])
+        digest.update(name.encode() + prefix.dtype.str.encode())
+        digest.update(memoryview(prefix).cast("B"))
+
     for field in ("dates", "opens", "highs", "lows", "closes", "atrs", "buy_mask", "sell_mask"):
-        array = np.ascontiguousarray(getattr(context, field)[:count])
-        digest.update(field.encode() + array.dtype.str.encode() + array.tobytes())
+        update(field, getattr(context, field))
     for category in ("signals", "values"):
         for name, values in sorted(getattr(context, category).items()):
-            array = np.ascontiguousarray(values[:count])
-            digest.update((category + name).encode() + array.dtype.str.encode() + array.tobytes())
+            update(category + name, values)
     if count:
-        last = str(int(context.dates[count - 1]))
-        end = pd.Timestamp(f"{last[:4]}-{last[4:6]}-{last[6:8]}")
-        selected = raw.loc[pd.to_datetime(raw["date"]) <= end]
-        digest.update(frame_fingerprint(selected).encode())
+        digest.update(raw_fingerprint.encode())
     return digest.hexdigest()
+
+
+def _raw_prefix_fingerprints(raw: pd.DataFrame, end_dates: Sequence[int]) -> tuple[str, ...]:
+    dates = pd.to_datetime(raw["date"])
+    ends = [
+        pd.Timestamp(year=day // 10000, month=day // 100 % 100, day=day % 100) for day in end_dates
+    ]
+    if dates.is_monotonic_increasing:
+        return frame_prefix_fingerprints(
+            raw, [int(dates.searchsorted(end, side="right")) for end in ends]
+        )
+    return tuple(frame_fingerprint(raw.loc[dates <= end]) for end in ends)
 
 
 #: 跟踪回放给出的同窗口基准口径。与条目里研究时写下的 ``benchmark_json`` 分开标记，
@@ -262,6 +275,7 @@ def replay_account(
     fingerprint = _portfolio_fingerprint([context])
     mark("context_s")
     checkpoint = None
+    final_raw_fingerprint: str | None = None
     mode = "initialized"
     if previous:
         mode = "rebuilt"
@@ -273,11 +287,16 @@ def replay_account(
                 and previous.get("signature") == version["signature"]
                 and count <= len(dates)
                 and tuple(dates[:count]) == saved.processed_dates
-                and previous.get("prefix_hash") == _context_prefix(context, count, raw)
             ):
-                # Only a verified historical/indicator prefix may be rebound to an appended dataset.
-                checkpoint = replace(saved, data_fingerprint=fingerprint)
-                mode = "incremental"
+                raw_fingerprint = ""
+                if count:
+                    raw_fingerprint, final_raw_fingerprint = _raw_prefix_fingerprints(
+                        raw, (int(context.dates[count - 1]), int(context.dates[len(dates) - 1]))
+                    )
+                if previous.get("prefix_hash") == _context_prefix(context, count, raw_fingerprint):
+                    # A verified prefix can be rebound to the appended dataset.
+                    checkpoint = replace(saved, data_fingerprint=fingerprint)
+                    mode = "incremental"
         except (KeyError, TypeError, ValueError):
             checkpoint = None
     mark("prefix_s")
@@ -419,9 +438,12 @@ def replay_account(
     for key in ("equity_curve", "trades", "states", "ranking_events"):
         detail.pop(key, None)
     mark("summary_s")
-    # 收尾这份哈希是留给下一轮的：第二天要用它校验「已处理前缀」没变过，
-    # 所以每天会为此标的整段历史算两次哈希（一次校验、一次存档）。
-    prefix_hash = _context_prefix(context, len(dates), raw)
+    # Keep the existing fingerprint format so pre-upgrade checkpoints still resume.
+    if final_raw_fingerprint is None:
+        (final_raw_fingerprint,) = _raw_prefix_fingerprints(
+            raw, (int(context.dates[len(dates) - 1]),)
+        )
+    prefix_hash = _context_prefix(context, len(dates), final_raw_fingerprint)
     mark("finalize_s")
     return dict(
         engine=ENGINE_VERSION,

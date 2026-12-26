@@ -144,6 +144,10 @@ def frame_fingerprint(frame: pd.DataFrame) -> str:
     intentionally preserved because all supported formulas are causal arrays.
     """
 
+    return _fingerprint_row_hashes(_frame_row_hashes(frame))
+
+
+def _frame_row_hashes(frame: pd.DataFrame) -> np.ndarray:
     columns = [
         column
         for column in (*_FINGERPRINT_COLUMNS, *_OPTIONAL_FINGERPRINT_COLUMNS)
@@ -157,12 +161,41 @@ def frame_fingerprint(frame: pd.DataFrame) -> str:
     for column in _FINGERPRINT_COLUMNS[1:]:
         if column in canonical:
             canonical[column] = pd.to_numeric(canonical[column], errors="coerce")
+    return np.ascontiguousarray(
+        pd.util.hash_pandas_object(canonical, index=False).to_numpy(dtype=np.uint64, copy=False)
+    )
+
+
+def _fingerprint_row_hashes(hashes: np.ndarray) -> str:
     digest = hashlib.sha256()
-    digest.update(str(len(canonical)).encode("ascii"))
+    digest.update(str(len(hashes)).encode("ascii"))
     digest.update(b"\0")
-    hashed = pd.util.hash_pandas_object(canonical, index=False)
-    digest.update(hashed.to_numpy(dtype=np.uint64, copy=False).tobytes())
+    digest.update(memoryview(hashes).cast("B"))
     return digest.hexdigest()
+
+
+def frame_prefix_fingerprints(frame: pd.DataFrame, lengths: Sequence[int]) -> tuple[str, ...]:
+    """Compute the existing fingerprints for several positional prefixes."""
+    # Object prices and date strings can be inferred differently on a shorter
+    # sample. Reuse row hashes only for inputs with stable canonical types.
+    can_share = (
+        len(lengths) > 1
+        and "date" in frame
+        and pd.api.types.is_datetime64_any_dtype(frame["date"])
+        and all(
+            column in frame and frame[column].dtype.kind in "bifu"
+            for column in _FINGERPRINT_COLUMNS[1:]
+        )
+        and all(
+            column not in frame
+            or pd.api.types.infer_dtype(frame[column], skipna=True) in {"string", "empty"}
+            for column in _OPTIONAL_FINGERPRINT_COLUMNS
+        )
+    )
+    if can_share:
+        hashes = _frame_row_hashes(frame.iloc[: max(lengths)])
+        return tuple(_fingerprint_row_hashes(hashes[:length]) for length in lengths)
+    return tuple(frame_fingerprint(frame.iloc[:length]) for length in lengths)
 
 
 def chunk_data_fingerprint(

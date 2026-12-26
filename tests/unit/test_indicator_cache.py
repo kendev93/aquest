@@ -15,7 +15,7 @@ from aquest.backtest.models import BacktestConfig
 from aquest.backtest.service import BacktestService
 from aquest.formulas.custom import evaluate_custom_formula, parse_formula
 from aquest.formulas.registry import FORMULA_REGISTRY, FormulaRegistry
-from aquest.indicators.cache import IndicatorCache, frame_fingerprint
+from aquest.indicators.cache import IndicatorCache, frame_fingerprint, frame_prefix_fingerprints
 from aquest.indicators.precompute import (
     IndicatorPrecomputeService,
     PrecomputeCancelledError,
@@ -58,6 +58,23 @@ def _bars(length: int = 80, *, start: str = "2024-01-01") -> pd.DataFrame:
             "amount": close * 100_000.0,
             "bar_status": "completed",
         }
+    )
+
+
+@pytest.mark.parametrize("object_prices", [False, True])
+def test_shared_row_hashes_match_independent_frame_prefixes(object_prices: bool) -> None:
+    frame = _bars()
+    frame["price_basis"] = "raw"
+    frame.loc[0, "bar_status"] = None
+    frame.loc[50:, "bar_status"] = "provisional"
+    frame.loc[3, "amount"] = np.nan
+    frame.loc[4, "close"] = -0.0
+    if object_prices:
+        frame["volume"] = ["100000"] * 40 + ["100000.25"] * 40
+
+    lengths = (0, 1, 40, 75, 80)
+    assert frame_prefix_fingerprints(frame, lengths) == tuple(
+        frame_fingerprint(frame.iloc[:length]) for length in lengths
     )
 
 

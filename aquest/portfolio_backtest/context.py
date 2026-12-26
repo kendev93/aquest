@@ -415,9 +415,17 @@ class PortfolioContextMixin(_PortfolioServiceState):
         indices = self._window_indices(prepared, config.start_date, config.end_date)
         window = prepared.iloc[indices].reset_index(drop=True)
         metric_closes = metric_frame["close"].to_numpy(dtype=float)[indices].copy()
-        dates = np.asarray(
-            [int(pd.Timestamp(value).strftime("%Y%m%d")) for value in window["date"]],
-            dtype=np.int64,
+        local_dates = window["date"]
+        if local_dates.dt.tz is not None:
+            local_dates = local_dates.dt.tz_localize(None)
+        days = local_dates.to_numpy(dtype="datetime64[D]")
+        months = days.astype("datetime64[M]")
+        years = months.astype("datetime64[Y]").astype(np.int64) + 1970
+        dates = (
+            years * 10000
+            + (months.astype(np.int64) % 12 + 1) * 100
+            + (days - months.astype("datetime64[D]")).astype(np.int64)
+            + 1
         )
         return _ContextBase(
             frame=prepared,

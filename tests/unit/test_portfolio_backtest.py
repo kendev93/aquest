@@ -526,6 +526,22 @@ class _CountingReadAdapter(FakeAdapter):
         return super().read_stock(ref)
 
 
+def test_context_dates_preserve_local_day_across_utc_boundary() -> None:
+    adapter = FakeAdapter()
+    service = PortfolioBacktestService(adapter=adapter)
+    ref = adapter.stock_ref("/tmp/vipdoc", "SH", "600000")
+    frame = stock_frame([10, 11, 12])
+    frame["date"] = pd.date_range(
+        "1969-12-31 00:05", periods=len(frame), freq="D", tz="Asia/Shanghai"
+    )
+
+    base = service._build_context_base(
+        ref, config(start_date=date(1969, 12, 31), end_date=date(1970, 1, 2)), frame, (), 14
+    )
+
+    assert base.dates.tolist() == [19691231, 19700101, 19700102]
+
+
 def test_context_base_cache_hits_within_same_window() -> None:
     """同股同窗口的逐候选评估复用底座：行情只读一次，结果逐字段一致。"""
 
