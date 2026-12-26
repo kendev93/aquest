@@ -1904,17 +1904,21 @@ class MarketStrategyPoolService:
             "all",
             instrument_types=("stock",),
         )
-        with self._store.read_session() as connection:
-            completed_symbols = {
-                (str(row[0]), str(row[1]))
-                for row in connection.execute(
-                    """
-                    SELECT DISTINCT market, code
-                    FROM daily_bars
-                    WHERE instrument_type = 'stock' AND bar_status = 'completed'
-                    """
-                ).fetchall()
-            }
+        completed_reader = getattr(self._store, "read_completed_symbols", None)
+        if callable(completed_reader):
+            completed_symbols = set(completed_reader())
+        else:
+            with self._store.read_session() as connection:
+                completed_symbols = {
+                    (str(row[0]), str(row[1]))
+                    for row in connection.execute(
+                        """
+                        SELECT DISTINCT market, code
+                        FROM daily_bars
+                        WHERE instrument_type = 'stock' AND bar_status = 'completed'
+                        """
+                    ).fetchall()
+                }
         refs = [ref for ref in refs if (ref.market, ref.code) in completed_symbols]
         # 板块与 ST 过滤只决定"谁参与全市场研究"，不改变单票的研究口径，所以
         # 这两个参数刻意不进入 config_fingerprint——否则用户改一次勾选，全部
@@ -2243,6 +2247,12 @@ class MarketStrategyPoolService:
         }
 
     def _common_calendar(self) -> list[date]:
+        calendar_reader = getattr(self._store, "read_completed_trading_dates", None)
+        if callable(calendar_reader):
+            try:
+                return list(calendar_reader(instrument_type="stock"))
+            except TypeError:
+                pass
         with self._store.read_session() as connection:
             rows = connection.execute(
                 """

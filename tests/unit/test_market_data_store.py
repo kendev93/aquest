@@ -132,6 +132,8 @@ def test_research_trading_dates_ignore_provisional_and_hfq_only_sessions(
 
     assert store.read_trading_dates() == [date(2024, 1, 2), date(2024, 1, 3), date(2024, 1, 4)]
     assert store.read_completed_trading_dates() == [date(2024, 1, 2)]
+    assert store.read_completed_trading_dates(instrument_type="stock") == [date(2024, 1, 2)]
+    assert store.read_completed_symbols() == [("SH", "600000")]
 
     # 日历表同口径：provisional 与 hfq-only 的日期不能进去，否则自动同步会把目标日
     # 定在一个研究视图里根本不存在、也没有收盘数据的交易日上。

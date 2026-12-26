@@ -230,8 +230,11 @@ class MarketDataStore(_StoreBase):
     def read_trading_dates(self) -> list[date]:
         return self._bars.read_trading_dates()
 
-    def read_completed_trading_dates(self) -> list[date]:
-        return self._bars.read_completed_trading_dates()
+    def read_completed_trading_dates(self, *, instrument_type: str | None = None) -> list[date]:
+        return self._bars.read_completed_trading_dates(instrument_type=instrument_type)
+
+    def read_completed_symbols(self) -> list[tuple[str, str]]:
+        return self._bars.read_completed_symbols()
 
     def rebuild_trading_calendar_from_bars(self) -> int:
         return self._bars.rebuild_trading_calendar_from_bars()
