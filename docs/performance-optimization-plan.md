@@ -24,7 +24,7 @@
 | 编号 | 方向 | 优先级 | 预期收益 | 主要位置 | 风险/前置 | 状态 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | PERF-1 | 复用 spawn 进程池，消除每任务/每阶段重启 | **P1** | 消除多阶段/多标的重复启动与 import 开销；减少 spawn 风暴 | `strategy_discovery/service.py`、`condition_research/parallel.py`、`individual_research/parallel_validation.py`、`strategy_discovery/replay_service.py` | 中：快照临时目录生命周期、BrokenProcessPool 隔离、预算租约 | 部分完成。同股风控与单次条件研究已复用池 |
-| PERF-2 | 压掉寻优/规则对路径的每候选固定开销 | **P1** | 直接缩短单个候选评估与规则对验证的墙钟 | `strategy_discovery/service.py:_evaluate_candidate`、`portfolio_backtest/report.py:_build_search_summary`、`snapshot.py` | 中：指标口径必须与 `PerformanceAnalyzer` 差分对拍 | 已实测。数组指标原型已撤销，其余候选开销暂缓 |
+| PERF-2 | 压掉寻优/规则对路径的每候选固定开销 | **P1** | 直接缩短单个候选评估与规则对验证的墙钟 | `strategy_discovery/service.py:_evaluate_candidate`、`portfolio_backtest/report.py:_build_search_summary`、`snapshot.py` | 中：指标口径必须与 `PerformanceAnalyzer` 差分对拍 | 部分完成。共享规则对配置，减少现有绩效分析的输入转换 |
 | PERF-3 | PostgreSQL 批量读写路径 | **P1/P2** | 全市场快照读取与指标缓存批量读的 I/O 与 Python 对象化开销 | `market_data/postgres_state.py`、`store_bars.py`、`store_indicator_cache.py` | 中低：可用 `EXPLAIN (ANALYZE, BUFFERS)` 与大数据量 fixture 验证 | 部分完成。指定标的预热、批量日线 COPY（`992f078`）已落地，缓存索引待评估 |
 | PERF-4 | 快照与指标构建热点 | **P2** | 缩短首次构建/缓存未命中时的 `snapshot_seconds` 与 `indicator_compute_seconds` | `strategy_discovery/snapshot.py`、`indicators/precompute.py`、`portfolio_backtest/context.py` | 低：输出必须与现快照逐值一致 | 已实测。暂缓，先量全市场峰值内存 |
 | PERF-5 | 并发默认值与过订阅 | **P2** | 8 核（6P+2E）下减少重进程争抢 P 核与主进程饥饿 | `concurrency.py`、`strategy_pool/service.py`、`condition_research/resources.py` | 需实测 6/7/8 worker 与不同形状，先量后改 | 已实测。维持现有默认并发 |
@@ -116,7 +116,7 @@
 
 ### PERF-2 每候选固定开销（P1）
 
-**暂缓开发**：合成输入下，数组指标原型的摘要计算快约 3–13 倍，但空成交、单点净值、
+**数组指标原型暂缓**：合成输入下，数组指标原型的摘要计算快约 3–13 倍，但空成交、单点净值、
 拒单和换手率存在差分。`report.py` 的指标原型已撤销。`snapshot.py` 的缓存原型尚未得到
 独立收益数据，实验改动也已撤销。后续如继续开发，先分别测量热点，并补上逐字段与寻优回放对拍。
 
@@ -124,7 +124,29 @@
 中位数从 **36.2 µs → 15.3 µs**，上下文 JSON 键另耗 **7.8 µs**。4 个真实评估 worker
 处理 96 个候选时，8 个候选一包使估算的 pickle 输入从 200,160 B 降到 50,532 B，
 墙钟仅 **219.4 ms → 214.0 ms**，指标和交易指纹一致。16 个候选时同样分包只形成两个任务，
-墙钟 **38.8 ms → 72.7 ms**。优先级维持暂缓。继续开发需对拍完整寻优与普通回测。
+墙钟 **38.8 ms → 72.7 ms**。固定分包暂缓。
+
+**已完成（规则对验证与指标输入）**：规则对配置提交 `e709c59`，绩效输入提交 `a42e55c`。
+标的和训练、验证配置在进程初始化时传入，每个任务
+只传两条规则，顺序和在途上限沿用原实现。绩效仍调用同一个 `PerformanceAnalyzer`，
+减少成交表中指标计算用不到的列，持仓天数按列迭代，标准八位日期直接解析。保留原有
+FIFO 配对、拒单口径、除权刷新和成交明细。
+
+1,450 根合成日线，225 个规则对，各并发数运行三轮取中位数。逐组指标、数据指纹和顺序均一致。
+逐任务 pickle 估算从 477,225 B 降至 80,325 B，另有每个 worker 一次初始化传输。
+
+| 评估进程数 | 旧版 | 新版 |
+| --- | ---: | ---: |
+| 1 | 2.732 s | 2.527 s |
+| 2 | 1.920 s | 1.830 s |
+| 4 | 1.872 s | 1.543 s |
+
+同一合成策略池，4 标的中 3 个复用、1 个到期重研，规则组沿用各自 seed，每组上限 1,000 trials。
+新旧版榜单、绩效、快照、成交指纹和入池条目一致，抽检的两个榜首候选可由普通回测复现。
+另对拍 120 组完整绩效摘要，覆盖空成交、单点净值、拒单、多个标的与日期缺口，逐字段一致。
+全流程对拍使用独立源码目录，Numba 编译缓存状态不同，整轮墙钟不作为提速结论。
+
+`sh scripts/verify_ci.sh python` 通过，2041 项测试通过，覆盖率 87.40%，Ruff 和 mypy 通过。
 
 **现状与问题**
 
@@ -140,8 +162,8 @@
   数组 + 成交 pnl/名义金额数组），完整 `PerformanceAnalyzer` 仍留给最终完整回测。
 - `aquest/strategy_discovery/snapshot.py:_context_config_cache_key`：`risk_only` 复用路径
   每个候选做一次 `json.dumps` 生成上下文缓存键；候选结构不变时可复用键。
-- `aquest/individual_research/parallel_validation.py:config_payload`：每个规则对递归展开两份
-  完整配置字典再 IPC；可按规则对缓存或只传规则差异。
+- `aquest/individual_research/parallel_validation.py:config_payload`：已将两份公共配置移入 worker
+  初始化。规则对验证中每次重查公司行动的耗时可独立测量，需保留公司行动刷新语义。
 
 **验收与测试**
 
