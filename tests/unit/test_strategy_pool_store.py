@@ -97,7 +97,8 @@ def test_list_entries_cache_returns_isolated_copies_and_invalidates(tmp_path) ->
         market="SH",
         code="600000",
         name="浦发银行",
-        annual_candidate={"candidate_id": "first"},
+        annual_candidate={"candidate_id": "first", "metrics": {"annual_return": 0.12}},
+        benchmark={"full_period": {"total_return": 0.2}},
         sharpe_candidate=None,
         data_fingerprint="bars-1",
         config_fingerprint="config-1",
@@ -106,11 +107,15 @@ def test_list_entries_cache_returns_isolated_copies_and_invalidates(tmp_path) ->
 
     first = pool.list_entries(objective="annual_return")
     # 调用方会往条目上挂展示字段或改候选映射，不能污染缓存里的那份。
+    first[0]["automatic_candidates"]["annual_return"]["metrics"]["annual_return"] = 99
+    first[0]["benchmark"]["full_period"]["total_return"] = 99
     first[0]["active_candidate"] = "mutated"
     first[0]["automatic_candidates"]["annual_return"] = "changed"
     second = pool.list_entries(objective="annual_return")
 
     assert second[0].get("active_candidate") is None
+    assert second[0]["automatic_candidates"]["annual_return"]["metrics"]["annual_return"] == 0.12
+    assert second[0]["benchmark"]["full_period"]["total_return"] == 0.2
     assert second[0]["automatic_candidates"]["annual_return"]["candidate_id"] == "first"
 
     pool.upsert_automatic(

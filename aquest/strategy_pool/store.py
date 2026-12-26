@@ -6,6 +6,7 @@ import json
 import uuid
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
+from copy import deepcopy
 from datetime import datetime, timezone
 from threading import Lock
 from typing import Literal, cast
@@ -733,16 +734,8 @@ class StrategyPoolStore:
 
 
 def _clone_entries(entries: list[dict[str, object]]) -> list[dict[str, object]]:
-    """拷贝每条记录的顶层与候选映射容器，避免调用方改写污染进程内缓存。"""
-
-    return [
-        {
-            **item,
-            "automatic_candidates": dict(cast(Mapping[str, object], item["automatic_candidates"])),
-            "manual_overrides": dict(cast(Mapping[str, object], item["manual_overrides"])),
-        }
-        for item in entries
-    ]
+    """Return a detached copy, including nested candidate and benchmark data."""
+    return deepcopy(entries)
 
 
 def _row_to_entry(row: object) -> dict[str, object]:
