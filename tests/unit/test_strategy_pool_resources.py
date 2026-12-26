@@ -219,7 +219,7 @@ def test_process_budget_does_not_double_charge_memory_already_used_by_leases(mon
 
 
 def test_pool_ramp_can_start_with_several_slots_within_the_resource_limit() -> None:
-    """跟踪扫描起步就要几个 worker：默认从 1 个、每 30 秒 +1，前几分钟一直在爬坡。
+    """跟踪扫描起步就要几个 worker：默认从 1 个、每 15 秒 +1，前几分钟一直在爬坡。
 
     初始目标只是起步更快，不能越过内存/CPU 算出的资源上限。
     """
