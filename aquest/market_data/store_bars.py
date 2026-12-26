@@ -1453,10 +1453,12 @@ class BarsStore:
                 ") AS selected ORDER BY selected.trade_date"
             )
         else:
+            # 不在这里按交易日排序：全市场两年有 260 万行，排序会让服务端多花约半秒
+            # 并落盘临时文件；下游复权会按标的自行处理日期顺序，透视矩阵本身按日期
+            # 建轴，不依赖行的返回顺序。
             query = (
                 f"SELECT bars.market, bars.code, bars.trade_date, bars.close{open_column} "
-                f"FROM daily_bars AS bars{join_clause} WHERE {condition_text} "
-                "ORDER BY bars.trade_date"
+                f"FROM daily_bars AS bars{join_clause} WHERE {condition_text}"
             )
         with self._store.read_session() as connection:
             if symbols:

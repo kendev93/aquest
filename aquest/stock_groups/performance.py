@@ -124,7 +124,14 @@ def adjust_closes_for_dividends(
         if start >= stop:
             continue
         positions = order[start:stop]
-        factors[positions] = build_factor_series(date_values[positions], tuple(actions))
+        position_dates = date_values[positions]
+        # build_factor_series 用 searchsorted 要求日期升序；read_close_matrix 不保证
+        # 全表行序，这里只对确实乱序的标的补一次排序，已升序时零额外开销。
+        if position_dates.size > 1 and np.any(position_dates[1:] < position_dates[:-1]):
+            sort_order = np.argsort(position_dates, kind="stable")
+            positions = positions[sort_order]
+            position_dates = position_dates[sort_order]
+        factors[positions] = build_factor_series(position_dates, tuple(actions))
     result = frame.copy()
     for column in ("open", "close"):
         if column in result:

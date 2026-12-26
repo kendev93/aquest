@@ -310,6 +310,25 @@ def test_adjust_closes_leaves_other_symbols_untouched() -> None:
     assert wide.loc[20260103, "SZ:000001"] == pytest.approx(5.0)
 
 
+def test_adjust_closes_handles_unsorted_rows() -> None:
+    """全市场收盘矩阵不再保证行序，复权要按标的自行处理乱序日期。"""
+
+    frame = pd.DataFrame(
+        {
+            "market": ["SH"] * 4,
+            "code": ["600001"] * 4,
+            "date": pd.to_datetime(["2026-01-03", "2026-01-01", "2026-01-04", "2026-01-02"]),
+            "close": [9.5, 10.0, 9.5, 10.0],
+        }
+    )
+
+    adjusted = adjust_closes_for_dividends(
+        frame, {"SH:600001": (_dividend_action("SH", "600001", date(2026, 1, 3)),)}
+    )
+
+    assert adjusted["close"].tolist() == pytest.approx([10.0, 10.0, 10.0, 10.0])
+
+
 def test_adjust_closes_without_actions_returns_original_values() -> None:
     """取不到事件就退化成不复权：少一个校正不该让观察页打不开。"""
 
