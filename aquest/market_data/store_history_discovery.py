@@ -8,6 +8,7 @@ from collections.abc import Mapping
 from datetime import datetime, timedelta
 from typing import cast
 
+from .postgres_state import PostgresStateSession
 from .store_base import (
     STRATEGY_DISCOVERY_HISTORY_LIMIT,
     MarketDataStoreError,
@@ -18,6 +19,172 @@ from .store_history_common import (
     _int_or_zero,
     _normalize_timestamp,
 )
+
+_UPSERT_DISCOVERY_HISTORY_SQL = """
+    INSERT INTO strategy_discovery_history (
+        history_id, created_at, started_at, finished_at,
+        request_json, search_metadata_json,
+        validation_metadata_json, algorithm_metadata_json, data_fingerprint,
+        results_by_sharpe_json, results_by_return_json, total_trials,
+        duration_seconds
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT (history_id) DO UPDATE SET
+        created_at = excluded.created_at,
+        started_at = excluded.started_at,
+        finished_at = excluded.finished_at,
+        request_json = excluded.request_json,
+        search_metadata_json = excluded.search_metadata_json,
+        validation_metadata_json = excluded.validation_metadata_json,
+        algorithm_metadata_json = excluded.algorithm_metadata_json,
+        data_fingerprint = excluded.data_fingerprint,
+        results_by_sharpe_json = excluded.results_by_sharpe_json,
+        results_by_return_json = excluded.results_by_return_json,
+        total_trials = excluded.total_trials,
+        duration_seconds = excluded.duration_seconds
+    """
+
+
+def _history_metadata_sections(
+    payload: Mapping[str, object],
+) -> tuple[
+    Mapping[str, object],
+    Mapping[str, object],
+    Mapping[str, object],
+    Mapping[str, object],
+]:
+    """提取请求、搜索、验证与算法四段元数据。"""
+
+    request = (
+        cast(Mapping[str, object], payload["request"])
+        if isinstance(payload.get("request"), Mapping)
+        else {}
+    )
+    search_metadata = (
+        cast(Mapping[str, object], payload["search_metadata"])
+        if isinstance(payload.get("search_metadata"), Mapping)
+        else {}
+    )
+    validation_metadata = (
+        cast(Mapping[str, object], payload["validation_metadata"])
+        if isinstance(payload.get("validation_metadata"), Mapping)
+        else {}
+    )
+    algorithm_metadata = (
+        cast(Mapping[str, object], payload["algorithm_metadata"])
+        if isinstance(payload.get("algorithm_metadata"), Mapping)
+        else {}
+    )
+    return request, search_metadata, validation_metadata, algorithm_metadata
+
+
+def _history_trial_metrics(
+    payload: Mapping[str, object],
+    search_metadata: Mapping[str, object],
+) -> tuple[int, float]:
+    """解析实验的试验次数与耗时。"""
+
+    try:
+        raw_trials = search_metadata.get("evaluated_trials", 0)
+        total_trials = (
+            int(raw_trials) if isinstance(raw_trials, (int, float)) else int(str(raw_trials or 0))
+        )
+        raw_duration = payload.get("duration_seconds", 0.0)
+        duration = (
+            float(raw_duration)
+            if isinstance(raw_duration, (int, float))
+            else float(str(raw_duration or 0.0))
+        )
+    except (TypeError, ValueError) as exc:
+        raise ValueError("策略实验历史指标格式无效") from exc
+    return total_trials, duration
+
+
+def _history_timestamps(
+    payload: Mapping[str, object],
+    *,
+    created_at: datetime | None,
+    started_at: datetime | str | None,
+    finished_at: datetime | str | None,
+    duration: float,
+) -> tuple[datetime, datetime, datetime]:
+    """解析并校验实验的创建、开始与结束时间。"""
+
+    created_hint: object | None = created_at
+    if created_hint is None:
+        created_hint = payload.get("created_at") or started_at or payload.get("started_at")
+    created = _normalize_timestamp(created_hint, _now())
+    started = _normalize_timestamp(
+        started_at if started_at is not None else payload.get("started_at"),
+        created,
+    )
+    finished_hint: object | None = (
+        finished_at if finished_at is not None else payload.get("finished_at")
+    )
+    finished = _normalize_timestamp(
+        finished_hint,
+        started + timedelta(seconds=duration),
+    )
+    if finished < started:
+        raise ValueError("策略实验结束时间不能早于开始时间")
+    return created, started, finished
+
+
+def _write_history_row(
+    connection: PostgresStateSession,
+    *,
+    normalized_id: str,
+    created: datetime,
+    started: datetime,
+    finished: datetime,
+    payload: Mapping[str, object],
+    request: Mapping[str, object],
+    search_metadata: Mapping[str, object],
+    validation_metadata: Mapping[str, object],
+    algorithm_metadata: Mapping[str, object],
+    sharpe_rows: list[object],
+    return_rows: list[object],
+    total_trials: int,
+    duration: float,
+) -> None:
+    """写入或覆盖一条策略实验历史记录。"""
+
+    connection.execute(
+        _UPSERT_DISCOVERY_HISTORY_SQL,
+        [
+            normalized_id,
+            created,
+            started,
+            finished,
+            json.dumps(dict(request), ensure_ascii=False, separators=(",", ":")),
+            json.dumps(dict(search_metadata), ensure_ascii=False, separators=(",", ":")),
+            json.dumps(dict(validation_metadata), ensure_ascii=False, separators=(",", ":")),
+            json.dumps(dict(algorithm_metadata), ensure_ascii=False, separators=(",", ":")),
+            str(payload.get("data_fingerprint") or ""),
+            json.dumps(sharpe_rows, ensure_ascii=False, separators=(",", ":")),
+            json.dumps(return_rows, ensure_ascii=False, separators=(",", ":")),
+            max(0, total_trials),
+            max(0.0, duration),
+        ],
+    )
+
+
+def _prune_discovery_history(connection: PostgresStateSession) -> None:
+    """删除超出保留条数的最旧策略实验历史。"""
+
+    stale = connection.execute(
+        """
+        SELECT history_id FROM strategy_discovery_history
+        ORDER BY created_at DESC, history_id DESC
+        LIMIT 100000 OFFSET ?
+        """,
+        [STRATEGY_DISCOVERY_HISTORY_LIMIT],
+    ).fetchall()
+    if stale:
+        connection.executemany(
+            "DELETE FROM strategy_discovery_replay_history WHERE experiment_id = ?",
+            stale,
+        )
+        connection.executemany("DELETE FROM strategy_discovery_history WHERE history_id = ?", stale)
 
 
 class StrategyDiscoveryHistoryMixin:
@@ -39,126 +206,41 @@ class StrategyDiscoveryHistoryMixin:
         if not normalized_id:
             raise ValueError("策略实验历史 ID 不能为空")
         payload = dict(result)
-        request = (
-            cast(Mapping[str, object], payload["request"])
-            if isinstance(payload.get("request"), Mapping)
-            else {}
-        )
-        search_metadata = (
-            cast(Mapping[str, object], payload["search_metadata"])
-            if isinstance(payload.get("search_metadata"), Mapping)
-            else {}
-        )
-        validation_metadata = (
-            cast(Mapping[str, object], payload["validation_metadata"])
-            if isinstance(payload.get("validation_metadata"), Mapping)
-            else {}
-        )
-        algorithm_metadata = (
-            cast(Mapping[str, object], payload["algorithm_metadata"])
-            if isinstance(payload.get("algorithm_metadata"), Mapping)
-            else {}
+        request, search_metadata, validation_metadata, algorithm_metadata = (
+            _history_metadata_sections(payload)
         )
         sharpe = payload.get("results_by_sharpe")
         returns = payload.get("results_by_return")
         sharpe_rows = list(sharpe) if isinstance(sharpe, (list, tuple)) else []
         return_rows = list(returns) if isinstance(returns, (list, tuple)) else []
-        try:
-            raw_trials = search_metadata.get("evaluated_trials", 0)
-            total_trials = (
-                int(raw_trials)
-                if isinstance(raw_trials, (int, float))
-                else int(str(raw_trials or 0))
-            )
-            raw_duration = payload.get("duration_seconds", 0.0)
-            duration = (
-                float(raw_duration)
-                if isinstance(raw_duration, (int, float))
-                else float(str(raw_duration or 0.0))
-            )
-        except (TypeError, ValueError) as exc:
-            raise ValueError("策略实验历史指标格式无效") from exc
-        created_hint: object | None = created_at
-        if created_hint is None:
-            created_hint = payload.get("created_at") or started_at or payload.get("started_at")
-        created = _normalize_timestamp(created_hint, _now())
-        started = _normalize_timestamp(
-            started_at if started_at is not None else payload.get("started_at"),
-            created,
+        total_trials, duration = _history_trial_metrics(payload, search_metadata)
+        created, started, finished = _history_timestamps(
+            payload,
+            created_at=created_at,
+            started_at=started_at,
+            finished_at=finished_at,
+            duration=duration,
         )
-        finished_hint: object | None = (
-            finished_at if finished_at is not None else payload.get("finished_at")
-        )
-        finished = _normalize_timestamp(
-            finished_hint,
-            started + timedelta(seconds=duration),
-        )
-        if finished < started:
-            raise ValueError("策略实验结束时间不能早于开始时间")
         with self._store.history_write_connection() as connection:
             connection.execute("BEGIN")
             try:
-                connection.execute(
-                    """
-                    INSERT INTO strategy_discovery_history (
-                        history_id, created_at, started_at, finished_at,
-                        request_json, search_metadata_json,
-                        validation_metadata_json, algorithm_metadata_json, data_fingerprint,
-                        results_by_sharpe_json, results_by_return_json, total_trials,
-                        duration_seconds
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT (history_id) DO UPDATE SET
-                        created_at = excluded.created_at,
-                        started_at = excluded.started_at,
-                        finished_at = excluded.finished_at,
-                        request_json = excluded.request_json,
-                        search_metadata_json = excluded.search_metadata_json,
-                        validation_metadata_json = excluded.validation_metadata_json,
-                        algorithm_metadata_json = excluded.algorithm_metadata_json,
-                        data_fingerprint = excluded.data_fingerprint,
-                        results_by_sharpe_json = excluded.results_by_sharpe_json,
-                        results_by_return_json = excluded.results_by_return_json,
-                        total_trials = excluded.total_trials,
-                        duration_seconds = excluded.duration_seconds
-                    """,
-                    [
-                        normalized_id,
-                        created,
-                        started,
-                        finished,
-                        json.dumps(dict(request), ensure_ascii=False, separators=(",", ":")),
-                        json.dumps(
-                            dict(search_metadata), ensure_ascii=False, separators=(",", ":")
-                        ),
-                        json.dumps(
-                            dict(validation_metadata), ensure_ascii=False, separators=(",", ":")
-                        ),
-                        json.dumps(
-                            dict(algorithm_metadata), ensure_ascii=False, separators=(",", ":")
-                        ),
-                        str(payload.get("data_fingerprint") or ""),
-                        json.dumps(sharpe_rows, ensure_ascii=False, separators=(",", ":")),
-                        json.dumps(return_rows, ensure_ascii=False, separators=(",", ":")),
-                        max(0, total_trials),
-                        max(0.0, duration),
-                    ],
+                _write_history_row(
+                    connection,
+                    normalized_id=normalized_id,
+                    created=created,
+                    started=started,
+                    finished=finished,
+                    payload=payload,
+                    request=request,
+                    search_metadata=search_metadata,
+                    validation_metadata=validation_metadata,
+                    algorithm_metadata=algorithm_metadata,
+                    sharpe_rows=sharpe_rows,
+                    return_rows=return_rows,
+                    total_trials=total_trials,
+                    duration=duration,
                 )
-                stale = connection.execute(
-                    """
-                    SELECT history_id FROM strategy_discovery_history
-                    ORDER BY created_at DESC, history_id DESC
-                    LIMIT 100000 OFFSET ?
-                    """,
-                    [STRATEGY_DISCOVERY_HISTORY_LIMIT],
-                ).fetchall()
-                if stale:
-                    connection.executemany(
-                        "DELETE FROM strategy_discovery_replay_history WHERE experiment_id = ?",
-                        stale,
-                    )
-                    connection.executemany(
-                        "DELETE FROM strategy_discovery_history WHERE history_id = ?", stale
-                    )
+                _prune_discovery_history(connection)
                 connection.execute("COMMIT")
             except Exception:
                 connection.execute("ROLLBACK")

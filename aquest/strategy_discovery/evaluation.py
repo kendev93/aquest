@@ -133,18 +133,16 @@ def _consider_candidate(
     )
 
 
-def run_validation_pipeline(
+CandidateEvaluator = Callable[[StrategyCandidate, str], Mapping[str, object]]
+BatchCandidateEvaluator = Callable[
+    [Sequence[StrategyCandidate], str], Sequence[Mapping[str, object]]
+]
+
+
+def _resolve_search_shortlists(
     search_result: Mapping[str, object] | object,
-    request: DiscoveryRequest,
-    evaluator: Callable[[StrategyCandidate, str], Mapping[str, object]],
-    *,
-    progress_callback: Callable[[int, int, str], None] | None = None,
-    abort_check: Callable[[], bool] | None = None,
-    batch_evaluator: Callable[[Sequence[StrategyCandidate], str], Sequence[Mapping[str, object]]]
-    | None = None,
-    batch_size: int = 1,
-) -> DiscoveryRun:
-    """Evaluate search candidates on validation, then a small final holdout."""
+) -> tuple[list[StrategyCandidate], list[StrategyCandidate], dict[str, object]]:
+    """从搜索结果的两种返回形态中提取两套短名单与元数据。"""
 
     if hasattr(search_result, "results_by_sharpe"):
         sharpe = _candidate_list(
@@ -158,38 +156,53 @@ def run_validation_pipeline(
         search_metadata = dict(
             cast(Mapping[str, object], getattr(search_result, "search_metadata", {}))
         )
-    else:
-        raw = search_result if isinstance(search_result, Mapping) else {}
-        sharpe = _candidate_list(raw.get("shortlist_by_sharpe") or raw.get("results_by_sharpe", []))
-        returns = _candidate_list(
-            raw.get("shortlist_by_return") or raw.get("results_by_return", [])
-        )
-        search_metadata = dict(cast(Mapping[str, object], raw.get("search_metadata", {})))
-    # Each leaderboard owns its validation budget.  Do not truncate the union
-    # after placing the Sharpe shortlist first, otherwise the return leaderboard
-    # is evaluated from a biased subset and often becomes a reordered Sharpe list.
-    sharpe_shortlist = sharpe[: request.validation_candidates]
-    return_shortlist = returns[: request.validation_candidates]
-    candidates = _unique([*sharpe_shortlist, *return_shortlist])
-    if not candidates:
-        raise ValueError("没有可供验证的策略候选")
+        return sharpe, returns, search_metadata
+    raw = search_result if isinstance(search_result, Mapping) else {}
+    sharpe = _candidate_list(raw.get("shortlist_by_sharpe") or raw.get("results_by_sharpe", []))
+    returns = _candidate_list(raw.get("shortlist_by_return") or raw.get("results_by_return", []))
+    search_metadata = dict(cast(Mapping[str, object], raw.get("search_metadata", {})))
+    return sharpe, returns, search_metadata
+
+
+def _evaluate_batch(
+    chunk: Sequence[StrategyCandidate],
+    stage: str,
+    evaluator: CandidateEvaluator,
+    batch_evaluator: BatchCandidateEvaluator | None,
+) -> list[Mapping[str, object]]:
+    """评估一批候选并校验返回数量与输入一致。"""
+
+    metrics_batch = (
+        list(batch_evaluator(chunk, stage))
+        if batch_evaluator is not None
+        else [evaluator(candidate, stage) for candidate in chunk]
+    )
+    if len(metrics_batch) != len(chunk):
+        raise RuntimeError("批量候选评估返回数量不一致")
+    return metrics_batch
+
+
+def _run_validation_stage(
+    candidates: list[StrategyCandidate],
+    request: DiscoveryRequest,
+    evaluator: CandidateEvaluator,
+    batch_evaluator: BatchCandidateEvaluator | None,
+    *,
+    batch_size: int,
+    progress_callback: Callable[[int, int, str], None] | None,
+    abort_check: Callable[[], bool] | None,
+) -> tuple[list[StrategyCandidate], tuple[StrategyCandidate, ...], tuple[StrategyCandidate, ...]]:
+    """在验证区间评估全部候选并维护两套独立榜单。"""
 
     validated: list[StrategyCandidate] = []
     sharpe_leaderboard: tuple[StrategyCandidate, ...] = ()
     return_leaderboard: tuple[StrategyCandidate, ...] = ()
     total = len(candidates)
-    validation_started = time.perf_counter()
     for offset in range(0, total, max(1, batch_size)):
         chunk = candidates[offset : offset + max(1, batch_size)]
         if abort_check is not None and abort_check():
             raise RuntimeError("策略实验已取消")
-        metrics_batch = (
-            list(batch_evaluator(chunk, "validation"))
-            if batch_evaluator is not None
-            else [evaluator(candidate, "validation") for candidate in chunk]
-        )
-        if len(metrics_batch) != len(chunk):
-            raise RuntimeError("批量候选评估返回数量不一致")
+        metrics_batch = _evaluate_batch(chunk, "validation", evaluator, batch_evaluator)
         for index, (candidate, metrics) in enumerate(
             zip(chunk, metrics_batch, strict=True), start=offset + 1
         ):
@@ -208,35 +221,44 @@ def run_validation_pipeline(
                 )
             if progress_callback is not None:
                 progress_callback(index, total, "validation")
-    validation_seconds = time.perf_counter() - validation_started
-    if not validated:
-        raise ValueError("验证区间没有满足约束的候选策略")
+    return validated, sharpe_leaderboard, return_leaderboard
 
-    valid_by_sharpe = sharpe_leaderboard
-    valid_by_return = return_leaderboard
-    holdout_candidates = (
-        _unique(
-            [
-                *valid_by_sharpe[: max(1, (request.holdout_candidates + 1) // 2)],
-                *valid_by_return[: max(1, request.holdout_candidates // 2)],
-            ]
-        )[: request.holdout_candidates]
-        if request.holdout_candidates > 0
-        else []
-    )
+
+def _select_holdout_candidates(
+    valid_by_sharpe: Sequence[StrategyCandidate],
+    valid_by_return: Sequence[StrategyCandidate],
+    request: DiscoveryRequest,
+) -> list[StrategyCandidate]:
+    """按两套榜单的配额挑出进入留出段复核的候选。"""
+
+    if request.holdout_candidates <= 0:
+        return []
+    return _unique(
+        [
+            *valid_by_sharpe[: max(1, (request.holdout_candidates + 1) // 2)],
+            *valid_by_return[: max(1, request.holdout_candidates // 2)],
+        ]
+    )[: request.holdout_candidates]
+
+
+def _run_holdout_stage(
+    holdout_candidates: list[StrategyCandidate],
+    request: DiscoveryRequest,
+    evaluator: CandidateEvaluator,
+    batch_evaluator: BatchCandidateEvaluator | None,
+    *,
+    batch_size: int,
+    progress_callback: Callable[[int, int, str], None] | None,
+    abort_check: Callable[[], bool] | None,
+) -> dict[str, Mapping[str, object]]:
+    """在留出区间评估最终候选，返回按候选哈希索引的指标。"""
+
     holdout_by_hash: dict[str, Mapping[str, object]] = {}
-    holdout_started = time.perf_counter()
     for offset in range(0, len(holdout_candidates), max(1, batch_size)):
         chunk = holdout_candidates[offset : offset + max(1, batch_size)]
         if abort_check is not None and abort_check():
             raise RuntimeError("策略实验已取消")
-        metrics_batch = (
-            list(batch_evaluator(chunk, "holdout"))
-            if batch_evaluator is not None
-            else [evaluator(candidate, "holdout") for candidate in chunk]
-        )
-        if len(metrics_batch) != len(chunk):
-            raise RuntimeError("批量候选评估返回数量不一致")
+        metrics_batch = _evaluate_batch(chunk, "holdout", evaluator, batch_evaluator)
         for index, (candidate, raw_metrics) in enumerate(
             zip(chunk, metrics_batch, strict=True), start=offset + 1
         ):
@@ -245,52 +267,135 @@ def run_validation_pipeline(
             holdout_by_hash[candidate.candidate_hash] = metrics
             if progress_callback is not None:
                 progress_callback(index, len(holdout_candidates), "holdout")
+    return holdout_by_hash
+
+
+def _finalize_board(
+    items: Sequence[StrategyCandidate],
+    holdout_by_hash: Mapping[str, Mapping[str, object]],
+    request: DiscoveryRequest,
+) -> tuple[StrategyCandidate, ...]:
+    """给榜单前 10 名附上留出段指标（未执行时写入占位说明）。"""
+
+    result: list[StrategyCandidate] = []
+    for candidate in items[:10]:
+        metrics = holdout_by_hash.get(
+            candidate.candidate_hash,
+            {
+                "error": "留出由外层统一复核"
+                if request.holdout_candidates == 0
+                else "未执行最终留出"
+            },
+        )
+        result.append(candidate.with_metrics("holdout", metrics))
+    return tuple(result)
+
+
+def _validation_metadata(
+    *,
+    request: DiscoveryRequest,
+    candidates: Sequence[StrategyCandidate],
+    validated: Sequence[StrategyCandidate],
+    sharpe_shortlist: Sequence[StrategyCandidate],
+    return_shortlist: Sequence[StrategyCandidate],
+    valid_by_sharpe: Sequence[StrategyCandidate],
+    valid_by_return: Sequence[StrategyCandidate],
+    holdout_candidates: Sequence[StrategyCandidate],
+    validation_seconds: float,
+    holdout_seconds: float,
+) -> dict[str, object]:
+    """组装验证与留出阶段的元数据。"""
+
+    total = len(candidates)
+    return {
+        "search_candidate_count": total,
+        "validation_candidate_count": total,
+        "validated_candidate_count": len(validated),
+        "validation_candidate_limit_per_leaderboard": request.validation_candidates,
+        "validation_sharpe_shortlist_count": len(sharpe_shortlist),
+        "validation_return_shortlist_count": len(return_shortlist),
+        "leaderboard_selection": {
+            "method": "independent_top_10_deduplicated_by_trade_behavior",
+            "sharpe_count": len(valid_by_sharpe),
+            "return_count": len(valid_by_return),
+        },
+        "holdout_candidate_count": len(holdout_candidates),
+        "leaderboard_period": "validation",
+        "stage_durations_seconds": {
+            "validation": validation_seconds,
+            "holdout": holdout_seconds,
+        },
+        "stage_throughput_per_second": {
+            "validation": total / validation_seconds if validation_seconds > 0 else 0.0,
+            "holdout": (len(holdout_candidates) / holdout_seconds if holdout_seconds > 0 else 0.0),
+        },
+    }
+
+
+def run_validation_pipeline(
+    search_result: Mapping[str, object] | object,
+    request: DiscoveryRequest,
+    evaluator: Callable[[StrategyCandidate, str], Mapping[str, object]],
+    *,
+    progress_callback: Callable[[int, int, str], None] | None = None,
+    abort_check: Callable[[], bool] | None = None,
+    batch_evaluator: Callable[[Sequence[StrategyCandidate], str], Sequence[Mapping[str, object]]]
+    | None = None,
+    batch_size: int = 1,
+) -> DiscoveryRun:
+    """Evaluate search candidates on validation, then a small final holdout."""
+
+    sharpe, returns, search_metadata = _resolve_search_shortlists(search_result)
+    # Each leaderboard owns its validation budget.  Do not truncate the union
+    # after placing the Sharpe shortlist first, otherwise the return leaderboard
+    # is evaluated from a biased subset and often becomes a reordered Sharpe list.
+    sharpe_shortlist = sharpe[: request.validation_candidates]
+    return_shortlist = returns[: request.validation_candidates]
+    candidates = _unique([*sharpe_shortlist, *return_shortlist])
+    if not candidates:
+        raise ValueError("没有可供验证的策略候选")
+    validation_started = time.perf_counter()
+    validated, valid_by_sharpe, valid_by_return = _run_validation_stage(
+        candidates,
+        request,
+        evaluator,
+        batch_evaluator,
+        batch_size=batch_size,
+        progress_callback=progress_callback,
+        abort_check=abort_check,
+    )
+    validation_seconds = time.perf_counter() - validation_started
+    if not validated:
+        raise ValueError("验证区间没有满足约束的候选策略")
+    holdout_candidates = _select_holdout_candidates(valid_by_sharpe, valid_by_return, request)
+    holdout_started = time.perf_counter()
+    holdout_by_hash = _run_holdout_stage(
+        holdout_candidates,
+        request,
+        evaluator,
+        batch_evaluator,
+        batch_size=batch_size,
+        progress_callback=progress_callback,
+        abort_check=abort_check,
+    )
     holdout_seconds = time.perf_counter() - holdout_started
-
-    def finalize(items: Sequence[StrategyCandidate]) -> tuple[StrategyCandidate, ...]:
-        result: list[StrategyCandidate] = []
-        for candidate in items[:10]:
-            metrics = holdout_by_hash.get(
-                candidate.candidate_hash,
-                {
-                    "error": "留出由外层统一复核"
-                    if request.holdout_candidates == 0
-                    else "未执行最终留出"
-                },
-            )
-            result.append(candidate.with_metrics("holdout", metrics))
-        return tuple(result)
-
     return DiscoveryRun(
         request=request,
-        results_by_sharpe=finalize(valid_by_sharpe),
-        results_by_return=finalize(valid_by_return),
+        results_by_sharpe=_finalize_board(valid_by_sharpe, holdout_by_hash, request),
+        results_by_return=_finalize_board(valid_by_return, holdout_by_hash, request),
         search_metadata=search_metadata,
-        validation_metadata={
-            "search_candidate_count": len(candidates),
-            "validation_candidate_count": len(candidates),
-            "validated_candidate_count": len(validated),
-            "validation_candidate_limit_per_leaderboard": request.validation_candidates,
-            "validation_sharpe_shortlist_count": len(sharpe_shortlist),
-            "validation_return_shortlist_count": len(return_shortlist),
-            "leaderboard_selection": {
-                "method": "independent_top_10_deduplicated_by_trade_behavior",
-                "sharpe_count": len(valid_by_sharpe),
-                "return_count": len(valid_by_return),
-            },
-            "holdout_candidate_count": len(holdout_candidates),
-            "leaderboard_period": "validation",
-            "stage_durations_seconds": {
-                "validation": validation_seconds,
-                "holdout": holdout_seconds,
-            },
-            "stage_throughput_per_second": {
-                "validation": total / validation_seconds if validation_seconds > 0 else 0.0,
-                "holdout": (
-                    len(holdout_candidates) / holdout_seconds if holdout_seconds > 0 else 0.0
-                ),
-            },
-        },
+        validation_metadata=_validation_metadata(
+            request=request,
+            candidates=candidates,
+            validated=validated,
+            sharpe_shortlist=sharpe_shortlist,
+            return_shortlist=return_shortlist,
+            valid_by_sharpe=valid_by_sharpe,
+            valid_by_return=valid_by_return,
+            holdout_candidates=holdout_candidates,
+            validation_seconds=validation_seconds,
+            holdout_seconds=holdout_seconds,
+        ),
     )
 
 

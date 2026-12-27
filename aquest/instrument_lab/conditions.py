@@ -240,6 +240,123 @@ def _forward_returns(close: np.ndarray, horizon: int) -> np.ndarray:
     return np.where(np.isfinite(result), result, np.nan)
 
 
+def _permutation_p_value(
+    difference: float,
+    base_forward: np.ndarray,
+    base_mean: float,
+    hit_flags: np.ndarray,
+    orders: Sequence[np.ndarray],
+) -> float | None:
+    """计算双侧置换检验 p 值；没有置换序列时返回 None。"""
+
+    if not orders:
+        return None
+    # 双侧：数「绝对值比观测更极端」的置换，而不是「与观测同向且更极端」。
+    # 后者会先看一眼观测值是正是负，再决定数哪一侧——方向是**事后挑的**，
+    # 于是 p 恒等于双侧的一半，alpha=0.05 的检验实测误报率约 10%。
+    # 事前注册的单侧需要事先声明方向并放弃另一侧；这里没有可声明的方向
+    # （条件既可能对应跑赢也可能对应跑输），所以只能双侧。
+    observed = abs(difference)
+    reached = 0
+    for order in orders:
+        permuted = base_forward[order]
+        statistic = float(np.mean(permuted[hit_flags])) - base_mean
+        if abs(statistic) >= observed:
+            reached += 1
+    return (1 + reached) / (1 + len(orders))
+
+
+def _evaluate_condition_check(
+    check: ConditionCheckInput,
+    prepared: PreparedBacktest,
+    registry: FormulaRegistry,
+    *,
+    indices: np.ndarray,
+    base_positions: np.ndarray,
+    window_days: np.ndarray,
+    base_forward: np.ndarray,
+    base_mean: float,
+    day_count: int,
+    orders: Sequence[np.ndarray],
+) -> ConditionCheck:
+    """评估单条条件的命中样本收益、差值与置换 p 值。"""
+
+    mask = evaluate_rule_group(
+        RuleGroup(conditions=(check.condition,), combine_mode="all"),
+        prepared.formula_results,
+        registry,
+        custom=prepared.custom_formula,
+    )
+    hit_flags = np.asarray(mask[indices], dtype=bool)[base_positions]
+    hit_count = int(hit_flags.sum())
+    hit_dates = tuple(str(item) for item in window_days[base_positions][hit_flags][-MAX_HIT_DATES:])
+    if hit_count == 0:
+        return ConditionCheck(
+            key=check.key,
+            label=check.label,
+            hit_count=0,
+            sample_days=day_count,
+            hit_mean_return=None,
+            base_mean_return=base_mean,
+            difference=None,
+            p_value=None,
+            adjusted_p_value=None,
+            significant=None,
+            hit_dates=hit_dates,
+            note=NO_HIT_NOTE,
+        )
+    hit_mean = float(np.mean(base_forward[hit_flags]))
+    difference = hit_mean - base_mean
+    p_value = _permutation_p_value(difference, base_forward, base_mean, hit_flags, orders)
+    note: str | None = None
+    if hit_count < MIN_HIT_SAMPLES:
+        note = LOW_SAMPLE_NOTE
+    elif not orders:
+        note = SHORT_SERIES_NOTE
+    return ConditionCheck(
+        key=check.key,
+        label=check.label,
+        hit_count=hit_count,
+        sample_days=day_count,
+        hit_mean_return=hit_mean,
+        base_mean_return=base_mean,
+        difference=difference,
+        p_value=p_value,
+        adjusted_p_value=None,
+        significant=None,
+        hit_dates=hit_dates,
+        note=note,
+    )
+
+
+def _finalize_checks(items: list[ConditionCheck], alpha: float) -> list[ConditionCheck]:
+    """按 BH 校正 p 值并写入显著性结论。"""
+
+    adjusted = benjamini_hochberg([item.p_value for item in items])
+    final: list[ConditionCheck] = []
+    for item, adjusted_p in zip(items, adjusted):
+        significant: bool | None = None
+        if item.p_value is not None and item.hit_count >= MIN_HIT_SAMPLES:
+            significant = bool((adjusted_p if adjusted_p is not None else item.p_value) <= alpha)
+        final.append(
+            ConditionCheck(
+                key=item.key,
+                label=item.label,
+                hit_count=item.hit_count,
+                sample_days=item.sample_days,
+                hit_mean_return=item.hit_mean_return,
+                base_mean_return=item.base_mean_return,
+                difference=item.difference,
+                p_value=item.p_value,
+                adjusted_p_value=adjusted_p,
+                significant=significant,
+                hit_dates=item.hit_dates,
+                note=item.note,
+            )
+        )
+    return final
+
+
 def check_conditions(
     prepared: PreparedBacktest,
     checks: Sequence[ConditionCheckInput],
@@ -276,97 +393,22 @@ def check_conditions(
         if day_count >= MIN_SAMPLE_DAYS
         else []
     )
-    items: list[ConditionCheck] = []
-    for check in checks:
-        mask = evaluate_rule_group(
-            RuleGroup(conditions=(check.condition,), combine_mode="all"),
-            prepared.formula_results,
+    items = [
+        _evaluate_condition_check(
+            check,
+            prepared,
             selected_registry,
-            custom=prepared.custom_formula,
+            indices=indices,
+            base_positions=base_positions,
+            window_days=window_days,
+            base_forward=base_forward,
+            base_mean=base_mean,
+            day_count=day_count,
+            orders=orders,
         )
-        hit_flags = np.asarray(mask[indices], dtype=bool)[base_positions]
-        hit_count = int(hit_flags.sum())
-        hit_dates = tuple(
-            str(item) for item in window_days[base_positions][hit_flags][-MAX_HIT_DATES:]
-        )
-        if hit_count == 0:
-            items.append(
-                ConditionCheck(
-                    key=check.key,
-                    label=check.label,
-                    hit_count=0,
-                    sample_days=day_count,
-                    hit_mean_return=None,
-                    base_mean_return=base_mean,
-                    difference=None,
-                    p_value=None,
-                    adjusted_p_value=None,
-                    significant=None,
-                    hit_dates=hit_dates,
-                    note=NO_HIT_NOTE,
-                )
-            )
-            continue
-        hit_mean = float(np.mean(base_forward[hit_flags]))
-        difference = hit_mean - base_mean
-        p_value: float | None = None
-        if orders:
-            # 双侧：数「绝对值比观测更极端」的置换，而不是「与观测同向且更极端」。
-            # 后者会先看一眼观测值是正是负，再决定数哪一侧——方向是**事后挑的**，
-            # 于是 p 恒等于双侧的一半，alpha=0.05 的检验实测误报率约 10%。
-            # 事前注册的单侧需要事先声明方向并放弃另一侧；这里没有可声明的方向
-            # （条件既可能对应跑赢也可能对应跑输），所以只能双侧。
-            observed = abs(difference)
-            reached = 0
-            for order in orders:
-                permuted = base_forward[order]
-                statistic = float(np.mean(permuted[hit_flags])) - base_mean
-                if abs(statistic) >= observed:
-                    reached += 1
-            p_value = (1 + reached) / (1 + len(orders))
-        note: str | None = None
-        if hit_count < MIN_HIT_SAMPLES:
-            note = LOW_SAMPLE_NOTE
-        elif not orders:
-            note = SHORT_SERIES_NOTE
-        items.append(
-            ConditionCheck(
-                key=check.key,
-                label=check.label,
-                hit_count=hit_count,
-                sample_days=day_count,
-                hit_mean_return=hit_mean,
-                base_mean_return=base_mean,
-                difference=difference,
-                p_value=p_value,
-                adjusted_p_value=None,
-                significant=None,
-                hit_dates=hit_dates,
-                note=note,
-            )
-        )
-    adjusted = benjamini_hochberg([item.p_value for item in items])
-    final: list[ConditionCheck] = []
-    for item, adjusted_p in zip(items, adjusted):
-        significant: bool | None = None
-        if item.p_value is not None and item.hit_count >= MIN_HIT_SAMPLES:
-            significant = bool((adjusted_p if adjusted_p is not None else item.p_value) <= alpha)
-        final.append(
-            ConditionCheck(
-                key=item.key,
-                label=item.label,
-                hit_count=item.hit_count,
-                sample_days=item.sample_days,
-                hit_mean_return=item.hit_mean_return,
-                base_mean_return=item.base_mean_return,
-                difference=item.difference,
-                p_value=item.p_value,
-                adjusted_p_value=adjusted_p,
-                significant=significant,
-                hit_dates=item.hit_dates,
-                note=item.note,
-            )
-        )
+        for check in checks
+    ]
+    final = _finalize_checks(items, alpha)
     notes: list[str] = []
     if not orders:
         notes.append(SHORT_SERIES_NOTE)
