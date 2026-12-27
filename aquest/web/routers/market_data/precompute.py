@@ -120,6 +120,74 @@ def _with_indicator_precompute(
         }
 
 
+def _run_precompute_job(
+    request: Request,
+    progress: Callable[[int, int], None],
+    *,
+    universe: str,
+    instrument_types: Sequence[InstrumentType] | tuple[InstrumentType, ...] | None,
+    boards: Sequence[InstrumentBoard] | tuple[InstrumentBoard, ...] | None,
+    only_changed: bool,
+    years: int | None,
+    vipdoc_path: str | None,
+    abort_check: Callable[[], bool],
+) -> dict[str, object]:
+    """执行预计算任务主体：资源闸门、阶段进度回调与异常映射。"""
+
+    if abort_check():
+        raise TaskCancelledError("指标预计算已取消")
+    try:
+        store_status = _market_status(request)
+        if should_defer_precompute(store_status.bar_count):
+            return {
+                "status": "deferred",
+                "reason": "large_dataset",
+                "bar_count": store_status.bar_count,
+                "max_bars": PRECOMPUTE_MAX_BARS,
+                "message": (
+                    f"行情数据量为 {store_status.bar_count:,} 根，超过指标预计算上限 "
+                    f"{PRECOMPUTE_MAX_BARS:,} 根，已改为按需计算"
+                ),
+            }
+        precomputer = _precomputer(request)
+        callback = phased_progress_callback(
+            progress,
+            phase="precomputing",
+            done_key="precompute_done",
+            total_key="precompute_total",
+        )
+        resolved_years = years if years is not None else DEFAULT_PRECOMPUTE_YEARS
+        end_year = _stored_end_year(store_status)
+        if supports_abort_check(precomputer.run, accept_var_keyword=True):
+            report = precomputer.run(
+                vipdoc_path=vipdoc_path or ".",
+                universe=universe,
+                instrument_types=tuple(instrument_types or ()),
+                boards=tuple(boards or ()),
+                years=resolved_years,
+                end_year=end_year,
+                only_changed=only_changed,
+                progress_callback=callback,
+                abort_check=abort_check,
+            )
+        else:
+            report = precomputer.run(
+                vipdoc_path=vipdoc_path or ".",
+                universe=universe,
+                instrument_types=tuple(instrument_types or ()),
+                boards=tuple(boards or ()),
+                years=resolved_years,
+                end_year=end_year,
+                only_changed=only_changed,
+                progress_callback=callback,
+            )
+    except PrecomputeCancelledError as exc:
+        raise TaskCancelledError(str(exc)) from exc
+    except (OSError, ValueError, MarketDataStoreError) as exc:
+        raise TaskUserError(_storage_error_message(exc)) from exc
+    return report.to_dict()
+
+
 def submit_precompute_job(
     request: Request,
     *,
@@ -143,58 +211,17 @@ def submit_precompute_job(
         return bool(job_id_holder[0]) and _runner(request).is_cancel_requested(job_id_holder[0])
 
     def run_precompute(progress: Callable[[int, int], None]) -> dict[str, object]:
-        if abort_check():
-            raise TaskCancelledError("指标预计算已取消")
-        try:
-            store_status = _market_status(request)
-            if should_defer_precompute(store_status.bar_count):
-                return {
-                    "status": "deferred",
-                    "reason": "large_dataset",
-                    "bar_count": store_status.bar_count,
-                    "max_bars": PRECOMPUTE_MAX_BARS,
-                    "message": (
-                        f"行情数据量为 {store_status.bar_count:,} 根，超过指标预计算上限 "
-                        f"{PRECOMPUTE_MAX_BARS:,} 根，已改为按需计算"
-                    ),
-                }
-            precomputer = _precomputer(request)
-            callback = phased_progress_callback(
-                progress,
-                phase="precomputing",
-                done_key="precompute_done",
-                total_key="precompute_total",
-            )
-            resolved_years = years if years is not None else DEFAULT_PRECOMPUTE_YEARS
-            end_year = _stored_end_year(store_status)
-            if supports_abort_check(precomputer.run, accept_var_keyword=True):
-                report = precomputer.run(
-                    vipdoc_path=vipdoc_path or ".",
-                    universe=universe,
-                    instrument_types=tuple(instrument_types or ()),
-                    boards=tuple(boards or ()),
-                    years=resolved_years,
-                    end_year=end_year,
-                    only_changed=only_changed,
-                    progress_callback=callback,
-                    abort_check=abort_check,
-                )
-            else:
-                report = precomputer.run(
-                    vipdoc_path=vipdoc_path or ".",
-                    universe=universe,
-                    instrument_types=tuple(instrument_types or ()),
-                    boards=tuple(boards or ()),
-                    years=resolved_years,
-                    end_year=end_year,
-                    only_changed=only_changed,
-                    progress_callback=callback,
-                )
-        except PrecomputeCancelledError as exc:
-            raise TaskCancelledError(str(exc)) from exc
-        except (OSError, ValueError, MarketDataStoreError) as exc:
-            raise TaskUserError(_storage_error_message(exc)) from exc
-        return report.to_dict()
+        return _run_precompute_job(
+            request,
+            progress,
+            universe=universe,
+            instrument_types=instrument_types,
+            boards=boards,
+            only_changed=only_changed,
+            years=years,
+            vipdoc_path=vipdoc_path,
+            abort_check=abort_check,
+        )
 
     try:
         job_id = _runner(request).submit_callable(run_precompute, description=description)

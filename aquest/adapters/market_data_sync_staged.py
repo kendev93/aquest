@@ -129,6 +129,25 @@ class _MarketDataSyncStagedMixin:
             detail_callback=detail_callback,
             abort_check=abort_check,
         )
+        return self._run_staged_lifecycle(
+            ctx,
+            stage_root=stage_root,
+            manager=manager,
+            retain_stage_on_failure=retain_stage_on_failure,
+            detail_callback=detail_callback,
+        )
+
+    def _run_staged_lifecycle(
+        self,
+        ctx: _StagedSyncContext,
+        *,
+        stage_root: Path,
+        manager: Any,
+        retain_stage_on_failure: list[bool],
+        detail_callback: DetailCallback | None,
+    ) -> MarketSyncReport:
+        """执行暂存传输并处理取消/失败上报与分片目录清理。"""
+
         try:
             return self._run_staged_transfer(ctx)
         except MarketDataCancelledError:

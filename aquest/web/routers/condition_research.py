@@ -91,6 +91,54 @@ def condition_research_capabilities() -> dict[str, object]:
     }
 
 
+def _resource_budget_response(estimate: ResearchResourceEstimate) -> JSONResponse:
+    """资源预算超限时返回带估算明细的 422 响应。"""
+
+    return JSONResponse(
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        content={
+            "error": {
+                "code": "resource_budget_exceeded",
+                "message": str(ResearchResourceBudgetError(estimate)),
+                "estimate": _estimate_payload(estimate),
+            }
+        },
+    )
+
+
+def _condition_research_task(
+    request: Request,
+    config: ConditionResearchConfig,
+    request_snapshot: dict[str, object],
+    job_id: str,
+) -> Callable[[ProgressReporter], dict[str, object]]:
+    """构造条件研究后台任务，完成后写入回测历史。"""
+
+    def run_task(progress: ProgressReporter) -> dict[str, object]:
+        started_at = utc_now()
+        try:
+            result = _service(request).run(
+                config,
+                progress,
+                lambda: _runner(request).is_cancel_requested(job_id),
+            )
+        except ValueError as exc:
+            raise TaskUserError(str(exc)) from exc
+        finished_at = utc_now()
+        save_completed_backtest_history(
+            _store(request),
+            history_id=job_id,
+            backtest_type="condition_research",
+            request=request_snapshot,
+            result=result,
+            started_at=started_at,
+            finished_at=finished_at,
+        )
+        return result
+
+    return run_task
+
+
 @router.post("", status_code=status.HTTP_202_ACCEPTED)
 def create_condition_research(
     payload: ConditionResearchRequest,
@@ -115,44 +163,13 @@ def create_condition_research(
         config = resolved_payload.to_config()
         estimate = _service(request).estimate_resources(config)
         if not estimate.within_budget:
-            return JSONResponse(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                content={
-                    "error": {
-                        "code": "resource_budget_exceeded",
-                        "message": str(ResearchResourceBudgetError(estimate)),
-                        "estimate": _estimate_payload(estimate),
-                    }
-                },
-            )
+            return _resource_budget_response(estimate)
         request_snapshot = cast(
             dict[str, object],
             resolved_payload.model_dump(mode="json"),
         )
         job_id = uuid.uuid4().hex
-
-        def run_task(progress: ProgressReporter) -> dict[str, object]:
-            started_at = utc_now()
-            try:
-                result = _service(request).run(
-                    config,
-                    progress,
-                    lambda: _runner(request).is_cancel_requested(job_id),
-                )
-            except ValueError as exc:
-                raise TaskUserError(str(exc)) from exc
-            finished_at = utc_now()
-            save_completed_backtest_history(
-                _store(request),
-                history_id=job_id,
-                backtest_type="condition_research",
-                request=request_snapshot,
-                result=result,
-                started_at=started_at,
-                finished_at=finished_at,
-            )
-            return result
-
+        run_task = _condition_research_task(request, config, request_snapshot, job_id)
         job_id = _runner(request).submit_callable(
             run_task,
             description="买卖条件研究",

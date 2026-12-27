@@ -104,6 +104,30 @@ class _ConditionRolloutMixin(_ConditionServiceBase):
             )
             for index, window in enumerate(windows)
         ]
+        self._attach_window_payloads(
+            results,
+            windows=windows,
+            holdout_ids=holdout_ids,
+            per_window_candidates=per_window_candidates,
+            per_window_baseline=per_window_baseline,
+            baseline_summaries=baseline_summaries,
+            config=config,
+        )
+        return baseline_payloads
+
+    def _attach_window_payloads(
+        self,
+        results: Sequence[dict[str, object]],
+        *,
+        windows: Sequence[DateWindow],
+        holdout_ids: Collection[str],
+        per_window_candidates: Sequence[Mapping[str, list[Mapping[str, object]]]],
+        per_window_baseline: Sequence[list[Mapping[str, object]]],
+        baseline_summaries: Sequence[dict[str, object]],
+        config: ConditionResearchConfig,
+    ) -> None:
+        """为每个候选附上逐窗口复验 payload 与一致性结论。"""
+
         for result in results:
             candidate_id = cast(str, result["candidate_id"])
             if candidate_id not in holdout_ids:
@@ -128,7 +152,6 @@ class _ConditionRolloutMixin(_ConditionServiceBase):
                 used=len(windows),
                 min_trades=config.min_trades,
             )
-        return baseline_payloads
 
     def _run_phase(
         self,

@@ -106,6 +106,11 @@ class ConditionResearchConfig:
     ranking_top_n: int = 5
 
     def __post_init__(self) -> None:
+        self._validate_rules()
+        self._validate_execution()
+        self._normalize_fields()
+
+    def _validate_rules(self) -> None:
         if self.universe not in {"all", "sh", "sz"}:
             raise ValueError("股票范围必须是 all、sh 或 sz")
         if any(item not in RESEARCH_INSTRUMENT_TYPES for item in self.instrument_types):
@@ -148,6 +153,8 @@ class ConditionResearchConfig:
             raise ValueError("排序方向必须是 asc 或 desc")
         if not 1 <= self.ranking_top_n <= 50:
             raise ValueError("排序槽位数必须在 1 到 50 之间")
+
+    def _validate_execution(self) -> None:
         if not math.isfinite(self.initial_cash) or self.initial_cash <= 0:
             raise ValueError("每只股票的初始资金必须大于 0")
         for name, value in {
@@ -167,16 +174,14 @@ class ConditionResearchConfig:
                 raise ValueError("固定股数必须是 100 的整数倍")
         elif self.fixed_size is not None:
             raise ValueError("全仓模式不应设置固定股数")
+
+    def _normalize_fields(self) -> None:
         formula = self.formula_text.strip() if self.formula_text else None
         object.__setattr__(self, "formula_text", formula or None)
         parameters = {str(key): float(value) for key, value in self.formula_parameters.items()}
         if any(not math.isfinite(value) for value in parameters.values()):
             raise ValueError("公式参数必须是有限数字")
-        object.__setattr__(
-            self,
-            "formula_parameters",
-            MappingProxyType(parameters),
-        )
+        object.__setattr__(self, "formula_parameters", MappingProxyType(parameters))
         object.__setattr__(
             self,
             "instrument_types",
