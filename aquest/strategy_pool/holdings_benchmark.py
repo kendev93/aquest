@@ -32,18 +32,11 @@ from aquest.stock_groups.performance import (
 HOLDINGS_BENCHMARK_LABEL = "持仓等权 · 开盘再平衡"
 
 
-def holdings_benchmark(
-    store: MarketDataStore,
-    *,
-    objective: str,
+def _benchmark_days(
     equity_dates: Sequence[str],
-    start_date: str | None = None,
-) -> dict[str, object] | None:
-    """按模拟盘的净值日期返回持仓等权曲线；推不出成员时返回 None。
-
-    ``start_date`` 是首批信号日：给曲线补一个信号日收盘的期初点，
-    首个交易日的收益才能和模拟盘按同一窗口比较。
-    """
+    start_date: str | None,
+) -> tuple[list[date], date | None] | None:
+    """归一化净值日期并在需要时补上信号日期初点。"""
 
     days = [date.fromisoformat(text) for text in equity_dates]
     if not days:
@@ -53,21 +46,18 @@ def holdings_benchmark(
         days.insert(0, base)
     if len(days) < 2:
         return None
-    anchor = _latest_holdings(store, objective)
-    if anchor is None:
-        return None
-    anchor_day, members = anchor
-    history = _membership_history(store, objective, anchor_day, members, earliest=days[0])
-    history.setdefault(anchor_day.isoformat(), members)
-    if base is not None and days[0] == base and base.isoformat() not in history:
-        # 期初那天没有归档就退回从第一个净值日起算，别整条基准一起丢掉。
-        days = days[1:]
-        if len(days) < 2:
-            return None
+    return days, base
+
+
+def _benchmark_instrument_refs(
+    history: Mapping[str, set[str]],
+) -> list[InstrumentRef] | None:
+    """按成员历史汇总需要读取行情的标的引用。"""
+
     instruments = sorted({key for holding in history.values() for key in holding})
     if not instruments:
         return None
-    refs = [
+    return [
         InstrumentRef(
             market=cast(MarketCode, key.split(":", 1)[0]),
             code=key.split(":", 1)[1],
@@ -75,14 +65,16 @@ def holdings_benchmark(
         )
         for key in instruments
     ]
-    bars = store.read_close_matrix(refs, start_date=days[0], end_date=days[-1], include_open=True)
-    if bars.empty:
-        return None
-    adjusted = adjust_closes_for_dividends(bars, actions_by_key(store, bars))
-    closes = pivot_closes(adjusted).ffill()
-    opens = pivot_closes(adjusted.drop(columns="close").rename(columns={"open": "close"}))
-    # 停牌时以前收盘估值。没有任何历史价的标的暂留在现金中。
-    opens = opens.where(np.isfinite(opens) & (opens > 0)).combine_first(closes.shift())
+
+
+def _benchmark_series(
+    days: list[date],
+    history: Mapping[str, set[str]],
+    closes: pd.DataFrame,
+    opens: pd.DataFrame,
+) -> tuple[list[date], list[float]] | None:
+    """按日推进持仓等权净值，返回日期与净值序列。"""
+
     totals = [1.0]
     series = [days[0]]
     value = 1.0
@@ -109,6 +101,52 @@ def holdings_benchmark(
         totals.append(value)
     if len(series) < 2:
         return None
+    return series, totals
+
+
+def holdings_benchmark(
+    store: MarketDataStore,
+    *,
+    objective: str,
+    equity_dates: Sequence[str],
+    start_date: str | None = None,
+) -> dict[str, object] | None:
+    """按模拟盘的净值日期返回持仓等权曲线；推不出成员时返回 None。
+
+    ``start_date`` 是首批信号日：给曲线补一个信号日收盘的期初点，
+    首个交易日的收益才能和模拟盘按同一窗口比较。
+    """
+
+    normalized = _benchmark_days(equity_dates, start_date)
+    if normalized is None:
+        return None
+    days, base = normalized
+    anchor = _latest_holdings(store, objective)
+    if anchor is None:
+        return None
+    anchor_day, members = anchor
+    history = _membership_history(store, objective, anchor_day, members, earliest=days[0])
+    history.setdefault(anchor_day.isoformat(), members)
+    if base is not None and days[0] == base and base.isoformat() not in history:
+        # 期初那天没有归档就退回从第一个净值日起算，别整条基准一起丢掉。
+        days = days[1:]
+        if len(days) < 2:
+            return None
+    refs = _benchmark_instrument_refs(history)
+    if refs is None:
+        return None
+    bars = store.read_close_matrix(refs, start_date=days[0], end_date=days[-1], include_open=True)
+    if bars.empty:
+        return None
+    adjusted = adjust_closes_for_dividends(bars, actions_by_key(store, bars))
+    closes = pivot_closes(adjusted).ffill()
+    opens = pivot_closes(adjusted.drop(columns="close").rename(columns={"open": "close"}))
+    # 停牌时以前收盘估值。没有任何历史价的标的暂留在现金中。
+    opens = opens.where(np.isfinite(opens) & (opens > 0)).combine_first(closes.shift())
+    computed = _benchmark_series(days, history, closes, opens)
+    if computed is None:
+        return None
+    series, totals = computed
     return {
         "label": HOLDINGS_BENCHMARK_LABEL,
         "dates": [day.isoformat() for day in series],

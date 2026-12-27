@@ -8,7 +8,7 @@ import uuid
 from collections.abc import Callable, Sequence
 from datetime import date, datetime
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 from zoneinfo import ZoneInfo
 
 from aquest.adapters.market_sync import (
@@ -25,7 +25,7 @@ from aquest.indicators.precompute import (
 )
 from aquest.market_data.benchmark import BENCHMARK_SYMBOL, sync_benchmark
 from aquest.market_data.dates import parse_iso_date
-from aquest.market_data.models import stored_end_year
+from aquest.market_data.models import DataStoreStatus, stored_end_year
 from aquest.market_data.store import MarketDataStore
 from aquest.market_data.sync_call import call_market_sync
 from aquest.market_data.sync_session import (
@@ -153,32 +153,14 @@ class AutomaticMarketSyncScheduler:
         self._active_job_id: str | None = None
         self._failure_streak = 0
 
-    def submit_if_due(self) -> str | None:
-        """Submit one session-bounded refresh when the latest market session is missing."""
-
-        if not self._enabled:
-            return None
-        self._settle_auto_job()
-        if self._has_active_auto_job() or self._runner.has_active_jobs(
-            ACTIVE_DATA_JOB_DESCRIPTIONS
-        ):
-            return None
-
-        status = self._store.status()
-        if status.instrument_count == 0:
-            return None
-        now = _as_shanghai(self._clock())
-        today = now.date()
-        fetch_calendar = getattr(self._market_sync, "fetch_trading_calendar", None)
-        # 交易日历是「今天算不算一个新交易日」的唯一依据，所以该刷就刷（发布时点前后各一次），
-        # 而且刻意放在 due 判定之前：任何一次手动同步都会把下面整段挡掉，绑在一起日历就能
-        # 连着几天不刷新（2026-10-22 实测 market_calendar_latest_date 停在 10-16，
-        # 全靠用户手点补行情）。
-        refresh_calendar_when_stale(self._store, fetch_calendar, now=now)
-        get_meta = getattr(self._store, "get_meta", None)
-        last_check_date = get_meta("last_auto_sync_check_date") if callable(get_meta) else None
-        if last_check_date == today.isoformat():
-            return None
+    def _auto_sync_session(
+        self,
+        now: datetime,
+        today: date,
+        status: DataStoreStatus,
+        fetch_calendar: Any,
+    ) -> tuple[date | None, bool] | None:
+        """判定本轮同步的截止交易日与是否只需补基准；None 表示本轮不发起。"""
 
         end_date: date | None = None
         if callable(fetch_calendar):
@@ -213,6 +195,38 @@ class AutomaticMarketSyncScheduler:
             # 没有日历判据可用，只能退回自然日口径：今天同步过就不再重复发起。
             self._note_check(today, parse_iso_date(status.data_end))
             return None
+        return end_date, benchmark_only
+
+    def submit_if_due(self) -> str | None:
+        """Submit one session-bounded refresh when the latest market session is missing."""
+
+        if not self._enabled:
+            return None
+        self._settle_auto_job()
+        if self._has_active_auto_job() or self._runner.has_active_jobs(
+            ACTIVE_DATA_JOB_DESCRIPTIONS
+        ):
+            return None
+
+        status = self._store.status()
+        if status.instrument_count == 0:
+            return None
+        now = _as_shanghai(self._clock())
+        today = now.date()
+        fetch_calendar = getattr(self._market_sync, "fetch_trading_calendar", None)
+        # 交易日历是「今天算不算一个新交易日」的唯一依据，所以该刷就刷（发布时点前后各一次），
+        # 而且刻意放在 due 判定之前：任何一次手动同步都会把下面整段挡掉，绑在一起日历就能
+        # 连着几天不刷新（2026-10-22 实测 market_calendar_latest_date 停在 10-16，
+        # 全靠用户手点补行情）。
+        refresh_calendar_when_stale(self._store, fetch_calendar, now=now)
+        get_meta = getattr(self._store, "get_meta", None)
+        last_check_date = get_meta("last_auto_sync_check_date") if callable(get_meta) else None
+        if last_check_date == today.isoformat():
+            return None
+        session = self._auto_sync_session(now, today, status, fetch_calendar)
+        if session is None:
+            return None
+        end_date, benchmark_only = session
 
         job_id = uuid.uuid4().hex
         self._active_job_id = job_id
