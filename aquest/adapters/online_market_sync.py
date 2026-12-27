@@ -68,7 +68,6 @@ from .online_provider import (
     _STOCK_BOARDS,
     OnlineDataError,
     OnlineModule,
-    OnlineModuleFactory,
     OnlineProviderError,
     OnlineProviderUnavailable,
     OnlineTarget,
@@ -76,6 +75,9 @@ from .online_provider import (
     _check_cancelled,
     _fetch_instruments,
     _RateLimiter,
+)
+from .online_provider import (
+    OnlineModuleFactory as OnlineModuleFactory,
 )
 
 logger = logging.getLogger(__name__)

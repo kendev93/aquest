@@ -11,7 +11,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from aquest.adapters import market_data_sync as market_data_sync_module
+from aquest.adapters import market_data_sync_staged as market_data_sync_module
 from aquest.adapters.market_data_sync import MarketDataSync
 from aquest.adapters.market_sync import MarketSyncConfig
 from aquest.market_data.staging import (
