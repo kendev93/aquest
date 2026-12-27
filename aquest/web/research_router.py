@@ -33,6 +33,88 @@ class ResearchService(Protocol):
     ) -> dict[str, object]: ...
 
 
+def _research_service(request: Request, service_attr: str) -> ResearchService:
+    return cast(ResearchService, getattr(request.app.state, service_attr))
+
+
+def _research_task(
+    request: Request,
+    job_id: str,
+    config: Any,
+    request_snapshot: dict[str, object],
+    job_service: ResearchService,
+    *,
+    history_type: BacktestHistoryType,
+) -> Callable[[Callable[[int, int], None]], dict[str, object]]:
+    """构造带历史落库的研究后台任务。"""
+
+    def run(progress: Callable[[int, int], None]) -> dict[str, object]:
+        started_at = utc_now()
+        try:
+            result = job_service.run(config, progress)
+        except ValueError as exc:
+            raise TaskUserError(str(exc)) from exc
+        finished_at = utc_now()
+        save_completed_backtest_history(
+            _store(request),
+            history_id=job_id,
+            backtest_type=history_type,
+            request=request_snapshot,
+            result=result,
+            started_at=started_at,
+            finished_at=finished_at,
+        )
+        return result
+
+    return run
+
+
+def _submit_research_request(
+    request: Request,
+    payload: Any,
+    *,
+    prepare_payload: Callable[[Any, Request], Any] | None,
+    history_type: BacktestHistoryType,
+    job_description: str,
+    service_attr: str,
+) -> JSONResponse:
+    """校验请求、提交后台研究任务并映射常见错误为 HTTP 响应。"""
+
+    try:
+        job_id = uuid.uuid4().hex
+        resolved = prepare_payload(payload, request) if prepare_payload else payload
+        config = resolved.to_config()
+        request_snapshot = cast(dict[str, object], resolved.model_dump(mode="json"))
+        job_service = _research_service(request, service_attr)
+        run = _research_task(
+            request,
+            job_id,
+            config,
+            request_snapshot,
+            job_service,
+            history_type=history_type,
+        )
+        job_id = _runner(request).submit_callable(
+            run,
+            description=job_description,
+            job_id=job_id,
+            exclusive_group=HEAVY_RESEARCH_EXCLUSIVE_GROUP,
+        )
+    except ValueError as exc:
+        return JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            content={"error": {"code": "validation_error", "message": str(exc)}},
+        )
+    except ActiveJobConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail="任务执行器暂不可用") from exc
+    return JSONResponse(
+        status_code=status.HTTP_202_ACCEPTED,
+        content={"data": {"job_id": job_id, "status": "queued"}},
+    )
+
+
 def build_research_router(
     *,
     prefix: str,
@@ -46,9 +128,6 @@ def build_research_router(
 ) -> tuple[APIRouter, Callable[[Request, Any], JSONResponse]]:
     router = APIRouter(prefix=prefix, tags=[tag])
 
-    def service(request: Request) -> ResearchService:
-        return cast(ResearchService, getattr(request.app.state, service_attr))
-
     def state_or_404(job_id: str, request: Request) -> JobState:
         state = _runner(request).get(job_id)
         if state is None or state.description != job_description:
@@ -56,49 +135,13 @@ def build_research_router(
         return state
 
     def submit(request: Request, payload: Any) -> JSONResponse:
-        try:
-            job_id = uuid.uuid4().hex
-            resolved = prepare_payload(payload, request) if prepare_payload else payload
-            config = resolved.to_config()
-            request_snapshot = cast(dict[str, object], resolved.model_dump(mode="json"))
-            job_service = service(request)
-
-            def run(progress: Callable[[int, int], None]) -> dict[str, object]:
-                started_at = utc_now()
-                try:
-                    result = job_service.run(config, progress)
-                except ValueError as exc:
-                    raise TaskUserError(str(exc)) from exc
-                finished_at = utc_now()
-                save_completed_backtest_history(
-                    _store(request),
-                    history_id=job_id,
-                    backtest_type=history_type,
-                    request=request_snapshot,
-                    result=result,
-                    started_at=started_at,
-                    finished_at=finished_at,
-                )
-                return result
-
-            job_id = _runner(request).submit_callable(
-                run,
-                description=job_description,
-                job_id=job_id,
-                exclusive_group=HEAVY_RESEARCH_EXCLUSIVE_GROUP,
-            )
-        except ValueError as exc:
-            return JSONResponse(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                content={"error": {"code": "validation_error", "message": str(exc)}},
-            )
-        except ActiveJobConflictError as exc:
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
-        except RuntimeError as exc:
-            raise HTTPException(status_code=503, detail="任务执行器暂不可用") from exc
-        return JSONResponse(
-            status_code=status.HTTP_202_ACCEPTED,
-            content={"data": {"job_id": job_id, "status": "queued"}},
+        return _submit_research_request(
+            request,
+            payload,
+            prepare_payload=prepare_payload,
+            history_type=history_type,
+            job_description=job_description,
+            service_attr=service_attr,
         )
 
     if source_types is not None:

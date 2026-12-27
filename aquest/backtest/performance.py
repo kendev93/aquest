@@ -95,6 +95,29 @@ class PerformanceAnalyzer:
             calmar = 0.0
 
         avg_calendar_days, avg_trading_days = self._average_holding_days()
+        result_metrics: dict[str, float | None] = {
+            "total_return": total_return,
+            "annual_return": annual_return,
+            "max_drawdown": max_drawdown,
+            "max_dd_duration": float(max_dd_duration),
+            "sharpe": sharpe,
+            "sortino": sortino,
+            "calmar": calmar,
+            "volatility": float(np.std(daily_returns) * np.sqrt(self.ANNUAL_DAYS)),
+            "sharpe_ratio": sharpe,
+            "start_cash": float(total[0]),
+            "end_value": float(total[-1]),
+        }
+        result_metrics.update(self._trade_metrics(avg_calendar_days, avg_trading_days))
+        return result_metrics
+
+    def _trade_metrics(
+        self,
+        avg_calendar_days: float,
+        avg_trading_days: float | None,
+    ) -> dict[str, float | None]:
+        """统计卖出成交的胜率、盈亏比与持仓天数指标。"""
+
         trades = self._trades
         if trades.empty or "direction" not in trades:
             sell_trades = trades.iloc[0:0]
@@ -133,14 +156,7 @@ class PerformanceAnalyzer:
         # win_trades + lose_trades 对不上账。
         decided_trades = int(wins.sum()) + int(losses.sum())
         rejected = int(trades["rejected"].astype(bool).sum()) if "rejected" in trades else 0
-        metrics = {
-            "total_return": total_return,
-            "annual_return": annual_return,
-            "max_drawdown": max_drawdown,
-            "max_dd_duration": float(max_dd_duration),
-            "sharpe": sharpe,
-            "sortino": sortino,
-            "calmar": calmar,
+        return {
             "total_trades": float(len(sell_trades)),
             "win_trades": float(wins.sum()),
             "lose_trades": float(losses.sum()),
@@ -154,12 +170,7 @@ class PerformanceAnalyzer:
             "avg_holding_days": avg_calendar_days,
             "avg_holding_calendar_days": avg_calendar_days,
             "avg_holding_trading_days": avg_trading_days,
-            "volatility": float(np.std(daily_returns) * np.sqrt(self.ANNUAL_DAYS)),
-            "sharpe_ratio": sharpe,
-            "start_cash": float(total[0]),
-            "end_value": float(total[-1]),
         }
-        return metrics
 
     @staticmethod
     def _drawdown_arrays(total: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

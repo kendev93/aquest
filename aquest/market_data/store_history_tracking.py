@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Iterable, Mapping
 
+from .postgres_state import PostgresStateSession
 from .store_base import _now, _StoreBase
 from .store_history_common import (
     _STRATEGY_COLUMNS,
@@ -22,6 +23,77 @@ from .store_history_common import (
     _write_tracking_trades,
 )
 from .store_history_strategies import StrategyHistoryMixin
+
+_TRACKING_SNAPSHOT_UPDATE_PLAIN_SQL = f"""
+    UPDATE {SAVED_STRATEGY_TABLE} SET
+        last_tracked_date = ?, last_error = '', updated_at = ?
+    WHERE strategy_id = ? AND tracking_status = ?
+    RETURNING strategy_id
+    """
+
+_TRACKING_SNAPSHOT_UPDATE_STATE_SQL = f"""
+    UPDATE {SAVED_STRATEGY_TABLE} SET
+        tracking_state_json = ?, last_tracked_date = ?,
+        last_error = '', updated_at = ?
+    WHERE strategy_id = ? AND tracking_status = ?
+    RETURNING strategy_id
+    """
+
+_TRACKING_SNAPSHOT_UPDATE_SUMMARY_SQL = f"""
+    UPDATE {SAVED_STRATEGY_TABLE} SET
+        summary_json = ?, last_tracked_date = ?,
+        last_error = '', updated_at = ?
+    WHERE strategy_id = ? AND tracking_status = ?
+    RETURNING strategy_id
+    """
+
+_TRACKING_SNAPSHOT_UPDATE_BOTH_SQL = f"""
+    UPDATE {SAVED_STRATEGY_TABLE} SET
+        summary_json = ?, tracking_state_json = ?, last_tracked_date = ?,
+        last_error = '', updated_at = ?
+    WHERE strategy_id = ? AND tracking_status = ?
+    RETURNING strategy_id
+    """
+
+
+def _update_tracking_snapshot(
+    connection: PostgresStateSession,
+    normalized_id: str,
+    normalized_date: int,
+    summary_parameter: str | None,
+    state_parameter: str | None,
+) -> bool:
+    """按是否带摘要/跟踪状态选择 UPDATE 语句并返回是否命中在线策略。"""
+
+    if summary_parameter is None:
+        if state_parameter is None:
+            updated = connection.execute(
+                _TRACKING_SNAPSHOT_UPDATE_PLAIN_SQL,
+                [normalized_date, _now(), normalized_id, STRATEGY_TRACKING_ACTIVE],
+            ).fetchone()
+        else:
+            updated = connection.execute(
+                _TRACKING_SNAPSHOT_UPDATE_STATE_SQL,
+                [state_parameter, normalized_date, _now(), normalized_id, STRATEGY_TRACKING_ACTIVE],
+            ).fetchone()
+    elif state_parameter is None:
+        updated = connection.execute(
+            _TRACKING_SNAPSHOT_UPDATE_SUMMARY_SQL,
+            [summary_parameter, normalized_date, _now(), normalized_id, STRATEGY_TRACKING_ACTIVE],
+        ).fetchone()
+    else:
+        updated = connection.execute(
+            _TRACKING_SNAPSHOT_UPDATE_BOTH_SQL,
+            [
+                summary_parameter,
+                state_parameter,
+                normalized_date,
+                _now(),
+                normalized_id,
+                STRATEGY_TRACKING_ACTIVE,
+            ],
+        ).fetchone()
+    return updated is not None
 
 
 class StrategyTrackingHistoryMixin(StrategyHistoryMixin):
@@ -229,71 +301,14 @@ class StrategyTrackingHistoryMixin(StrategyHistoryMixin):
                     if summary is not None
                     else None
                 )
-                if summary is None:
-                    if state_parameter is None:
-                        updated = connection.execute(
-                            f"""
-                            UPDATE {SAVED_STRATEGY_TABLE} SET
-                                last_tracked_date = ?, last_error = '', updated_at = ?
-                            WHERE strategy_id = ? AND tracking_status = ?
-                            RETURNING strategy_id
-                            """,
-                            [normalized_date, _now(), normalized_id, STRATEGY_TRACKING_ACTIVE],
-                        ).fetchone()
-                    else:
-                        updated = connection.execute(
-                            f"""
-                            UPDATE {SAVED_STRATEGY_TABLE} SET
-                                tracking_state_json = ?, last_tracked_date = ?,
-                                last_error = '', updated_at = ?
-                            WHERE strategy_id = ? AND tracking_status = ?
-                            RETURNING strategy_id
-                            """,
-                            [
-                                state_parameter,
-                                normalized_date,
-                                _now(),
-                                normalized_id,
-                                STRATEGY_TRACKING_ACTIVE,
-                            ],
-                        ).fetchone()
-                else:
-                    if state_parameter is None:
-                        updated = connection.execute(
-                            f"""
-                            UPDATE {SAVED_STRATEGY_TABLE} SET
-                                summary_json = ?, last_tracked_date = ?,
-                                last_error = '', updated_at = ?
-                            WHERE strategy_id = ? AND tracking_status = ?
-                            RETURNING strategy_id
-                            """,
-                            [
-                                summary_parameter,
-                                normalized_date,
-                                _now(),
-                                normalized_id,
-                                STRATEGY_TRACKING_ACTIVE,
-                            ],
-                        ).fetchone()
-                    else:
-                        updated = connection.execute(
-                            f"""
-                            UPDATE {SAVED_STRATEGY_TABLE} SET
-                                summary_json = ?, tracking_state_json = ?, last_tracked_date = ?,
-                                last_error = '', updated_at = ?
-                            WHERE strategy_id = ? AND tracking_status = ?
-                            RETURNING strategy_id
-                            """,
-                            [
-                                summary_parameter,
-                                state_parameter,
-                                normalized_date,
-                                _now(),
-                                normalized_id,
-                                STRATEGY_TRACKING_ACTIVE,
-                            ],
-                        ).fetchone()
-                if updated is None:
+                updated = _update_tracking_snapshot(
+                    connection,
+                    normalized_id,
+                    normalized_date,
+                    summary_parameter,
+                    state_parameter,
+                )
+                if not updated:
                     raise RuntimeError("策略追踪状态已变化，未保存本次重算")
                 connection.execute("COMMIT")
             except Exception:

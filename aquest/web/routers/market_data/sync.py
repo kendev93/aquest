@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
@@ -124,6 +125,74 @@ def sync_job_status(job_id: str, request: Request) -> dict[str, object]:
     return {"data": state.snapshot()}
 
 
+def _run_sync_call(
+    request: Request,
+    config: MarketSyncConfig,
+    progress: ProgressReporter,
+    abort_check: Callable[[], bool],
+) -> dict[str, object]:
+    """调用行情同步并把取消/供应商/存储错误映射为任务错误。"""
+
+    try:
+        if abort_check():
+            raise MarketDataCancelledError("行情同步已取消")
+        result = _result_dict(
+            call_market_sync(
+                _service(request),
+                config,
+                progress,
+                detail_callback=lambda detail: report_progress_detail(progress, detail),
+                abort_check=abort_check,
+            )
+        )
+        if abort_check():
+            raise MarketDataCancelledError("行情同步已取消")
+    except MarketDataCancelledError as exc:
+        raise TaskCancelledError(str(exc)) from exc
+    except OnlineProviderError as exc:
+        raise TaskUserError(str(exc)) from exc
+    except MarketDataStoreError as exc:
+        raise TaskUserError(_storage_error_message(exc)) from exc
+    if abort_check():
+        raise TaskCancelledError("行情同步已取消")
+    return result
+
+
+def _queue_precompute_after_sync(
+    request: Request,
+    payload: MarketSyncRequest,
+    result: dict[str, object],
+) -> dict[str, object]:
+    """清理指标缓存并把指标预热排成独立任务。"""
+
+    # 行情写完先丢掉进程内的指标缓存：键里的版本号在本进程是缓存住的，不丢的话
+    # 「日期不变、数值变了」的重写会继续命中旧条目。随后把指标预热排成独立任务，
+    # 同步任务不再等它——点完同步几秒就能看到结果，进度条换到那条任务上。
+    _invalidate_indicator_cache(request)
+    try:
+        precompute_job_id = submit_precompute_job(
+            request,
+            universe=payload.universe,
+            instrument_types=payload.instrument_types,
+            boards=payload.boards,
+            only_changed=True,
+            years=payload.precompute_years,
+        )
+    except Exception:  # noqa: BLE001 - 排不上队不能让同步本身失败
+        logger.exception("指标预计算任务提交失败")
+        return {
+            **result,
+            "indicator_precompute": {
+                "status": "failed",
+                "message": "指标预计算任务没排上队，后续筛选或回测会按需重建",
+            },
+        }
+    return {
+        **result,
+        "indicator_precompute": {"status": "queued", "job_id": precompute_job_id},
+    }
+
+
 def _create_sync_job(
     payload: MarketSyncRequest,
     request: Request,
@@ -171,55 +240,8 @@ def _create_sync_job(
                 raise TaskUserError(_storage_error_message(exc)) from exc
             if abort_check():
                 raise TaskCancelledError("行情全量重刷已取消，已删除的历史请重新同步补回。")
-        try:
-            if abort_check():
-                raise MarketDataCancelledError("行情同步已取消")
-            result = _result_dict(
-                call_market_sync(
-                    _service(request),
-                    config,
-                    progress,
-                    detail_callback=lambda detail: report_progress_detail(progress, detail),
-                    abort_check=abort_check,
-                )
-            )
-            if abort_check():
-                raise MarketDataCancelledError("行情同步已取消")
-        except MarketDataCancelledError as exc:
-            raise TaskCancelledError(str(exc)) from exc
-        except OnlineProviderError as exc:
-            raise TaskUserError(str(exc)) from exc
-        except MarketDataStoreError as exc:
-            raise TaskUserError(_storage_error_message(exc)) from exc
-        if abort_check():
-            raise TaskCancelledError("行情同步已取消")
-        # 行情写完先丢掉进程内的指标缓存：键里的版本号在本进程是缓存住的，不丢的话
-        # 「日期不变、数值变了」的重写会继续命中旧条目。随后把指标预热排成独立任务，
-        # 同步任务不再等它——点完同步几秒就能看到结果，进度条换到那条任务上。
-        _invalidate_indicator_cache(request)
-        try:
-            precompute_job_id = submit_precompute_job(
-                request,
-                universe=payload.universe,
-                instrument_types=payload.instrument_types,
-                boards=payload.boards,
-                only_changed=True,
-                years=payload.precompute_years,
-            )
-        except Exception:  # noqa: BLE001 - 排不上队不能让同步本身失败
-            logger.exception("指标预计算任务提交失败")
-            result = {
-                **result,
-                "indicator_precompute": {
-                    "status": "failed",
-                    "message": "指标预计算任务没排上队，后续筛选或回测会按需重建",
-                },
-            }
-        else:
-            result = {
-                **result,
-                "indicator_precompute": {"status": "queued", "job_id": precompute_job_id},
-            }
+        result = _run_sync_call(request, config, progress, abort_check)
+        result = _queue_precompute_after_sync(request, payload, result)
         # 基准只是模拟盘的对比参考：拉不到就只记一笔，不让整次同步失败。
         result = {**result, "benchmark": _refresh_benchmark(request)}
         if not reset:
