@@ -12,7 +12,8 @@ from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
-from dataclasses import replace
+from dataclasses import dataclass, replace
+from functools import partial
 from typing import cast
 
 from aquest.indicators.cache import IndicatorCache
@@ -101,7 +102,7 @@ from .resources import (
     resolve_discovery_workers,
     validate_discovery_workers,
 )
-from .search import BatchEvaluator, HybridSearchEngine
+from .search import BatchEvaluator, HybridSearchEngine, SearchResult
 from .snapshot import (
     DiscoverySnapshot,
     DiscoverySnapshotCache,
@@ -110,6 +111,25 @@ from .snapshot import (
 )
 
 ProgressCallback = Callable[[int, int, str, Mapping[str, object]], None]
+
+
+@dataclass
+class _DiscoveryRunState:
+    """一次策略发现运行的可变进度与指纹状态。"""
+
+    request: DiscoveryRequest
+    started: float
+    snapshot_build_seconds: float
+    snapshot_metadata: Mapping[str, object]
+    expected_data_fingerprint: str | None
+    progress_callback: ProgressCallback | None
+    progress_plan: tuple[tuple[str, ...], dict[str, int], int]
+    fingerprint_holder: list[str]
+    best_metrics: dict[str, float | None]
+    best_executed_orders: list[float | None]
+    fidelity_checkpoints: dict[str, Mapping[str, object]]
+    checkpoint_metrics: dict[str, int]
+    evaluation_executor: ProcessPoolExecutor | None
 
 
 class StrategyDiscoveryService(_DiscoveryEvaluationMixin):
@@ -545,168 +565,36 @@ class StrategyDiscoveryService(_DiscoveryEvaluationMixin):
         result_metadata: Mapping[str, object] | None = None,
         expected_data_fingerprint: str | None = None,
     ) -> dict[str, object]:
-        started = time.monotonic() if started is None else started
-        fingerprint_holder = [""]
-        best_metrics: dict[str, float | None] = {
-            "sharpe": None,
-            "annual_return": None,
-        }
-        # 本组观察到的最多成交笔数。零成交候选的年化与夏普都是 0.0（一条纯现金曲线），只看
-        # 那两个指标会把「什么都没买进去」显示成「收益 0.00% 的有效结果」。
-        best_executed_orders: list[float | None] = [None]
-        progress_plan = _progress_plan(request)
-        fidelity_checkpoints: dict[str, Mapping[str, object]] = {}
-        checkpoint_metrics = {
-            "captured": 0,
-            "resume_attempts": 0,
-            "fallbacks": 0,
-        }
-
-        def observe_metrics(metrics: Mapping[str, object], split: str) -> None:
-            if split not in {"search", "validation", "holdout"}:
-                return
-            executed = _executed_orders(metrics)
-            if executed is not None:
-                observed = best_executed_orders[0]
-                if observed is None or executed > observed:
-                    best_executed_orders[0] = executed
-            for key in best_metrics:
-                try:
-                    raw = metrics.get(key, float("nan"))
-                    value = float(raw) if isinstance(raw, (int, float)) else float(str(raw))
-                except (TypeError, ValueError):
-                    continue
-                if not value == value:
-                    continue
-                current = best_metrics[key]
-                if current is None or value > current:
-                    best_metrics[key] = value
-
-        def report_progress(current: int, total: int, stage: str) -> None:
-            if progress_callback is not None:
-                metadata = _progress_metadata(
-                    current,
-                    total,
-                    stage,
-                    progress_plan,
-                    started,
-                )
-                metadata.update(
-                    {
-                        "best_sharpe": best_metrics["sharpe"],
-                        "best_return": best_metrics["annual_return"],
-                        "best_orders": best_executed_orders[0],
-                    }
-                )
-                progress_callback(
-                    current,
-                    total,
-                    stage,
-                    metadata,
-                )
-
-        def evaluate(candidate: StrategyCandidate, split: str) -> Mapping[str, object]:
-            metrics = self._evaluate_candidate(
-                candidate,
-                request,
-                split,
-                data_fingerprint_holder=fingerprint_holder,
-            )
-            _validate_expected_fingerprint(metrics, expected_data_fingerprint)
-            observe_metrics(metrics, split)
-            return metrics
-
-        def _prepare_fidelity_metrics(
-            candidate: StrategyCandidate,
-            metrics: Mapping[str, object],
-        ) -> dict[str, object]:
-            sanitized = dict(metrics)
-            raw_checkpoint = sanitized.pop("_simulation_checkpoint", None)
-            if isinstance(raw_checkpoint, Mapping):
-                fidelity_checkpoints[candidate.candidate_hash] = dict(raw_checkpoint)
-                checkpoint_metrics["captured"] += 1
-            if sanitized.pop("_checkpoint_resume_attempted", False) is True:
-                checkpoint_metrics["resume_attempts"] += 1
-            if sanitized.pop("_checkpoint_fallback", False) is True:
-                checkpoint_metrics["fallbacks"] += 1
-            return sanitized
-
-        def evaluate_fidelity(candidate: StrategyCandidate, fidelity: str) -> Mapping[str, object]:
-            metrics = self._evaluate_candidate(
-                candidate,
-                request,
-                "search",
-                fidelity=fidelity,
-                checkpoint=(
-                    fidelity_checkpoints.get(candidate.candidate_hash)
-                    if fidelity in {"medium", "full"}
-                    else None
-                ),
-                data_fingerprint_holder=fingerprint_holder,
-            )
-            metrics = _prepare_fidelity_metrics(candidate, metrics)
-            _validate_expected_fingerprint(metrics, expected_data_fingerprint)
-            observe_metrics(metrics, "search")
-            return metrics
-
-        def retain_candidate_checkpoints(candidates: Sequence[StrategyCandidate]) -> None:
-            retained_hashes = {candidate.candidate_hash for candidate in candidates}
-            for candidate_hash in tuple(fidelity_checkpoints):
-                if candidate_hash not in retained_hashes:
-                    fidelity_checkpoints.pop(candidate_hash, None)
-
-        batch_evaluator: BatchEvaluator | None = None
-        if evaluation_executor is not None:
-            database_path = str(self._store.database_path)
-            executor = evaluation_executor
-
-            def evaluate_batch(
-                candidates: Sequence[StrategyCandidate], stage: str
-            ) -> Sequence[Mapping[str, object]]:
-                fidelity = stage if stage in {"coarse", "medium", "full"} else None
-                jobs = [
-                    (
-                        candidate,
-                        request,
-                        stage,
-                        fidelity,
-                        database_path,
-                        fidelity_checkpoints.get(candidate.candidate_hash)
-                        if fidelity in {"medium", "full"}
-                        else None,
-                    )
-                    for candidate in candidates
-                ]
-                try:
-                    metrics = list(executor.map(_evaluate_candidate_process, jobs, chunksize=1))
-                except (BrokenProcessPool, OSError) as exc:
-                    raise RuntimeError(
-                        f"策略实验的 {self._evaluation_workers} 个评估进程启动失败，"
-                        "请检查 Docker 运行时和行情数据库权限"
-                    ) from exc
-                sanitized_metrics: list[Mapping[str, object]] = []
-                for candidate, item in zip(candidates, metrics, strict=True):
-                    sanitized_metrics.append(_prepare_fidelity_metrics(candidate, item))
-                metrics = sanitized_metrics
-                observed_stage = "search" if fidelity is not None else stage
-                for item in metrics:
-                    _validate_expected_fingerprint(item, expected_data_fingerprint)
-                    observe_metrics(item, observed_stage)
-                    data_fingerprint = item.get("data_fingerprint")
-                    if isinstance(data_fingerprint, str) and data_fingerprint:
-                        fingerprint_holder[0] = data_fingerprint
-                return metrics
-
-            batch_evaluator = evaluate_batch
-
+        state = _DiscoveryRunState(
+            request=request,
+            started=time.monotonic() if started is None else started,
+            snapshot_build_seconds=snapshot_build_seconds,
+            snapshot_metadata=snapshot_metadata or {},
+            expected_data_fingerprint=expected_data_fingerprint,
+            progress_callback=progress_callback,
+            progress_plan=_progress_plan(request),
+            fingerprint_holder=[""],
+            best_metrics={"sharpe": None, "annual_return": None},
+            # 本组观察到的最多成交笔数。零成交候选的年化与夏普都是 0.0（一条纯现金曲线），只看
+            # 那两个指标会把「什么都没买进去」显示成「收益 0.00% 的有效结果」。
+            best_executed_orders=[None],
+            fidelity_checkpoints={},
+            checkpoint_metrics={"captured": 0, "resume_attempts": 0, "fallbacks": 0},
+            evaluation_executor=evaluation_executor,
+        )
+        batch_evaluator = self._build_batch_evaluator(state)
         search_result = HybridSearchEngine().search(
             request,
             candidate_builder=candidate_builder,
-            evaluator=evaluate,
+            evaluator=partial(self._evaluate_with_fingerprint, state),
             batch_evaluator=batch_evaluator,
-            fidelity_evaluator=evaluate_fidelity if request.multifidelity_enabled else None,
+            fidelity_evaluator=(
+                partial(self._evaluate_fidelity, state) if request.multifidelity_enabled else None
+            ),
             checkpoint_retention_callback=(
-                retain_candidate_checkpoints if request.multifidelity_enabled else None
+                partial(self._retain_candidate_checkpoints, state)
+                if request.multifidelity_enabled
+                else None
             ),
             batch_size=self._evaluation_workers if batch_evaluator is not None else 1,
             evaluation_workers=(self._evaluation_workers if batch_evaluator is not None else 1),
@@ -716,12 +604,12 @@ class StrategyDiscoveryService(_DiscoveryEvaluationMixin):
             validation_limit=request.validation_candidates,
             holdout_limit=request.holdout_candidates,
             convergence_enabled=request.convergence_enabled,
-            progress_callback=report_progress,
+            progress_callback=partial(self._report_progress, state),
             abort_check=abort_check,
         )
         # High-fidelity checkpoints are only needed while search promotes
         # candidates. Validation and holdout evaluate from their own date ranges.
-        fidelity_checkpoints.clear()
+        state.fidelity_checkpoints.clear()
         if abort_check is not None and abort_check():
             raise TaskCancelledError("策略实验已取消")
         if not search_result.results_by_sharpe and not search_result.results_by_return:
@@ -729,91 +617,245 @@ class StrategyDiscoveryService(_DiscoveryEvaluationMixin):
                 search_result.search_metadata.get("stop_reason") == "timeout"
                 and search_result.partial_by_sharpe
             ):
-                partial_by_sharpe = _partial_candidates(search_result.partial_by_sharpe)
-                partial_by_return = _partial_candidates(search_result.partial_by_return)
-                partial_search_metadata = dict(search_result.search_metadata)
-                partial_stage_durations = partial_search_metadata.get("stage_durations_seconds")
-                stage_durations = (
-                    dict(partial_stage_durations)
-                    if isinstance(partial_stage_durations, Mapping)
-                    else {}
-                )
-                stage_durations["snapshot"] = max(0.0, snapshot_build_seconds)
-                stage_durations["indicators"] = _number(
-                    (snapshot_metadata or {}).get("indicator_compute_seconds")
-                )
-                partial_algorithm = {
-                    "algorithm": partial_search_metadata.get("algorithm"),
-                    "algorithm_version": partial_search_metadata.get("algorithm_version", "1"),
-                    "fallback_enabled": partial_search_metadata.get("fallback_enabled", False),
-                    "surrogate_enabled": partial_search_metadata.get("surrogate_enabled", False),
-                    "surrogate_fit_count": partial_search_metadata.get("surrogate_fit_count", 0),
-                    "data_snapshot": "shared_memmap" if evaluation_executor is not None else "none",
-                    "snapshot_build_seconds": snapshot_build_seconds,
-                    "snapshot_metrics": dict(snapshot_metadata or {}),
-                    "checkpoint_metrics": dict(checkpoint_metrics),
-                    "seed": request.seed,
-                    "optuna_version": _package_version("optuna"),
-                    "lightgbm_version": _package_version("lightgbm"),
-                }
-                return {
-                    "request": request.to_dict(),
-                    "results_by_sharpe": [],
-                    "results_by_return": [],
-                    "partial": True,
-                    "status": "partial",
-                    "message": (
-                        "搜索在完整精度复核完成前超时；以下候选仅供参考，尚未通过完整约束，"
-                        "不会进入正式榜单或自动候选池。"
-                    ),
-                    "partial_candidate_count": len(search_result.partial_by_sharpe),
-                    "partial_by_sharpe": partial_by_sharpe,
-                    "partial_by_return": partial_by_return,
-                    "search_metadata": partial_search_metadata,
-                    "algorithm_metadata": partial_algorithm,
-                    "stage_durations_seconds": stage_durations,
-                    "data_fingerprint": fingerprint_holder[0],
-                    "duration_seconds": max(0.0, time.monotonic() - started),
-                    "validation_metadata": {
-                        "status": "not_run",
-                        "reason": "搜索候选尚未完成完整精度复核",
-                    },
-                }
+                return self._partial_timeout_result(state, search_result)
             raise ValueError("没有找到满足约束的策略候选")
-
-        def report_validation(current: int, total: int, stage: str) -> None:
-            if progress_callback is not None:
-                metadata = _progress_metadata(
-                    current,
-                    total,
-                    stage,
-                    progress_plan,
-                    started,
-                )
-                metadata.update(
-                    {
-                        "best_sharpe": best_metrics["sharpe"],
-                        "best_return": best_metrics["annual_return"],
-                        "best_orders": best_executed_orders[0],
-                    }
-                )
-                progress_callback(
-                    current,
-                    total,
-                    stage,
-                    metadata,
-                )
-
         discovery = run_validation_pipeline(
             search_result,
             request,
-            evaluate,
-            progress_callback=report_validation,
+            partial(self._evaluate_with_fingerprint, state),
+            progress_callback=partial(self._report_progress, state),
             abort_check=abort_check,
             batch_evaluator=batch_evaluator,
             batch_size=self._evaluation_workers if batch_evaluator is not None else 1,
         )
-        result = discovery.to_dict()
+        return self._finalize_result(state, search_result, discovery.to_dict(), result_metadata)
+
+    def _observe_metrics(
+        self,
+        state: _DiscoveryRunState,
+        metrics: Mapping[str, object],
+        split: str,
+    ) -> None:
+        if split not in {"search", "validation", "holdout"}:
+            return
+        executed = _executed_orders(metrics)
+        if executed is not None:
+            observed = state.best_executed_orders[0]
+            if observed is None or executed > observed:
+                state.best_executed_orders[0] = executed
+        for key in state.best_metrics:
+            try:
+                raw = metrics.get(key, float("nan"))
+                value = float(raw) if isinstance(raw, (int, float)) else float(str(raw))
+            except (TypeError, ValueError):
+                continue
+            if not value == value:
+                continue
+            current = state.best_metrics[key]
+            if current is None or value > current:
+                state.best_metrics[key] = value
+
+    def _report_progress(
+        self,
+        state: _DiscoveryRunState,
+        current: int,
+        total: int,
+        stage: str,
+    ) -> None:
+        if state.progress_callback is None:
+            return
+        metadata = _progress_metadata(
+            current,
+            total,
+            stage,
+            state.progress_plan,
+            state.started,
+        )
+        metadata.update(
+            {
+                "best_sharpe": state.best_metrics["sharpe"],
+                "best_return": state.best_metrics["annual_return"],
+                "best_orders": state.best_executed_orders[0],
+            }
+        )
+        state.progress_callback(current, total, stage, metadata)
+
+    def _evaluate_with_fingerprint(
+        self,
+        state: _DiscoveryRunState,
+        candidate: StrategyCandidate,
+        split: str,
+    ) -> Mapping[str, object]:
+        metrics = self._evaluate_candidate(
+            candidate,
+            state.request,
+            split,
+            data_fingerprint_holder=state.fingerprint_holder,
+        )
+        _validate_expected_fingerprint(metrics, state.expected_data_fingerprint)
+        self._observe_metrics(state, metrics, split)
+        return metrics
+
+    def _prepare_fidelity_metrics(
+        self,
+        state: _DiscoveryRunState,
+        candidate: StrategyCandidate,
+        metrics: Mapping[str, object],
+    ) -> dict[str, object]:
+        sanitized = dict(metrics)
+        raw_checkpoint = sanitized.pop("_simulation_checkpoint", None)
+        if isinstance(raw_checkpoint, Mapping):
+            state.fidelity_checkpoints[candidate.candidate_hash] = dict(raw_checkpoint)
+            state.checkpoint_metrics["captured"] += 1
+        if sanitized.pop("_checkpoint_resume_attempted", False) is True:
+            state.checkpoint_metrics["resume_attempts"] += 1
+        if sanitized.pop("_checkpoint_fallback", False) is True:
+            state.checkpoint_metrics["fallbacks"] += 1
+        return sanitized
+
+    def _evaluate_fidelity(
+        self,
+        state: _DiscoveryRunState,
+        candidate: StrategyCandidate,
+        fidelity: str,
+    ) -> Mapping[str, object]:
+        metrics = self._evaluate_candidate(
+            candidate,
+            state.request,
+            "search",
+            fidelity=fidelity,
+            checkpoint=(
+                state.fidelity_checkpoints.get(candidate.candidate_hash)
+                if fidelity in {"medium", "full"}
+                else None
+            ),
+            data_fingerprint_holder=state.fingerprint_holder,
+        )
+        metrics = self._prepare_fidelity_metrics(state, candidate, metrics)
+        _validate_expected_fingerprint(metrics, state.expected_data_fingerprint)
+        self._observe_metrics(state, metrics, "search")
+        return metrics
+
+    def _retain_candidate_checkpoints(
+        self,
+        state: _DiscoveryRunState,
+        candidates: Sequence[StrategyCandidate],
+    ) -> None:
+        retained_hashes = {candidate.candidate_hash for candidate in candidates}
+        for candidate_hash in tuple(state.fidelity_checkpoints):
+            if candidate_hash not in retained_hashes:
+                state.fidelity_checkpoints.pop(candidate_hash, None)
+
+    def _build_batch_evaluator(self, state: _DiscoveryRunState) -> BatchEvaluator | None:
+        if state.evaluation_executor is None:
+            return None
+        return partial(self._evaluate_batch, state, str(self._store.database_path))
+
+    def _evaluate_batch(
+        self,
+        state: _DiscoveryRunState,
+        database_path: str,
+        candidates: Sequence[StrategyCandidate],
+        stage: str,
+    ) -> Sequence[Mapping[str, object]]:
+        executor = state.evaluation_executor
+        if executor is None:
+            raise RuntimeError("策略实验评估进程池未启动")
+        fidelity = stage if stage in {"coarse", "medium", "full"} else None
+        jobs = [
+            (
+                candidate,
+                state.request,
+                stage,
+                fidelity,
+                database_path,
+                state.fidelity_checkpoints.get(candidate.candidate_hash)
+                if fidelity in {"medium", "full"}
+                else None,
+            )
+            for candidate in candidates
+        ]
+        try:
+            metrics = list(executor.map(_evaluate_candidate_process, jobs, chunksize=1))
+        except (BrokenProcessPool, OSError) as exc:
+            raise RuntimeError(
+                f"策略实验的 {self._evaluation_workers} 个评估进程启动失败，"
+                "请检查 Docker 运行时和行情数据库权限"
+            ) from exc
+        sanitized_metrics: list[Mapping[str, object]] = []
+        for candidate, item in zip(candidates, metrics, strict=True):
+            sanitized_metrics.append(self._prepare_fidelity_metrics(state, candidate, item))
+        metrics = sanitized_metrics
+        observed_stage = "search" if fidelity is not None else stage
+        for item in metrics:
+            _validate_expected_fingerprint(item, state.expected_data_fingerprint)
+            self._observe_metrics(state, item, observed_stage)
+            data_fingerprint = item.get("data_fingerprint")
+            if isinstance(data_fingerprint, str) and data_fingerprint:
+                state.fingerprint_holder[0] = data_fingerprint
+        return metrics
+
+    def _partial_timeout_result(
+        self,
+        state: _DiscoveryRunState,
+        search_result: SearchResult,
+    ) -> dict[str, object]:
+        partial_by_sharpe = _partial_candidates(search_result.partial_by_sharpe)
+        partial_by_return = _partial_candidates(search_result.partial_by_return)
+        partial_search_metadata = dict(search_result.search_metadata)
+        partial_stage_durations = partial_search_metadata.get("stage_durations_seconds")
+        stage_durations = (
+            dict(partial_stage_durations) if isinstance(partial_stage_durations, Mapping) else {}
+        )
+        stage_durations["snapshot"] = max(0.0, state.snapshot_build_seconds)
+        stage_durations["indicators"] = _number(
+            state.snapshot_metadata.get("indicator_compute_seconds")
+        )
+        partial_algorithm = {
+            "algorithm": partial_search_metadata.get("algorithm"),
+            "algorithm_version": partial_search_metadata.get("algorithm_version", "1"),
+            "fallback_enabled": partial_search_metadata.get("fallback_enabled", False),
+            "surrogate_enabled": partial_search_metadata.get("surrogate_enabled", False),
+            "surrogate_fit_count": partial_search_metadata.get("surrogate_fit_count", 0),
+            "data_snapshot": "shared_memmap" if state.evaluation_executor is not None else "none",
+            "snapshot_build_seconds": state.snapshot_build_seconds,
+            "snapshot_metrics": dict(state.snapshot_metadata),
+            "checkpoint_metrics": dict(state.checkpoint_metrics),
+            "seed": state.request.seed,
+            "optuna_version": _package_version("optuna"),
+            "lightgbm_version": _package_version("lightgbm"),
+        }
+        return {
+            "request": state.request.to_dict(),
+            "results_by_sharpe": [],
+            "results_by_return": [],
+            "partial": True,
+            "status": "partial",
+            "message": (
+                "搜索在完整精度复核完成前超时；以下候选仅供参考，尚未通过完整约束，"
+                "不会进入正式榜单或自动候选池。"
+            ),
+            "partial_candidate_count": len(search_result.partial_by_sharpe),
+            "partial_by_sharpe": partial_by_sharpe,
+            "partial_by_return": partial_by_return,
+            "search_metadata": partial_search_metadata,
+            "algorithm_metadata": partial_algorithm,
+            "stage_durations_seconds": stage_durations,
+            "data_fingerprint": state.fingerprint_holder[0],
+            "duration_seconds": max(0.0, time.monotonic() - state.started),
+            "validation_metadata": {
+                "status": "not_run",
+                "reason": "搜索候选尚未完成完整精度复核",
+            },
+        }
+
+    def _finalize_result(
+        self,
+        state: _DiscoveryRunState,
+        search_result: SearchResult,
+        result: dict[str, object],
+        result_metadata: Mapping[str, object] | None,
+    ) -> dict[str, object]:
         if search_result.search_metadata.get("stop_reason") == "timeout":
             result.update(
                 partial=True,
@@ -825,14 +867,13 @@ class StrategyDiscoveryService(_DiscoveryEvaluationMixin):
                 partial_by_sharpe=_partial_candidates(search_result.partial_by_sharpe),
                 partial_by_return=_partial_candidates(search_result.partial_by_return),
             )
-        result["data_fingerprint"] = fingerprint_holder[0]
+        result["data_fingerprint"] = state.fingerprint_holder[0]
         search_metadata = result.get("search_metadata")
         validation_metadata = result.get("validation_metadata")
-        snapshot_metadata_map = snapshot_metadata if isinstance(snapshot_metadata, Mapping) else {}
         search_metadata_map = search_metadata if isinstance(search_metadata, Mapping) else {}
         stage_durations = {
-            "snapshot": max(0.0, snapshot_build_seconds),
-            "indicators": _number(snapshot_metadata_map.get("indicator_compute_seconds")),
+            "snapshot": max(0.0, state.snapshot_build_seconds),
+            "indicators": _number(state.snapshot_metadata.get("indicator_compute_seconds")),
             "search": _stage_duration(search_metadata, "search"),
             "coarse": _number(search_metadata_map.get("coarse_seconds")),
             "medium": _stage_duration(search_metadata, "medium"),
@@ -851,16 +892,16 @@ class StrategyDiscoveryService(_DiscoveryEvaluationMixin):
             "fallback_enabled": search_result.search_metadata.get("fallback_enabled", False),
             "surrogate_enabled": search_result.search_metadata.get("surrogate_enabled", False),
             "surrogate_fit_count": search_result.search_metadata.get("surrogate_fit_count", 0),
-            "data_snapshot": ("shared_memmap" if evaluation_executor is not None else "none"),
-            "snapshot_build_seconds": snapshot_build_seconds,
-            "snapshot_metrics": dict(snapshot_metadata or {}),
+            "data_snapshot": ("shared_memmap" if state.evaluation_executor is not None else "none"),
+            "snapshot_build_seconds": state.snapshot_build_seconds,
+            "snapshot_metrics": dict(state.snapshot_metadata),
             "stage_durations_seconds": stage_durations,
-            "checkpoint_metrics": dict(checkpoint_metrics),
-            "seed": request.seed,
+            "checkpoint_metrics": dict(state.checkpoint_metrics),
+            "seed": state.request.seed,
             "optuna_version": _package_version("optuna"),
             "lightgbm_version": _package_version("lightgbm"),
         }
         if result_metadata:
             result.update(dict(result_metadata))
-        result["duration_seconds"] = max(0.0, time.monotonic() - started)
+        result["duration_seconds"] = max(0.0, time.monotonic() - state.started)
         return result
