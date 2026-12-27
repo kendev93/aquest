@@ -227,26 +227,8 @@ class PortfolioBacktestService(
             ),
         )
 
-    def _run_prepared_contexts(
-        self,
-        config: PortfolioBacktestConfig,
-        contexts: Sequence[_StockSeries],
-        *,
-        total_candidates: int | None = None,
-        include_details: bool = True,
-        checkpoint: SimulationCheckpoint | None = None,
-        checkpoint_callback: Callable[[SimulationCheckpoint], None] | None = None,
-        precompute_ranked_candidates: bool = False,
-        metrics_only: bool,
-    ) -> PortfolioBacktestReport | dict[str, object]:
-        """Run the simulator on candidate-specific contexts prepared upstream.
-
-        Strategy discovery uses a read-only shared market snapshot to avoid
-        loading and calculating the same full universe for every candidate.
-        The contexts still flow through this service's canonical simulator and
-        report builder, so ordinary backtest semantics remain the source of
-        truth.
-        """
+    def _prepare_action_contexts(self, contexts: Sequence[_StockSeries]) -> None:
+        """切换共享快照时刷新公司行动缓存（同批候选只查一次）。"""
 
         # 公司行动只取决于 (标的, 窗口)，与候选的风控参数无关；共享快照会把同一个
         # contexts 对象回给一次寻优里的每个候选，所以这里只在批次换脸时查一次。
@@ -257,69 +239,100 @@ class PortfolioBacktestService(
             self._refresh_corporate_action_cache()
             self._preload_corporate_actions((context.market, context.code) for context in contexts)
             self._prepared_action_contexts = contexts
-        if config.formula_text:
-            raise ValueError("共享行情快照不支持自定义公式")
-        self._validate_outputs(config, None)
-        if contexts is not self._risk_ranked_context_source:
+
+    def _prepared_empty_report(
+        self,
+        config: PortfolioBacktestConfig,
+        candidate_total: int,
+        reason: str,
+        *,
+        metrics_only: bool,
+    ) -> PortfolioBacktestReport | dict[str, object]:
+        """共享快照没有可用标的或日期时的空报告。"""
+
+        report = self._empty_report(config, candidate_total, {reason: candidate_total})
+        return self._search_summary_from_report(report) if metrics_only else report
+
+    def _prepared_no_trade_result(
+        self,
+        config: PortfolioBacktestConfig,
+        prepared: list[_StockSeries],
+        dates: list[int],
+        candidate_total: int,
+        data_fingerprint: str,
+        *,
+        include_details: bool,
+        metrics_only: bool,
+    ) -> PortfolioBacktestReport | dict[str, object]:
+        """预检无可交易候选时返回空模拟结果。"""
+
+        simulation = self._no_trade_simulation(dates, config, include_details=include_details)
+        if metrics_only:
+            return self._build_search_summary(config, simulation, data_fingerprint)
+        return self._build_report(
+            config,
+            dates,
+            candidate_total,
+            len(prepared),
+            candidate_total - len(prepared),
+            {},
+            simulation,
+            data_fingerprint,
+            None,
+            prepared,
+        )
+
+    def _prepared_ranked_index(
+        self,
+        contexts: Sequence[_StockSeries],
+        prepared: Sequence[_StockSeries],
+        dates: list[int],
+        config: PortfolioBacktestConfig,
+        *,
+        precompute_ranked_candidates: bool,
+        include_details: bool,
+    ) -> dict[int, np.ndarray] | None:
+        """按需构建或复用排序候选索引缓存。"""
+
+        if not (
+            precompute_ranked_candidates and not include_details and config.fitness_rank_weight == 0
+        ):
             self._risk_ranked_context_source = None
             self._risk_ranked_context_key = None
             self._risk_ranked_candidate_index = None
-        prepared = list(contexts)
-        candidate_total = max(len(prepared), total_candidates or len(prepared))
-        if not prepared:
-            report = self._empty_report(
-                config,
-                candidate_total,
-                {"共享行情快照没有可用标的": candidate_total},
-            )
-            return self._search_summary_from_report(report) if metrics_only else report
-        dates = self._global_dates(prepared)
-        if not dates:
-            report = self._empty_report(
-                config,
-                candidate_total,
-                {"共享行情快照没有可用日期": candidate_total},
-            )
-            return self._search_summary_from_report(report) if metrics_only else report
-        data_fingerprint = _portfolio_fingerprint(prepared)
-        if not self._has_preflight_candidates(prepared, config):
-            simulation = self._no_trade_simulation(dates, config, include_details=include_details)
-            if metrics_only:
-                return self._build_search_summary(config, simulation, data_fingerprint)
-            return self._build_report(
-                config,
-                dates,
-                candidate_total,
-                len(prepared),
-                candidate_total - len(prepared),
-                {},
-                simulation,
-                data_fingerprint,
-                None,
-                prepared,
-            )
-        ranked_candidate_index: dict[int, np.ndarray] | None = None
-        if precompute_ranked_candidates and not include_details and config.fitness_rank_weight == 0:
-            context_key = (config.ranking_value, config.rank_order)
-            if (
-                contexts is self._risk_ranked_context_source
-                and context_key == self._risk_ranked_context_key
-                and self._risk_ranked_candidate_index is not None
-            ):
-                ranked_candidate_index = self._risk_ranked_candidate_index
-            else:
-                self._risk_ranked_context_source = contexts
-                self._risk_ranked_context_key = context_key
-                self._risk_ranked_candidate_index = self._build_ranked_candidate_index(
-                    prepared,
-                    dates,
-                    config,
-                )
-                ranked_candidate_index = self._risk_ranked_candidate_index
-        else:
-            self._risk_ranked_context_source = None
-            self._risk_ranked_context_key = None
-            self._risk_ranked_candidate_index = None
+            return None
+        context_key = (config.ranking_value, config.rank_order)
+        if (
+            contexts is self._risk_ranked_context_source
+            and context_key == self._risk_ranked_context_key
+            and self._risk_ranked_candidate_index is not None
+        ):
+            return self._risk_ranked_candidate_index
+        self._risk_ranked_context_source = contexts
+        self._risk_ranked_context_key = context_key
+        self._risk_ranked_candidate_index = self._build_ranked_candidate_index(
+            prepared,
+            dates,
+            config,
+        )
+        return self._risk_ranked_candidate_index
+
+    def _run_prepared_simulation(
+        self,
+        config: PortfolioBacktestConfig,
+        prepared: list[_StockSeries],
+        dates: list[int],
+        candidate_total: int,
+        data_fingerprint: str,
+        *,
+        include_details: bool,
+        checkpoint: SimulationCheckpoint | None,
+        checkpoint_callback: Callable[[SimulationCheckpoint], None] | None,
+        ranked_candidate_index: dict[int, np.ndarray] | None,
+        metrics_only: bool,
+    ) -> PortfolioBacktestReport | dict[str, object]:
+        """运行模拟器并按 metrics_only 返回摘要或完整报告。"""
+
         fitness_filter = self._build_fitness_filter(prepared, config)
         # 寻优把每个候选的模拟结果只折成几个绩效数字：没有检查点消费者时，逐 bar 净值
         # 明细、下一笔挂单计划和整份检查点的深拷都没人读，属于纯开销。
@@ -353,6 +366,78 @@ class PortfolioBacktestService(
             data_fingerprint,
             None,
             prepared,
+        )
+
+    def _run_prepared_contexts(
+        self,
+        config: PortfolioBacktestConfig,
+        contexts: Sequence[_StockSeries],
+        *,
+        total_candidates: int | None = None,
+        include_details: bool = True,
+        checkpoint: SimulationCheckpoint | None = None,
+        checkpoint_callback: Callable[[SimulationCheckpoint], None] | None = None,
+        precompute_ranked_candidates: bool = False,
+        metrics_only: bool,
+    ) -> PortfolioBacktestReport | dict[str, object]:
+        """Run the simulator on candidate-specific contexts prepared upstream.
+
+        Strategy discovery uses a read-only shared market snapshot to avoid
+        loading and calculating the same full universe for every candidate.
+        The contexts still flow through this service's canonical simulator and
+        report builder, so ordinary backtest semantics remain the source of
+        truth.
+        """
+
+        self._prepare_action_contexts(contexts)
+        if config.formula_text:
+            raise ValueError("共享行情快照不支持自定义公式")
+        self._validate_outputs(config, None)
+        if contexts is not self._risk_ranked_context_source:
+            self._risk_ranked_context_source = None
+            self._risk_ranked_context_key = None
+            self._risk_ranked_candidate_index = None
+        prepared = list(contexts)
+        candidate_total = max(len(prepared), total_candidates or len(prepared))
+        if not prepared:
+            return self._prepared_empty_report(
+                config, candidate_total, "共享行情快照没有可用标的", metrics_only=metrics_only
+            )
+        dates = self._global_dates(prepared)
+        if not dates:
+            return self._prepared_empty_report(
+                config, candidate_total, "共享行情快照没有可用日期", metrics_only=metrics_only
+            )
+        data_fingerprint = _portfolio_fingerprint(prepared)
+        if not self._has_preflight_candidates(prepared, config):
+            return self._prepared_no_trade_result(
+                config,
+                prepared,
+                dates,
+                candidate_total,
+                data_fingerprint,
+                include_details=include_details,
+                metrics_only=metrics_only,
+            )
+        ranked_candidate_index = self._prepared_ranked_index(
+            contexts,
+            prepared,
+            dates,
+            config,
+            precompute_ranked_candidates=precompute_ranked_candidates,
+            include_details=include_details,
+        )
+        return self._run_prepared_simulation(
+            config,
+            prepared,
+            dates,
+            candidate_total,
+            data_fingerprint,
+            include_details=include_details,
+            checkpoint=checkpoint,
+            checkpoint_callback=checkpoint_callback,
+            ranked_candidate_index=ranked_candidate_index,
+            metrics_only=metrics_only,
         )
 
     def run_stock(

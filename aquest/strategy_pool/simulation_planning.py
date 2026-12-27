@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Mapping
 from dataclasses import replace
 from datetime import date, datetime
 from typing import Any, cast
@@ -91,13 +92,52 @@ class _SimulationPlanningMixin:
             }
         slots = int(config.get("max_positions", DEFAULT_SLOTS))
         self.engine._refresh_corporate_action_cache()
-        actions: list[dict[str, object]] = []
-        remaining: dict[str, dict[str, Any]] = {}
-        sold: set[str] = set()
         snapshot = _pool_snapshot(data)
         archived_versions = _archived_versions(data)
         archived_exits = _archived_exits(data)
         late_versions = self._late_versions(data, execution_cutoff(self.store, signal_day))
+        actions, remaining, sold = self._plan_position_exits(
+            state,
+            signal_day=signal_day,
+            snapshot=snapshot,
+            archived_versions=archived_versions,
+            archived_exits=archived_exits,
+            late_versions=late_versions,
+        )
+        available = min(slots - len(remaining), slots if not state["started"] else len(sold))
+        actions.extend(
+            self._plan_entry_actions(
+                data,
+                state,
+                config,
+                available=available,
+                held=set(remaining),
+                sold=sold,
+                late_versions=late_versions,
+            )
+        )
+        actions.extend(self._plan_rebalance_actions(state, config, slots, signal_day, sold))
+        return {
+            "signal_date": signal_day.isoformat(),
+            "actions": actions,
+            "warning": "模拟盘已暂停，恢复后才会执行" if state["paused"] else None,
+        }
+
+    def _plan_position_exits(
+        self,
+        state: dict[str, Any],
+        *,
+        signal_day: date,
+        snapshot: set[str] | None,
+        archived_versions: dict[str, str],
+        archived_exits: dict[str, str],
+        late_versions: set[str],
+    ) -> tuple[list[dict[str, object]], dict[str, dict[str, Any]], set[str]]:
+        """生成持仓的卖出预览，返回（卖出动作, 保留持仓, 已卖出集合）。"""
+
+        actions: list[dict[str, object]] = []
+        remaining: dict[str, dict[str, Any]] = {}
+        sold: set[str] = set()
         for symbol, position in state["positions"].items():
             if symbol in archived_exits:
                 reason: str | None = archived_exits[symbol]
@@ -118,8 +158,22 @@ class _SimulationPlanningMixin:
                 }
             )
             sold.add(symbol)
-        available = min(slots - len(remaining), slots if not state["started"] else len(sold))
-        held = set(remaining)
+        return actions, remaining, sold
+
+    def _plan_entry_actions(
+        self,
+        data: Mapping[str, Any],
+        state: dict[str, Any],
+        config: dict[str, Any],
+        *,
+        available: int,
+        held: set[str],
+        sold: set[str],
+        late_versions: set[str],
+    ) -> list[dict[str, object]]:
+        """按买入榜与剩余名额生成建仓预览。"""
+
+        actions: list[dict[str, object]] = []
         for rank, candidate in enumerate(
             rank_buys(
                 self._eligible_opening_buys(
@@ -148,6 +202,18 @@ class _SimulationPlanningMixin:
                 }
             )
             available -= 1
+        return actions
+
+    def _plan_rebalance_actions(
+        self,
+        state: dict[str, Any],
+        config: dict[str, Any],
+        slots: int,
+        signal_day: date,
+        sold: set[str],
+    ) -> list[dict[str, object]]:
+        """用信号日收盘价重算再平衡目标并生成调仓预览。"""
+
         # 再平衡也用信号日收盘价重算权重，和执行时的判定同一口径：已排队卖出的仓位
         # 仍留在总权益里，只是不参与再平衡（直接把它的市值从分母拿掉会误判其余超配）。
         plan_positions = {symbol: dict(position) for symbol, position in state["positions"].items()}
@@ -168,6 +234,7 @@ class _SimulationPlanningMixin:
             slots,
             float(config.get("rebalance_band_pct", DEFAULT_REBALANCE_BAND_PCT)) / 100,
         )
+        actions: list[dict[str, object]] = []
         for symbol, target in targets.items():
             position = plan_positions[symbol]
             overweight = position["size"] * position["mark"] > target
@@ -180,11 +247,7 @@ class _SimulationPlanningMixin:
                     "kind": "rebalance",
                 }
             )
-        return {
-            "signal_date": signal_day.isoformat(),
-            "actions": actions,
-            "warning": "模拟盘已暂停，恢复后才会执行" if state["paused"] else None,
-        }
+        return actions
 
     def _eligible_opening_buys(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         candidates = _fresh_buys(rows)

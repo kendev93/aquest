@@ -439,6 +439,95 @@ def _note(
     return f"{text}；检验通过（p={pvalue:.3f}）"
 
 
+def _empty_factor_evidence(
+    value_id: str,
+    display_name: str,
+    config: FactorTestConfig,
+) -> FactorEvidence:
+    """没有可用横截面样本时的空证据。"""
+
+    empty_layers = tuple(
+        LayerStat(index=index + 1, size=None, mean_return=None, beat_market_rate=None)
+        for index in range(config.quantile_count)
+    )
+    return FactorEvidence(
+        value_id=value_id,
+        display_name=display_name,
+        order="high",
+        ic_mean=float("nan"),
+        icir=None,
+        ic_days=0,
+        ic_positive_rate=None,
+        ic_series=(),
+        ic_cumulative=(),
+        ic_first_half=None,
+        ic_second_half=None,
+        layers=empty_layers,
+        layer_inversions=0,
+        long_short=_long_short(np.array([], dtype=float), config.horizon),
+        ic_threshold=None,
+        pvalue=None,
+        qvalue=None,
+        significant=False,
+        note="没有任何可用的横截面样本（有效股票数不足或未来收益缺失）",
+    )
+
+
+def _layer_evidence(
+    matrix: np.ndarray,
+    target: np.ndarray,
+    mask: np.ndarray,
+    counts: np.ndarray,
+    usable: np.ndarray,
+    *,
+    order: Order,
+    quantile_count: int,
+) -> tuple[tuple[LayerStat, ...], int, np.ndarray]:
+    """计算分层收益、倒挂数并补齐每层平均样本数。"""
+
+    daily = _daily_layer_returns(
+        matrix,
+        target,
+        mask,
+        counts,
+        usable,
+        order=order,
+        quantile_count=quantile_count,
+    )
+    with np.errstate(divide="ignore", invalid="ignore"):
+        market_totals = np.where(mask, target, 0.0).sum(axis=0)
+        market_means = np.where(
+            usable, market_totals / np.where(counts > 0, counts, np.nan), np.nan
+        )
+    layers, inversions = _layers(daily, market_means)
+    # Bucket sizes are reported per day and averaged: a layer of three stocks is
+    # not evidence, and the reader deserves to see that it was three.
+    sized: list[LayerStat] = []
+    for index in range(daily.shape[0]):
+        series = daily[index]
+        finite_days = np.isfinite(series)
+        size = float(np.mean(counts[finite_days] / quantile_count)) if finite_days.any() else None
+        sized.append(
+            LayerStat(
+                index=layers[index].index,
+                size=size,
+                mean_return=layers[index].mean_return,
+                beat_market_rate=layers[index].beat_market_rate,
+            )
+        )
+    return tuple(sized), inversions, daily
+
+
+def _positive_ic_rate(diagonal: np.ndarray, finite: np.ndarray, ic_mean: float) -> float:
+    """按 IC 方向统计有效日里同号的比例。"""
+
+    return (
+        float(np.mean(diagonal[finite] > 0))
+        if ic_mean >= 0
+        else float(np.mean(diagonal[finite] < 0))
+    )
+
+
 def evaluate_factor(
     values: np.ndarray,
     labels: np.ndarray,
@@ -455,41 +544,13 @@ def evaluate_factor(
     usable = counts >= max(2, config.min_cross_section)
     diagonal = np.where(usable, np.diag(correlation), np.nan)
     finite = np.isfinite(diagonal)
-    empty_layers = tuple(
-        LayerStat(index=index + 1, size=None, mean_return=None, beat_market_rate=None)
-        for index in range(config.quantile_count)
-    )
     if not finite.any():
-        return FactorEvidence(
-            value_id=value_id,
-            display_name=display_name,
-            order="high",
-            ic_mean=float("nan"),
-            icir=None,
-            ic_days=0,
-            ic_positive_rate=None,
-            ic_series=(),
-            ic_cumulative=(),
-            ic_first_half=None,
-            ic_second_half=None,
-            layers=empty_layers,
-            layer_inversions=0,
-            long_short=_long_short(np.array([], dtype=float), config.horizon),
-            ic_threshold=None,
-            pvalue=None,
-            qvalue=None,
-            significant=False,
-            note="没有任何可用的横截面样本（有效股票数不足或未来收益缺失）",
-        )
+        return _empty_factor_evidence(value_id, display_name, config)
 
     ic_mean = float(np.nanmean(diagonal))
     ic_std = float(np.nanstd(diagonal, ddof=1)) if int(finite.sum()) > 1 else 0.0
     icir = float(ic_mean / ic_std) if ic_std > 1e-12 else None
-    positive_rate = (
-        float(np.mean(diagonal[finite] > 0))
-        if ic_mean >= 0
-        else float(np.mean(diagonal[finite] < 0))
-    )
+    positive_rate = _positive_ic_rate(diagonal, finite, ic_mean)
     order: Order = "high" if ic_mean >= 0 else "low"
     pvalue, threshold = _permutation_test(
         correlation,
@@ -499,8 +560,7 @@ def evaluate_factor(
         permutations=config.permutations,
         seed=DEFAULT_SEED,
     )
-
-    daily = _daily_layer_returns(
+    sized, inversions, daily = _layer_evidence(
         matrix,
         target,
         mask,
@@ -509,31 +569,6 @@ def evaluate_factor(
         order=order,
         quantile_count=config.quantile_count,
     )
-    with np.errstate(divide="ignore", invalid="ignore"):
-        market_totals = np.where(mask, target, 0.0).sum(axis=0)
-        market_means = np.where(
-            usable, market_totals / np.where(counts > 0, counts, np.nan), np.nan
-        )
-    layers, inversions = _layers(daily, market_means)
-    # Bucket sizes are reported per day and averaged: a layer of three stocks is
-    # not evidence, and the reader deserves to see that it was three.
-    sized: list[LayerStat] = []
-    for index in range(daily.shape[0]):
-        series = daily[index]
-        finite_days = np.isfinite(series)
-        size = (
-            float(np.mean(counts[finite_days] / config.quantile_count))
-            if finite_days.any()
-            else None
-        )
-        sized.append(
-            LayerStat(
-                index=layers[index].index,
-                size=size,
-                mean_return=layers[index].mean_return,
-                beat_market_rate=layers[index].beat_market_rate,
-            )
-        )
     long_short = _long_short(daily, config.horizon)
     first_half, second_half = _halves(diagonal, usable)
     cumulative = np.nancumsum(np.where(finite, diagonal, 0.0))
@@ -562,7 +597,7 @@ def evaluate_factor(
         ic_cumulative=tuple(float(item) for item in cumulative),
         ic_first_half=abs(first_half) if first_half is not None else None,
         ic_second_half=abs(second_half) if second_half is not None else None,
-        layers=tuple(sized),
+        layers=sized,
         layer_inversions=inversions,
         long_short=long_short,
         ic_threshold=threshold,
