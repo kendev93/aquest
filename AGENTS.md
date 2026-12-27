@@ -16,6 +16,17 @@ Verification and committing are separate steps: a passing scope writes a stamp u
 
 Use Python 4-space indentation, `snake_case` modules/functions, and Ruff’s 100-character line limit. Ruff checks `E`, `F`, `I`, and `UP`; mypy runs in strict mode. Keep tests named `test_*.py` under the matching unit or integration area. Python coverage must remain at or above 80%. Frontend components use PascalCase `.vue` names; Vitest specs use `.spec.ts`.
 
+## File Size and Splitting Guidelines
+
+- Python business modules: target 600–900 lines; review for splitting once they exceed 1000 lines.
+- Python pure compute kernels (`fast_sim.py`, `simulation.py`): 1200–1700 lines is acceptable; do not force a split when the responsibility is single and the code is on a hot path.
+- Vue pages with templates: target 800–1200 lines; over 1200 lines, prefer extracting template subcomponents or remaining logic into composables.
+- Single composable or subcomponent: keep within 300–400 lines.
+- Test files: target 500–1000 lines; over 1200 lines, split by test topic and share fixtures via `*.testSupport.ts`.
+- Single function or method: keep within 60–80 lines.
+- Split when a module has more than one reason to change, cross-file parameters/callbacks keep growing, or locating a piece of logic takes more than 30 seconds.
+- Splits are pure moves that preserve behavior: Python uses mixins, shared state bases, or pure-function submodules, with the original module keeping compatible re-exports (mypy strict requires explicit `X as X` re-exports); Vue extracts independent logic into composables while keeping templates and binding names unchanged; update test monkeypatch targets when the code they patch moves.
+
 ## Commits and Pull Requests
 
 Use short typed commit prefixes, for example `feat:`, `fix:`, `refactor:`, `test:`, `docs:`, and `chore:`; concise Chinese summaries are common. PRs should explain user-visible behavior, list verification commands and outcomes, and describe schema/data migration impact. Include screenshots for UI changes when they clarify the result.
