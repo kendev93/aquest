@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from threading import local
 from typing import cast
@@ -14,10 +15,12 @@ from aquest.individual_research.service import (
     InsufficientResearchHistoryError,
 )
 from aquest.market_data.adapter import BatchMarketDataAdapter
+from aquest.market_data.models import StockRef
 from aquest.market_data.store import MarketDataStore
 from aquest.market_data.store_base import RESEARCH_START
 from aquest.portfolio_backtest.service import PortfolioBacktestService
 from aquest.screening.jobs import TaskCancelledError
+from aquest.strategy_discovery.catalog import IndicatorCatalog
 from aquest.strategy_discovery.evaluation_budget import EvaluationWorkerBudget
 
 from .candidate_rules import (
@@ -136,6 +139,45 @@ from .tracking_store import PoolTrackingStore
 logger = logging.getLogger(__name__)
 
 
+@dataclass(frozen=True)
+class _RunRequest:
+    """一次策略池运行中跨阶段共享的不变输入与回调。"""
+
+    payload: Mapping[str, object]
+    job_id: str
+    mode: str
+    progress_callback: PoolProgressCallback | None
+    abort_check: Callable[[], bool] | None
+    timed_writer: PoolEntryWriter | None
+    timings: PhaseTimings
+    snapshot: Mapping[str, object] | None
+
+
+@dataclass
+class _RunTotals:
+    """一次策略池运行的累计计数与排期结果。"""
+
+    completed: int = 0
+    skipped: int = 0
+    failed: int = 0
+    metrics_failed: int = 0
+    errors: list[dict[str, str]] = field(default_factory=list)
+    deferred: list[date] = field(default_factory=list)
+    total: int = 0
+
+
+def _split_policy(horizon: int) -> dict[str, object]:
+    """训练/验证/留出切分口径，随任务结果一并返回给前端展示。"""
+
+    return {
+        "method": "按每只股票自身的已完成交易日顺序切分训练、验证、留出",
+        "train_ratio": 0.6,
+        "validation_ratio": 0.2,
+        "holdout_ratio": 0.2,
+        "purge_trading_days": horizon,
+    }
+
+
 class MarketStrategyPoolService(_ResearchRunMixin, _SignalScanMixin):
     """Research local A shares with memory-bounded concurrency and checkpoints."""
 
@@ -183,45 +225,95 @@ class MarketStrategyPoolService(_ResearchRunMixin, _SignalScanMixin):
         research_snapshot_reader: Callable[[], Mapping[str, object]] | None = None,
     ) -> dict[str, object]:
         timings = PhaseTimings()
-        timed_writer: PoolEntryWriter | None = None
-        if entry_writer is not None:
-            original_writer = entry_writer
-
-            def _timed_writer(item: Mapping[str, object]) -> None:
-                with timings.measure("persist_wait_ms"):
-                    original_writer(item)
-
-            timed_writer = _timed_writer
         mode = str(payload.get("mode") or "full")
         if mode not in {"full", "single", "signals", "portfolio"}:
             raise ValueError("策略池任务范围无效")
-        if mode == "signals":
-            signal_symbol = (
-                _symbol_from_payload(payload)
-                if payload.get("market") is not None or payload.get("code") is not None
-                else None
-            )
-            return self._scan_signals(
+        request = _RunRequest(
+            payload=payload,
+            job_id=job_id,
+            mode=mode,
+            progress_callback=progress_callback,
+            abort_check=abort_check,
+            timed_writer=self._timed_entry_writer(entry_writer, timings),
+            timings=timings,
+            snapshot=research_snapshot_reader() if research_snapshot_reader else None,
+        )
+        signals_result = self._signals_mode_result(request)
+        if signals_result is not None:
+            return signals_result
+        refs, calendar, horizon, risk_trials = self._resolve_run_targets(request)
+        if mode == "portfolio":
+            return self._portfolio_mode_result(
+                calendar,
                 payload,
-                job_id=job_id,
-                single_symbol=signal_symbol,
+                horizon,
                 progress_callback=progress_callback,
                 abort_check=abort_check,
             )
-        single_symbol = _symbol_from_payload(payload) if mode == "single" else None
+        return self._run_research_mode(request, refs, calendar, horizon, risk_trials)
+
+    @staticmethod
+    def _timed_entry_writer(
+        entry_writer: PoolEntryWriter | None,
+        timings: PhaseTimings,
+    ) -> PoolEntryWriter | None:
+        """包装落库回调，记录持久化等待耗时。"""
+
+        if entry_writer is None:
+            return None
+        original_writer = entry_writer
+
+        def _timed_writer(item: Mapping[str, object]) -> None:
+            with timings.measure("persist_wait_ms"):
+                original_writer(item)
+
+        return _timed_writer
+
+    def _signals_mode_result(self, request: _RunRequest) -> dict[str, object] | None:
+        """信号扫描模式直接委托给信号扫描流程。"""
+
+        if request.mode != "signals":
+            return None
+        payload = request.payload
+        signal_symbol = (
+            _symbol_from_payload(payload)
+            if payload.get("market") is not None or payload.get("code") is not None
+            else None
+        )
+        return self._scan_signals(
+            payload,
+            job_id=request.job_id,
+            single_symbol=signal_symbol,
+            progress_callback=request.progress_callback,
+            abort_check=request.abort_check,
+        )
+
+    def _resolve_run_targets(
+        self, request: _RunRequest
+    ) -> tuple[list[StockRef], list[date], int, int]:
+        """解析研究范围、日历、波段窗口与风险试验次数。"""
+
+        payload = request.payload
+        single_symbol = _symbol_from_payload(payload) if request.mode == "single" else None
         risk_trials = _trial_count(payload.get("risk_trials", 3_000))
-        snapshot = research_snapshot_reader() if research_snapshot_reader else None
         research_boards, exclude_st = self._research_universe(
             payload,
             single_symbol,
-            saved_settings=snapshot.get("settings") if snapshot else None,
-            settings_supplied=snapshot is not None,
+            saved_settings=request.snapshot.get("settings") if request.snapshot else None,
+            settings_supplied=request.snapshot is not None,
         )
         refs = self._list_refs(single_symbol, boards=research_boards, exclude_st=exclude_st)
         if not refs:
             if single_symbol is None and (research_boards is not None or exclude_st):
                 raise ValueError("研究范围过滤后没有可研究的标的，请放宽板块勾选或 ST 过滤")
             raise ValueError("本地行情没有可研究的 A 股日线")
+        calendar = self._research_calendar()
+        horizon = _positive_int(payload.get("horizon"), 10, "波段预测窗口")
+        return refs, calendar, horizon, risk_trials
+
+    def _research_calendar(self) -> list[date]:
+        """取研究窗口内的已完成交易日历并校验非空。"""
+
         calendar = self._common_calendar()
         if not calendar:
             raise ValueError("本地行情没有已完成的 A 股日线")
@@ -230,38 +322,125 @@ class MarketStrategyPoolService(_ResearchRunMixin, _SignalScanMixin):
         calendar = [day for day in calendar if day >= RESEARCH_START]
         if not calendar:
             raise ValueError("本地行情没有研究窗口内（2016 年起）的已完成日线")
-        horizon = _positive_int(payload.get("horizon"), 10, "波段预测窗口")
-        if mode == "portfolio":
-            windows = common_calendar_windows(calendar, purge_days=horizon)
-            metadata = _calendar_metadata(calendar, windows, horizon)
-            objective = str(payload.get("objective") or "")
-            if objective not in {"annual_return", "sharpe"}:
-                raise ValueError("组合回测必须选择年化收益或夏普目标")
-            summary = self._portfolio_summary(
-                cast(PoolObjective, objective),
-                windows,
-                calendar[-1],
-                progress_callback=progress_callback,
-                progress_index=0,
-                progress_total=1,
-                abort_check=abort_check,
-            )
-            return {"mode": "portfolio", "common_calendar": metadata, "portfolio": summary}
+        return calendar
+
+    def _portfolio_mode_result(
+        self,
+        calendar: list[date],
+        payload: Mapping[str, object],
+        horizon: int,
+        *,
+        progress_callback: PoolProgressCallback | None,
+        abort_check: Callable[[], bool] | None,
+    ) -> dict[str, object]:
+        """执行组合回测模式并返回其结果。"""
+
+        windows = common_calendar_windows(calendar, purge_days=horizon)
+        metadata = _calendar_metadata(calendar, windows, horizon)
+        objective = str(payload.get("objective") or "")
+        if objective not in {"annual_return", "sharpe"}:
+            raise ValueError("组合回测必须选择年化收益或夏普目标")
+        summary = self._portfolio_summary(
+            cast(PoolObjective, objective),
+            windows,
+            calendar[-1],
+            progress_callback=progress_callback,
+            progress_index=0,
+            progress_total=1,
+            abort_check=abort_check,
+        )
+        return {"mode": "portfolio", "common_calendar": metadata, "portfolio": summary}
+
+    def _run_research_mode(
+        self,
+        request: _RunRequest,
+        refs: list[StockRef],
+        calendar: list[date],
+        horizon: int,
+        risk_trials: int,
+    ) -> dict[str, object]:
+        """执行 full / single 研究模式并汇总结果。"""
+
+        payload = request.payload
         settings, catalog, config_fingerprint = _research_config(payload, risk_trials)
         rebuild = payload.get("rebuild") is True
-        if rebuild:
-            if mode != "full":
-                raise ValueError("只有全市场任务支持清空重建")
-            if abort_check is not None and abort_check():
-                raise TaskCancelledError("全市场策略池研究已取消")
-            if timed_writer is not None:
-                timed_writer({"reset": True})
-            elif self._pool_store is not None:
-                self._pool_store.persist_worker_entry({"reset": True}, source_job_id=job_id)
-            else:
-                raise ValueError("清空重建需要可写策略池")
+        self._prepare_rebuild(request, rebuild=rebuild)
+        prior_entries = self._run_prior_entries(request, rebuild=rebuild)
+        post_launch_summaries = self._run_post_launch_summaries(request, rebuild=rebuild)
+        started = date.today()
+        if request.mode == "single" and self._pool_store is not None:
+            reused = self._reuse_insufficient_history(
+                refs[0],
+                prior_entries,
+                request=request,
+                config_fingerprint=config_fingerprint,
+                risk_trials=risk_trials,
+                horizon=horizon,
+                started=started,
+            )
+            if reused is not None:
+                return reused
+        totals = _RunTotals(total=len(refs))
+        single_result: dict[str, object] | None = None
+        if request.mode == "full":
+            self._execute_full_mode(
+                request,
+                refs,
+                totals=totals,
+                prior_entries=prior_entries,
+                post_launch_summaries=post_launch_summaries,
+                calendar=calendar,
+                settings=settings,
+                catalog=catalog,
+                config_fingerprint=config_fingerprint,
+                rebuild=rebuild,
+            )
+        else:
+            single_result = self._execute_single_mode(
+                request,
+                refs[0],
+                totals=totals,
+                calendar=calendar,
+                catalog=catalog,
+                settings=settings,
+                config_fingerprint=config_fingerprint,
+            )
+        return self._build_run_result(
+            request,
+            totals,
+            single_result=single_result,
+            risk_trials=risk_trials,
+            horizon=horizon,
+            started=started,
+        )
+
+    def _prepare_rebuild(self, request: _RunRequest, *, rebuild: bool) -> None:
+        """清空重建时校验模式、取消状态并落库 reset 指令。"""
+
+        if not rebuild:
+            return
+        if request.mode != "full":
+            raise ValueError("只有全市场任务支持清空重建")
+        if request.abort_check is not None and request.abort_check():
+            raise TaskCancelledError("全市场策略池研究已取消")
+        if request.timed_writer is not None:
+            request.timed_writer({"reset": True})
+        elif self._pool_store is not None:
+            self._pool_store.persist_worker_entry({"reset": True}, source_job_id=request.job_id)
+        else:
+            raise ValueError("清空重建需要可写策略池")
+
+    def _run_prior_entries(
+        self,
+        request: _RunRequest,
+        *,
+        rebuild: bool,
+    ) -> Mapping[tuple[str, str], tuple[str, str, str, bool, datetime | None]]:
+        """读取研究前的已有条目，供增量复用判断。"""
+
+        snapshot = request.snapshot
         if snapshot is not None and not rebuild:
-            prior_entries = {
+            return {
                 (str(row[0]), str(row[1])): (
                     str(row[2] or ""),
                     str(row[3] or ""),
@@ -271,276 +450,346 @@ class MarketStrategyPoolService(_ResearchRunMixin, _SignalScanMixin):
                 )
                 for row in cast(list[list[object]], snapshot["prior"])
             }
-        else:
-            prior_entries = (
-                self._prior_entries() if not rebuild and mode in {"full", "single"} else {}
-            )
+        return self._prior_entries() if not rebuild and request.mode in {"full", "single"} else {}
+
+    def _run_post_launch_summaries(
+        self,
+        request: _RunRequest,
+        *,
+        rebuild: bool,
+    ) -> Mapping[tuple[str, str, str], Mapping[str, object]]:
+        """只取自动版本的跟踪摘要，避免手工覆盖影响自动候选重研判定。"""
+
+        if rebuild or request.mode not in {"full", "single"} or self._store is None:
+            return {}
+        snapshot = request.snapshot
         # 只取自动版本的跟踪摘要：手工覆盖生效时，手工账户的表现不能拿来决定
         # 自动候选要不要重研；老快照缺字段时衰减判定不生效，跟踪刷新一轮后补齐。
-        post_launch_summaries = (
-            (
-                {
-                    (str(row[0]), str(row[1]), str(row[2])): cast(Mapping[str, object], row[3])
-                    for row in cast(list[list[object]], snapshot["summaries"])
-                }
-                if snapshot is not None
-                else PoolTrackingStore(self._store).automatic_summaries()
-            )
-            if not rebuild and mode in {"full", "single"} and self._store is not None
-            else {}
-        )
-        started = date.today()
-        if mode == "single" and self._pool_store is not None:
-            ref = refs[0]
-            prior = prior_entries.get((ref.market, ref.code))
-            if (
-                prior is not None
-                and prior[1] == config_fingerprint
-                and prior[2] == "insufficient_history"
-            ):
-                try:
-                    market_fingerprint = _market_fingerprint(self._adapter, ref)
-                except Exception:  # noqa: BLE001 - fingerprint errors should allow a fresh attempt
-                    logger.exception("读取单股历史样本不足指纹失败: %s", ref.symbol)
-                    market_fingerprint = ""
-                else:
-                    # 显式单股重跑与全市场增量的语义不同：这只股票上次连研究都没法
-                    # 开始（历史不足），行情没变时重试注定以同样失败收场，跳过省
-                    # 一次必败寻优；数据长了的当天指纹就不同，自然落到重新研究。
-                    if market_fingerprint and market_fingerprint == prior[0]:
-                        saved_entry = (
-                            next(
-                                (
-                                    item
-                                    for item in cast(list[dict[str, object]], snapshot["entries"])
-                                    if item.get("market") == ref.market
-                                    and item.get("code") == ref.code
-                                ),
-                                {},
-                            )
-                            if snapshot is not None
-                            else self._pool_store.get(ref.market, ref.code) or {}
-                        )
-                        _report(
-                            progress_callback,
-                            1,
-                            1,
-                            "复用历史样本不足记录",
-                            ref.symbol,
-                            1,
-                        )
-                        return {
-                            "mode": "single",
-                            "total_symbols": 1,
-                            "completed_symbols": 1,
-                            "skipped_symbols": 1,
-                            "failed_symbols": 0,
-                            "errors": [],
-                            "split_policy": {
-                                "method": "按每只股票自身的已完成交易日顺序切分训练、验证、留出",
-                                "train_ratio": 0.6,
-                                "validation_ratio": 0.2,
-                                "holdout_ratio": 0.2,
-                                "purge_trading_days": horizon,
-                            },
-                            "single_candidate": {
-                                "market": ref.market,
-                                "code": ref.code,
-                                "name": ref.name or "",
-                                "status": "insufficient_history",
-                                "error": saved_entry.get("last_error")
-                                or "历史样本不足：当前数据和研究配置未变化",
-                                "annual_candidate": None,
-                                "sharpe_candidate": None,
-                                "saved_to_pool": True,
-                            },
-                            "risk_trials_per_rule_set": risk_trials,
-                            "started_date": started.isoformat(),
-                        }
-        single_result: dict[str, object] | None = None
-        completed = 0
-        skipped = 0
-        failed = 0
-        deferred: list[date] = []
-        errors: list[dict[str, str]] = []
-        total = len(refs)
-        total_work = total
-        if mode == "full":
-            # 清空重建不使用旧候选做降级保护；增量研究读一次全表，既给预扫描复用，
-            # 也给逐股重研时的「不降级」比较用。
-            entries_index = (
-                {}
-                if rebuild
-                else {
-                    (str(item["market"]), str(item["code"])): item
+        if snapshot is not None:
+            return {
+                (str(row[0]), str(row[1]), str(row[2])): cast(Mapping[str, object], row[3])
+                for row in cast(list[list[object]], snapshot["summaries"])
+            }
+        return PoolTrackingStore(self._store).automatic_summaries()
+
+    def _reuse_insufficient_history(
+        self,
+        ref: StockRef,
+        prior_entries: Mapping[tuple[str, str], tuple[str, str, str, bool, datetime | None]],
+        *,
+        request: _RunRequest,
+        config_fingerprint: str,
+        risk_trials: int,
+        horizon: int,
+        started: date,
+    ) -> dict[str, object] | None:
+        """单股重跑且历史样本不足、行情与配置未变时复用旧记录。"""
+
+        prior = prior_entries.get((ref.market, ref.code))
+        if prior is None or prior[1] != config_fingerprint or prior[2] != "insufficient_history":
+            return None
+        try:
+            market_fingerprint = _market_fingerprint(self._adapter, ref)
+        except Exception:  # noqa: BLE001 - fingerprint errors should allow a fresh attempt
+            logger.exception("读取单股历史样本不足指纹失败: %s", ref.symbol)
+            return None
+        # 显式单股重跑与全市场增量的语义不同：这只股票上次连研究都没法
+        # 开始（历史不足），行情没变时重试注定以同样失败收场，跳过省
+        # 一次必败寻优；数据长了的当天指纹就不同，自然落到重新研究。
+        if not market_fingerprint or market_fingerprint != prior[0]:
+            return None
+        snapshot = request.snapshot
+        saved_entry = (
+            next(
+                (
+                    item
                     for item in cast(list[dict[str, object]], snapshot["entries"])
-                }
-                if snapshot is not None
-                else self._pool_entries_index()
+                    if item.get("market") == ref.market and item.get("code") == ref.code
+                ),
+                {},
             )
-            plan = self._plan_research_queue(
-                refs,
-                prior_entries,
-                config_fingerprint,
-                post_launch_summaries=post_launch_summaries,
-                entries=entries_index,
-                data_end=calendar[-1] if calendar else None,
-            )
-            refs = plan.pending
-            reused_count = len(plan.reusable)
-            deferred = [until for _, until in plan.deferred]
-            total = len(refs)
-            total_work = total
-            completed, skipped, failed, errors, metrics_failed = self._run_full_research(
-                refs,
-                calendar=calendar,
-                settings=settings,
-                value_ids=catalog.value_ids,
-                signal_ids=catalog.signal_ids,
-                config_fingerprint=config_fingerprint,
-                prior_entries=prior_entries,
-                post_launch_summaries=post_launch_summaries,
-                previous_entries=entries_index,
-                bottom_symbols=plan.bottom_symbols,
-                job_id=job_id,
-                total_work=total_work,
-                reused_symbols=reused_count,
-                deferred=deferred,
-                progress_callback=progress_callback,
-                abort_check=abort_check,
-                entry_writer=timed_writer,
-                timings=timings,
-            )
-            skipped += reused_count
-        else:
-            metrics_failed = 0
-            ref = refs[0]
-            symbol = f"{ref.market}:{ref.code}"
-            config = _individual_config(
+            if snapshot is not None
+            else (self._pool_store.get(ref.market, ref.code) if self._pool_store else None) or {}
+        )
+        _report(request.progress_callback, 1, 1, "复用历史样本不足记录", ref.symbol, 1)
+        return {
+            "mode": "single",
+            "total_symbols": 1,
+            "completed_symbols": 1,
+            "skipped_symbols": 1,
+            "failed_symbols": 0,
+            "errors": [],
+            "split_policy": _split_policy(horizon),
+            "single_candidate": {
+                "market": ref.market,
+                "code": ref.code,
+                "name": ref.name or "",
+                "status": "insufficient_history",
+                "error": saved_entry.get("last_error") or "历史样本不足：当前数据和研究配置未变化",
+                "annual_candidate": None,
+                "sharpe_candidate": None,
+                "saved_to_pool": True,
+            },
+            "risk_trials_per_rule_set": risk_trials,
+            "started_date": started.isoformat(),
+        }
+
+    def _execute_full_mode(
+        self,
+        request: _RunRequest,
+        refs: list[StockRef],
+        *,
+        totals: _RunTotals,
+        prior_entries: Mapping[tuple[str, str], tuple[str, str, str, bool, datetime | None]],
+        post_launch_summaries: Mapping[tuple[str, str, str], Mapping[str, object]],
+        calendar: list[date],
+        settings: Mapping[str, object],
+        catalog: IndicatorCatalog,
+        config_fingerprint: str,
+        rebuild: bool,
+    ) -> None:
+        """执行全市场模式：先预扫描排期，再并发研究待重算标的。"""
+
+        snapshot = request.snapshot
+        # 清空重建不使用旧候选做降级保护；增量研究读一次全表，既给预扫描复用，
+        # 也给逐股重研时的「不降级」比较用。
+        entries_index = (
+            {}
+            if rebuild
+            else {
+                (str(item["market"]), str(item["code"])): item
+                for item in cast(list[dict[str, object]], snapshot["entries"])
+            }
+            if snapshot is not None
+            else self._pool_entries_index()
+        )
+        plan = self._plan_research_queue(
+            refs,
+            prior_entries,
+            config_fingerprint,
+            post_launch_summaries=post_launch_summaries,
+            entries=entries_index,
+            data_end=calendar[-1] if calendar else None,
+        )
+        pending_refs = plan.pending
+        reused_count = len(plan.reusable)
+        totals.deferred = [until for _, until in plan.deferred]
+        totals.total = len(pending_refs)
+        (
+            totals.completed,
+            totals.skipped,
+            totals.failed,
+            totals.errors,
+            totals.metrics_failed,
+        ) = self._run_full_research(
+            pending_refs,
+            calendar=calendar,
+            settings=settings,
+            value_ids=catalog.value_ids,
+            signal_ids=catalog.signal_ids,
+            config_fingerprint=config_fingerprint,
+            prior_entries=prior_entries,
+            post_launch_summaries=post_launch_summaries,
+            previous_entries=entries_index,
+            bottom_symbols=plan.bottom_symbols,
+            job_id=request.job_id,
+            total_work=totals.total,
+            reused_symbols=reused_count,
+            deferred=totals.deferred,
+            progress_callback=request.progress_callback,
+            abort_check=request.abort_check,
+            entry_writer=request.timed_writer,
+            timings=request.timings,
+        )
+        totals.skipped += reused_count
+
+    def _execute_single_mode(
+        self,
+        request: _RunRequest,
+        ref: StockRef,
+        *,
+        totals: _RunTotals,
+        calendar: list[date],
+        catalog: IndicatorCatalog,
+        settings: Mapping[str, object],
+        config_fingerprint: str,
+    ) -> dict[str, object] | None:
+        """执行单股研究模式，返回单股结果明细并更新累计计数。"""
+
+        symbol = f"{ref.market}:{ref.code}"
+        config = _individual_config(
+            ref,
+            calendar[0],
+            calendar[-1],
+            catalog.value_ids,
+            catalog.signal_ids,
+            settings,
+        )
+        ticker_progress = _TickerProgress(
+            index=1,
+            total=totals.total,
+            symbol=symbol,
+            name=ref.name or "",
+            callback=request.progress_callback,
+        )
+        try:
+            record, single_result = self._research_symbol(
                 ref,
-                calendar[0],
-                calendar[-1],
-                catalog.value_ids,
-                catalog.signal_ids,
-                settings,
+                config,
+                job_id=request.job_id,
+                mode="single",
+                config_fingerprint=config_fingerprint,
+                previous_market_fingerprint="",
+                progress=ticker_progress,
+                abort_check=request.abort_check,
+                timings=request.timings,
             )
-            ticker_progress = _TickerProgress(
-                index=1,
-                total=total_work,
+            saved_to_pool = self._persist_single_record(request, ref, record)
+            if single_result is not None:
+                single_result["saved_to_pool"] = saved_to_pool
+            totals.completed = 1
+            _report(
+                request.progress_callback,
+                totals.completed,
+                totals.total,
+                "保存标的候选",
+                symbol,
+                0,
+            )
+            return single_result
+        except TaskCancelledError:
+            raise
+        except InsufficientResearchHistoryError as exc:
+            return self._single_insufficient_history(
+                request,
+                ref,
+                exc,
                 symbol=symbol,
-                name=ref.name or "",
-                callback=progress_callback,
+                config_fingerprint=config_fingerprint,
+                totals=totals,
             )
-            try:
-                _record, single_result = self._research_symbol(
-                    ref,
-                    config,
-                    job_id=job_id,
-                    mode="single",
-                    config_fingerprint=config_fingerprint,
-                    previous_market_fingerprint="",
-                    progress=ticker_progress,
-                    abort_check=abort_check,
-                    timings=timings,
-                )
-                saved_to_pool = False
-                if timed_writer is not None:
-                    timed_writer(_record)
-                    saved_to_pool = True
-                elif self._pool_store is not None:
-                    annual_candidate = _record.get("annual_candidate")
-                    sharpe_candidate = _record.get("sharpe_candidate")
-                    benchmark = _record.get("benchmark")
-                    self._pool_store.upsert_automatic(
-                        market=ref.market,
-                        code=ref.code,
-                        name=ref.name or "",
-                        annual_candidate=(
-                            dict(annual_candidate)
-                            if isinstance(annual_candidate, Mapping)
-                            else None
-                        ),
-                        sharpe_candidate=(
-                            dict(sharpe_candidate)
-                            if isinstance(sharpe_candidate, Mapping)
-                            else None
-                        ),
-                        data_fingerprint=str(_record.get("data_fingerprint") or ""),
-                        market_fingerprint=str(_record.get("market_fingerprint") or ""),
-                        config_fingerprint=str(_record.get("config_fingerprint") or ""),
-                        source_job_id=job_id,
-                        benchmark=(dict(benchmark) if isinstance(benchmark, Mapping) else None),
-                    )
-                    saved_to_pool = True
-                if single_result is not None:
-                    single_result["saved_to_pool"] = saved_to_pool
-                completed = 1
-                _report(progress_callback, completed, total_work, "保存标的候选", symbol, 0)
-            except TaskCancelledError:
-                raise
-            except InsufficientResearchHistoryError as exc:
-                try:
-                    market_fingerprint = _market_fingerprint(self._adapter, ref)
-                except Exception as fingerprint_error:  # noqa: BLE001 - missing fingerprint retries
-                    message = f"{symbol} 研究样本不足，且无法记录行情指纹"
-                    raise ValueError(message) from fingerprint_error
-                message = f"历史样本不足：{exc}"
-                checkpoint = {
-                    "market": ref.market,
-                    "code": ref.code,
-                    "name": ref.name or "",
-                    "error": message,
-                    "status": "insufficient_history",
-                    "data_fingerprint": exc.data_fingerprint,
-                    "market_fingerprint": market_fingerprint,
-                    "config_fingerprint": config_fingerprint,
-                    "source_job_id": job_id,
-                }
-                if timed_writer is not None:
-                    timed_writer(checkpoint)
-                    saved_to_pool = True
-                elif self._pool_store is not None:
-                    self._pool_store.persist_worker_entry(checkpoint, source_job_id=job_id)
-                    saved_to_pool = True
-                else:
-                    saved_to_pool = False
-                single_result = {
-                    "market": ref.market,
-                    "code": ref.code,
-                    "name": ref.name or "",
-                    "status": "insufficient_history",
-                    "error": message,
-                    "split_metadata": exc.split_metadata,
-                    "annual_candidate": None,
-                    "sharpe_candidate": None,
-                    "saved_to_pool": saved_to_pool,
-                }
-                skipped = 1
-                completed = 1
-                _report(progress_callback, completed, total_work, "历史样本不足", symbol, skipped)
-            except Exception as exc:  # noqa: BLE001 - expose a safe single-symbol failure
-                raise ValueError(f"{symbol} 个股研究失败：{str(exc)[:500]}") from exc
+        except Exception as exc:  # noqa: BLE001 - expose a safe single-symbol failure
+            raise ValueError(f"{symbol} 个股研究失败：{str(exc)[:500]}") from exc
+
+    def _persist_single_record(
+        self,
+        request: _RunRequest,
+        ref: StockRef,
+        record: Mapping[str, object],
+    ) -> bool:
+        """把单股研究记录落库，返回是否保存成功。"""
+
+        if request.timed_writer is not None:
+            request.timed_writer(record)
+            return True
+        if self._pool_store is None:
+            return False
+        annual_candidate = record.get("annual_candidate")
+        sharpe_candidate = record.get("sharpe_candidate")
+        benchmark = record.get("benchmark")
+        self._pool_store.upsert_automatic(
+            market=ref.market,
+            code=ref.code,
+            name=ref.name or "",
+            annual_candidate=(
+                dict(annual_candidate) if isinstance(annual_candidate, Mapping) else None
+            ),
+            sharpe_candidate=(
+                dict(sharpe_candidate) if isinstance(sharpe_candidate, Mapping) else None
+            ),
+            data_fingerprint=str(record.get("data_fingerprint") or ""),
+            market_fingerprint=str(record.get("market_fingerprint") or ""),
+            config_fingerprint=str(record.get("config_fingerprint") or ""),
+            source_job_id=request.job_id,
+            benchmark=(dict(benchmark) if isinstance(benchmark, Mapping) else None),
+        )
+        return True
+
+    def _single_insufficient_history(
+        self,
+        request: _RunRequest,
+        ref: StockRef,
+        exc: InsufficientResearchHistoryError,
+        *,
+        symbol: str,
+        config_fingerprint: str,
+        totals: _RunTotals,
+    ) -> dict[str, object]:
+        """记录历史样本不足的检查点并组装单股结果。"""
+
+        try:
+            market_fingerprint = _market_fingerprint(self._adapter, ref)
+        except Exception as fingerprint_error:  # noqa: BLE001 - missing fingerprint retries
+            message = f"{symbol} 研究样本不足，且无法记录行情指纹"
+            raise ValueError(message) from fingerprint_error
+        message = f"历史样本不足：{exc}"
+        checkpoint = {
+            "market": ref.market,
+            "code": ref.code,
+            "name": ref.name or "",
+            "error": message,
+            "status": "insufficient_history",
+            "data_fingerprint": exc.data_fingerprint,
+            "market_fingerprint": market_fingerprint,
+            "config_fingerprint": config_fingerprint,
+            "source_job_id": request.job_id,
+        }
+        if request.timed_writer is not None:
+            request.timed_writer(checkpoint)
+            saved_to_pool = True
+        elif self._pool_store is not None:
+            self._pool_store.persist_worker_entry(checkpoint, source_job_id=request.job_id)
+            saved_to_pool = True
+        else:
+            saved_to_pool = False
+        totals.skipped = 1
+        totals.completed = 1
+        _report(
+            request.progress_callback,
+            totals.completed,
+            totals.total,
+            "历史样本不足",
+            symbol,
+            totals.skipped,
+        )
+        return {
+            "market": ref.market,
+            "code": ref.code,
+            "name": ref.name or "",
+            "status": "insufficient_history",
+            "error": message,
+            "split_metadata": exc.split_metadata,
+            "annual_candidate": None,
+            "sharpe_candidate": None,
+            "saved_to_pool": saved_to_pool,
+        }
+
+    @staticmethod
+    def _build_run_result(
+        request: _RunRequest,
+        totals: _RunTotals,
+        *,
+        single_result: dict[str, object] | None,
+        risk_trials: int,
+        horizon: int,
+        started: date,
+    ) -> dict[str, object]:
+        """汇总一次策略池运行的返回结构。"""
 
         return {
-            "mode": mode,
-            "total_symbols": total,
-            "completed_symbols": completed,
-            "skipped_symbols": skipped,
-            "failed_symbols": failed,
-            "full_period_failures": metrics_failed,
-            "phase_durations_ms": timings.snapshot(),
+            "mode": request.mode,
+            "total_symbols": totals.total,
+            "completed_symbols": totals.completed,
+            "skipped_symbols": totals.skipped,
+            "failed_symbols": totals.failed,
+            "full_period_failures": totals.metrics_failed,
+            "phase_durations_ms": request.timings.snapshot(),
             # 排期出去的历史样本不足标的：本轮不占队列，但用户得知道它们哪天回来，
             # 否则「需重算 0 只」看着像任务什么都不用做（2026-10-19 用户要求）。
-            "deferred_symbols": len(deferred),
-            "next_eligible_date": min(deferred).isoformat() if deferred else None,
-            "errors": errors[:200],
-            "split_policy": {
-                "method": "按每只股票自身的已完成交易日顺序切分训练、验证、留出",
-                "train_ratio": 0.6,
-                "validation_ratio": 0.2,
-                "holdout_ratio": 0.2,
-                "purge_trading_days": horizon,
-            },
+            "deferred_symbols": len(totals.deferred),
+            "next_eligible_date": min(totals.deferred).isoformat() if totals.deferred else None,
+            "errors": totals.errors[:200],
+            "split_policy": _split_policy(horizon),
             "single_candidate": single_result,
             "risk_trials_per_rule_set": risk_trials,
             "started_date": started.isoformat(),

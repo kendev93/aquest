@@ -7,7 +7,7 @@ import json
 import logging
 import math
 from bisect import bisect_left, bisect_right
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from datetime import date, datetime, time
 from itertools import islice
@@ -15,6 +15,8 @@ from threading import Lock
 from time import monotonic
 from typing import Any, cast
 from uuid import uuid4
+
+import pandas as pd
 
 from aquest.market_data.adapter import StoreMarketDataAdapter
 from aquest.market_data.benchmark import (
@@ -27,6 +29,7 @@ from aquest.market_data.pool_simulation_schema import ARCHIVE_DDL, SIMULATION_DD
 from aquest.market_data.store import MarketDataStore
 from aquest.market_data.store_base import STATE_WRITE_LOCK
 from aquest.market_data.sync_session import shanghai_now
+from aquest.portfolio_backtest.context import _StockSeries
 from aquest.portfolio_backtest.models import PortfolioBacktestConfig
 from aquest.portfolio_backtest.service import PortfolioBacktestService
 from aquest.portfolio_backtest.simulation_models import _Position
@@ -289,14 +292,7 @@ class PoolSimulations(_SimulationPlanningMixin):
         self, key: str | None = None, *, offset: int = 0, limit: int = 50
     ) -> list[dict[str, Any]]:
         accounts = self._read(key)
-        latest = max(
-            (
-                date.fromisoformat(state["equity"][-1]["date"])
-                for _, _, state in accounts
-                if state["equity"]
-            ),
-            default=None,
-        )
+        latest = self._latest_equity_date(accounts)
         benchmark_rows = (
             self.store.read_benchmark_bars(
                 BENCHMARK_SYMBOL, start_date=BENCHMARK_START_DATE, end_date=latest
@@ -305,70 +301,146 @@ class PoolSimulations(_SimulationPlanningMixin):
             else []
         )
         benchmark_days = [day for day, _ in benchmark_rows]
-        items = []
-        for ident, config, state in accounts:
-            equity = state["equity"]
-            high = config["initial_cash"]
-            drawdown = 0.0
-            for point in equity:
-                high = max(high, point["value"])
-                drawdown = max(drawdown, 1 - point["value"] / high)
-            value = equity[-1]["value"] if equity else high
-            initial = float(config["initial_cash"])
-            total_return = value / initial - 1
-            positions = list(state["positions"].values())
-            benchmark = self._benchmark(state, benchmark_rows, benchmark_days)
-            holdings = self._holdings_benchmark(config, state)
-            benchmark_return = series_return(benchmark)
-            holdings_return = series_return(holdings)
-            output = {
-                **config,
-                "id": ident,
-                "paused": state["paused"],
-                "warning": state["warning"],
-                "cash": state["cash"],
-                "value": value,
-                "total_return": total_return,
-                "max_drawdown": drawdown,
-                "equity": equity,
-                "holding_count": len(positions),
-                "max_positions": config.get("max_positions", DEFAULT_SLOTS),
-                "turnover": sum(t["size"] * t["price"] for t in state["trades"]) / initial,
-                "day_return": day_return(equity, initial),
-                "benchmark_return": benchmark_return,
-                "holdings_return": holdings_return,
-                "benchmark_day_return": benchmark_day_return(benchmark, equity),
-                "holdings_day_return": benchmark_day_return(holdings, equity),
-                "excess_benchmark": total_return - benchmark_return
-                if benchmark_return is not None
-                else None,
-                "excess_holdings": total_return - holdings_return
-                if holdings_return is not None
-                else None,
-            }
-            if key is not None:
-                trades = self._named_trades(state["trades"], state["positions"])
-                output.update(
-                    positions=self._positions_with_latest_change(positions),
-                    trades_total=len(trades),
-                    trades=list(reversed(trades))[offset : offset + limit],
-                    all_trades=list(trades),
+        return [
+            self._account_output(
+                ident,
+                config,
+                state,
+                key=key,
+                offset=offset,
+                limit=limit,
+                benchmark_rows=benchmark_rows,
+                benchmark_days=benchmark_days,
+            )
+            for ident, config, state in accounts
+        ]
+
+    @staticmethod
+    def _latest_equity_date(
+        accounts: list[tuple[str, dict[str, Any], dict[str, Any]]],
+    ) -> date | None:
+        """取全部模拟盘中最新的净值日期，用于裁剪基准行情读取区间。"""
+
+        return max(
+            (
+                date.fromisoformat(state["equity"][-1]["date"])
+                for _, _, state in accounts
+                if state["equity"]
+            ),
+            default=None,
+        )
+
+    @staticmethod
+    def _equity_stats(equity: list[dict[str, Any]], initial_cash: float) -> tuple[float, float]:
+        """返回（最新净值, 最大回撤）。"""
+
+        high = initial_cash
+        drawdown = 0.0
+        for point in equity:
+            high = max(high, point["value"])
+            drawdown = max(drawdown, 1 - point["value"] / high)
+        value = equity[-1]["value"] if equity else high
+        return value, drawdown
+
+    def _account_output(
+        self,
+        ident: str,
+        config: dict[str, Any],
+        state: dict[str, Any],
+        *,
+        key: str | None,
+        offset: int,
+        limit: int,
+        benchmark_rows: list[tuple[date, float]],
+        benchmark_days: list[date],
+    ) -> dict[str, Any]:
+        """组装单个模拟盘的列表项与（带 key 时的）详情字段。"""
+
+        equity = state["equity"]
+        initial = float(config["initial_cash"])
+        value, drawdown = self._equity_stats(equity, initial)
+        total_return = value / initial - 1
+        positions = list(state["positions"].values())
+        benchmark = self._benchmark(state, benchmark_rows, benchmark_days)
+        holdings = self._holdings_benchmark(config, state)
+        benchmark_return = series_return(benchmark)
+        holdings_return = series_return(holdings)
+        output: dict[str, Any] = {
+            **config,
+            "id": ident,
+            "paused": state["paused"],
+            "warning": state["warning"],
+            "cash": state["cash"],
+            "value": value,
+            "total_return": total_return,
+            "max_drawdown": drawdown,
+            "equity": equity,
+            "holding_count": len(positions),
+            "max_positions": config.get("max_positions", DEFAULT_SLOTS),
+            "turnover": sum(t["size"] * t["price"] for t in state["trades"]) / initial,
+            "day_return": day_return(equity, initial),
+            "benchmark_return": benchmark_return,
+            "holdings_return": holdings_return,
+            "benchmark_day_return": benchmark_day_return(benchmark, equity),
+            "holdings_day_return": benchmark_day_return(holdings, equity),
+            "excess_benchmark": total_return - benchmark_return
+            if benchmark_return is not None
+            else None,
+            "excess_holdings": total_return - holdings_return
+            if holdings_return is not None
+            else None,
+        }
+        if key is not None:
+            output.update(
+                self._account_detail(
+                    config,
+                    state,
+                    equity=equity,
+                    initial=initial,
+                    positions=positions,
                     benchmark=benchmark,
-                    holdings_benchmark=holdings,
-                    next_actions=self._next_actions_safe(config, state),
-                    metrics=detail_metrics(
-                        equity=equity,
-                        initial_cash=initial,
-                        cash=float(state["cash"]),
-                        trades=state["trades"],
-                        positions=positions,
-                        benchmark=benchmark,
-                        holdings=holdings,
-                        start_date=str(config.get("start_date") or "") or None,
-                    ),
+                    holdings=holdings,
+                    offset=offset,
+                    limit=limit,
                 )
-            items.append(output)
-        return items
+            )
+        return output
+
+    def _account_detail(
+        self,
+        config: dict[str, Any],
+        state: dict[str, Any],
+        *,
+        equity: list[dict[str, Any]],
+        initial: float,
+        positions: list[dict[str, Any]],
+        benchmark: dict[str, Any] | None,
+        holdings: dict[str, object] | None,
+        offset: int,
+        limit: int,
+    ) -> dict[str, Any]:
+        """带 key 查看详情时附加持仓、成交、基准与明细指标。"""
+
+        trades = self._named_trades(state["trades"], state["positions"])
+        return {
+            "positions": self._positions_with_latest_change(positions),
+            "trades_total": len(trades),
+            "trades": list(reversed(trades))[offset : offset + limit],
+            "all_trades": list(trades),
+            "benchmark": benchmark,
+            "holdings_benchmark": holdings,
+            "next_actions": self._next_actions_safe(config, state),
+            "metrics": detail_metrics(
+                equity=equity,
+                initial_cash=initial,
+                cash=float(state["cash"]),
+                trades=state["trades"],
+                positions=positions,
+                benchmark=benchmark,
+                holdings=holdings,
+                start_date=str(config.get("start_date") or "") or None,
+            ),
+        }
 
     @staticmethod
     def _benchmark(
@@ -450,18 +522,9 @@ class PoolSimulations(_SimulationPlanningMixin):
         self._holdings_cache[key] = (now, value)
         return value
 
-    def _step(
-        self,
-        state: dict[str, Any],
-        config: dict[str, Any],
-        rows: list[dict[str, Any]],
-        signal_day: date,
-        trade_day: date,
-        snapshot: set[str] | None,
-        archived_versions: Mapping[str, str],
-        archived_exits: Mapping[str, str],
-        late_versions: set[str],
-    ) -> None:
+    def _quote_lookup(self, trade_day: date) -> Callable[[str], tuple[float, float] | None]:
+        """返回按需查询当日开盘/收盘价的缓存函数。"""
+
         quotes: dict[str, tuple[float, float] | None] = {}
 
         def quote(symbol: str) -> tuple[float, float] | None:
@@ -479,6 +542,13 @@ class PoolSimulations(_SimulationPlanningMixin):
                 )
             return quotes[symbol]
 
+        return quote
+
+    def _version_lookup(
+        self, trade_day: date
+    ) -> Callable[[dict[str, Any]], PortfolioBacktestConfig | None]:
+        """返回按 tracking_version_id 缓存策略版本配置的查询函数。"""
+
         versions: dict[str, PortfolioBacktestConfig | None] = {}
 
         def version(row: dict[str, Any]) -> PortfolioBacktestConfig | None:
@@ -487,78 +557,163 @@ class PoolSimulations(_SimulationPlanningMixin):
                 versions[key] = self._version(row, trade_day)
             return versions[key]
 
+        return version
+
+    def _prepare_position(
+        self,
+        row: dict[str, Any],
+        signal_day: date,
+        pinned: PortfolioBacktestConfig,
+    ) -> tuple[_StockSeries, _Position, pd.DataFrame] | None:
+        """读取持仓行情并构建信号日回放上下文与持仓对象。"""
+
+        ref = self.adapter.stock_ref("", cast(MarketCode, row["market"]), row["code"])
+        raw = self.store.read_bars(row["market"], row["code"], end_date=signal_day)
+        if raw.empty:
+            return None
+        context = self.engine._build_context(
+            ref, replace(pinned, end_date=signal_day), None, frame=raw
+        )
+        if context is None:
+            return None
+        entry = int(row["entry_date"].replace("-", ""))
+        position = _Position(
+            market=row["market"],
+            code=row["code"],
+            instrument_type="stock",
+            board=context.board,
+            size=row["size"],
+            entry_price=row["entry_price"],
+            entry_date=entry,
+            highest_price=row["highest_price"],
+            buy_commission=0,
+            buy_slippage=0,
+            applied_corporate_actions=set(row["applied_corporate_actions"]),
+        )
+        return context, position, raw
+
+    def _queue_position_exit(
+        self,
+        state: dict[str, Any],
+        symbol: str,
+        row: dict[str, Any],
+        signal_day: date,
+        *,
+        context: _StockSeries,
+        idx: int | None,
+        position: _Position,
+        pinned: PortfolioBacktestConfig,
+        snapshot: set[str] | None,
+        archived_versions: Mapping[str, str],
+        archived_exits: Mapping[str, str],
+        late_versions: set[str],
+    ) -> None:
+        """为持仓判定卖出信号并挂入次日开盘待执行队列。"""
+
+        if symbol in state["pending"]:
+            return
+        cooldown = 0
+        reason = archived_exits.get(symbol)
+        if reason is None:
+            if _strategy_replaced(symbol, row, snapshot, archived_versions, late_versions):
+                reason = STRATEGY_REPLACED_REASON
+            elif idx is not None:
+                reason, cooldown = self._position_exit(
+                    context,
+                    idx,
+                    position,
+                    pinned,
+                    opened_today=str(row["entry_date"]) == str(signal_day),
+                )
+        if reason:
+            state["pending"][symbol] = {
+                "signal_date": str(signal_day),
+                "reason": reason,
+                "cooldown": cooldown,
+            }
+
+    def _apply_execution_day_actions(
+        self,
+        state: dict[str, Any],
+        symbol: str,
+        position: _Position,
+        context: _StockSeries,
+        trade_day: date,
+    ) -> None:
+        """开盘除权只用于成交和记账，买卖决策的指标帧止于信号日。"""
+
+        execution_day = int(trade_day.strftime("%Y%m%d"))
+        action_context = replace(context, date_to_index={execution_day: 0})
+        state["cash"] = self.engine._apply_corporate_actions(
+            execution_day,
+            {symbol: position},
+            {symbol: action_context},
+            state["cash"],
+            {},
+        )
+
+    @staticmethod
+    def _update_position_marks(
+        row: dict[str, Any],
+        raw: pd.DataFrame,
+        position: _Position,
+    ) -> None:
+        """用信号日最后一根已完成收盘校正 mark 与持仓字段。"""
+
+        # 暂停恢复时 mark 可能停在暂停前；用信号日最后一根已完成收盘校正权重口径。
+        row["mark"] = float(raw.iloc[-1]["close"])
+        row.update(
+            size=position.size,
+            highest_price=position.highest_price,
+            entry_price=position.entry_price,
+        )
+        row["applied_corporate_actions"] = sorted(position.applied_corporate_actions)
+
+    def _step(
+        self,
+        state: dict[str, Any],
+        config: dict[str, Any],
+        rows: list[dict[str, Any]],
+        signal_day: date,
+        trade_day: date,
+        snapshot: set[str] | None,
+        archived_versions: Mapping[str, str],
+        archived_exits: Mapping[str, str],
+        late_versions: set[str],
+    ) -> None:
+        quote = self._quote_lookup(trade_day)
+        version = self._version_lookup(trade_day)
         self.engine._refresh_corporate_action_cache()
         for symbol, row in state["positions"].items():
             pinned = version(row)
             if pinned is None:
                 raise ValueError(f"{symbol} 缺少建仓时的策略版本")
-            ref = self.adapter.stock_ref("", cast(MarketCode, row["market"]), row["code"])
-            raw = self.store.read_bars(row["market"], row["code"], end_date=signal_day)
-            if raw.empty:
+            prepared = self._prepare_position(row, signal_day, pinned)
+            if prepared is None:
                 continue
-            context = self.engine._build_context(
-                ref, replace(pinned, end_date=signal_day), None, frame=raw
-            )
-            if context is None:
-                continue
-            entry = int(row["entry_date"].replace("-", ""))
-            position = _Position(
-                market=row["market"],
-                code=row["code"],
-                instrument_type="stock",
-                board=context.board,
-                size=row["size"],
-                entry_price=row["entry_price"],
-                entry_date=entry,
-                highest_price=row["highest_price"],
-                buy_commission=0,
-                buy_slippage=0,
-                applied_corporate_actions=set(row["applied_corporate_actions"]),
-            )
+            context, position, raw = prepared
             day_number = int(signal_day.strftime("%Y%m%d"))
             idx = context.date_to_index.get(day_number)
             state["cash"] = self.engine._apply_corporate_actions(
                 day_number, {symbol: position}, {symbol: context}, state["cash"], {}
             )
-            if symbol not in state["pending"]:
-                cooldown = 0
-                reason = archived_exits.get(symbol)
-                if reason is None:
-                    if _strategy_replaced(symbol, row, snapshot, archived_versions, late_versions):
-                        reason = STRATEGY_REPLACED_REASON
-                    elif idx is not None:
-                        reason, cooldown = self._position_exit(
-                            context,
-                            idx,
-                            position,
-                            pinned,
-                            opened_today=str(row["entry_date"]) == str(signal_day),
-                        )
-                if reason:
-                    state["pending"][symbol] = {
-                        "signal_date": str(signal_day),
-                        "reason": reason,
-                        "cooldown": cooldown,
-                    }
-            # 开盘除权只用于成交和记账，买卖决策的指标帧止于信号日。
-            if quote(symbol):
-                execution_day = int(trade_day.strftime("%Y%m%d"))
-                action_context = replace(context, date_to_index={execution_day: 0})
-                state["cash"] = self.engine._apply_corporate_actions(
-                    execution_day,
-                    {symbol: position},
-                    {symbol: action_context},
-                    state["cash"],
-                    {},
-                )
-            # 暂停恢复时 mark 可能停在暂停前；用信号日最后一根已完成收盘校正权重口径。
-            row["mark"] = float(raw.iloc[-1]["close"])
-            row.update(
-                size=position.size,
-                highest_price=position.highest_price,
-                entry_price=position.entry_price,
+            self._queue_position_exit(
+                state,
+                symbol,
+                row,
+                signal_day,
+                context=context,
+                idx=idx,
+                position=position,
+                pinned=pinned,
+                snapshot=snapshot,
+                archived_versions=archived_versions,
+                archived_exits=archived_exits,
+                late_versions=late_versions,
             )
-            row["applied_corporate_actions"] = sorted(position.applied_corporate_actions)
+            if quote(symbol):
+                self._apply_execution_day_actions(state, symbol, position, context, trade_day)
+            self._update_position_marks(row, raw, position)
         slots = config.get("max_positions", DEFAULT_SLOTS)
         execute_orders(
             state,
