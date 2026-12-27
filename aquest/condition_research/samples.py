@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
-from typing import cast
+from dataclasses import dataclass, field
+from typing import Any, cast
 
 import numpy as np
 import pandas as pd
@@ -90,6 +90,91 @@ def build_buy_trade_samples(
     )
 
 
+@dataclass
+class _SampleRows:
+    """构建早退样本过程中按列累积的行数据。"""
+
+    rows: list[dict[str, object]] = field(default_factory=list)
+    previous_rows: list[dict[str, object] | None] = field(default_factory=list)
+    outcomes: list[bool] = field(default_factory=list)
+    instruments: list[str] = field(default_factory=list)
+    groups: list[str] = field(default_factory=list)
+    dates: list[str] = field(default_factory=list)
+    returns: list[float] = field(default_factory=list)
+
+
+def _append_early_exit_trade(
+    accumulator: _SampleRows,
+    trade: Mapping[str, object],
+    pending_entry: Mapping[str, object],
+    *,
+    feature_rows: Mapping[str, dict[str, object]],
+    previous_dates: Mapping[str, str],
+    prepared_bars: pd.DataFrame,
+    date_to_index: Mapping[str, int],
+    config: BacktestConfig,
+    profile: Any,
+    market: str,
+    code: str,
+    max_decision_points_per_trade: int,
+) -> None:
+    """为一笔已平仓交易追加全部决策点的早退样本。"""
+
+    entry_date = _date_text(pending_entry.get("date"))
+    sell_signal_date = _date_text(trade.get("signal_date"))
+    sell_execution_date = _date_text(trade.get("date"))
+    start_index = date_to_index.get(entry_date) if entry_date else None
+    signal_index = date_to_index.get(sell_signal_date) if sell_signal_date else None
+    execution_index = date_to_index.get(sell_execution_date) if sell_execution_date else None
+    size = _number(trade.get("size"))
+    cost_basis = _number(trade.get("cost_basis"))
+    base_pnl = _number(trade.get("pnl"))
+    if not (
+        start_index is not None
+        and signal_index is not None
+        and execution_index is not None
+        and size is not None
+        and cost_basis is not None
+        and base_pnl is not None
+        and size > 0
+        and cost_basis > 0
+    ):
+        return
+    group = _trade_group(market, code, pending_entry)
+    decision_indices = list(range(start_index, signal_index))
+    if len(decision_indices) > max_decision_points_per_trade:
+        sampled_offsets = np.linspace(
+            0,
+            len(decision_indices) - 1,
+            num=max_decision_points_per_trade,
+            dtype=int,
+        )
+        decision_indices = [decision_indices[int(offset)] for offset in sampled_offsets]
+    for decision_index in decision_indices:
+        next_index = decision_index + 1
+        if next_index >= len(prepared_bars) or next_index > execution_index:
+            continue
+        decision_date = prepared_bars.iloc[decision_index]["date"].strftime("%Y-%m-%d")
+        feature_row = feature_rows.get(decision_date)
+        if feature_row is None:
+            continue
+        execution_row = prepared_bars.iloc[next_index]
+        price = float(
+            execution_row["open"] if config.execution == "next_open" else execution_row["close"]
+        )
+        commission = max(size * price * profile.commission, profile.min_commission)
+        stamp_tax = size * price * profile.stamp_tax
+        slippage = size * config.slippage
+        early_exit_pnl = size * price - commission - stamp_tax - slippage - cost_basis
+        accumulator.rows.append(feature_row)
+        accumulator.previous_rows.append(_previous_row(feature_rows, previous_dates, decision_date))
+        accumulator.outcomes.append(early_exit_pnl > base_pnl + 1e-9)
+        accumulator.instruments.append(f"{market}{code}")
+        accumulator.groups.append(group)
+        accumulator.dates.append(decision_date)
+        accumulator.returns.append(early_exit_pnl / cost_basis)
+
+
 def build_early_exit_samples(
     trades: Sequence[Mapping[str, object]],
     feature_values: pd.DataFrame,
@@ -121,15 +206,8 @@ def build_early_exit_samples(
         stamp_tax=config.stamp_tax,
     )
 
-    rows: list[dict[str, object]] = []
-    previous_rows: list[dict[str, object] | None] = []
-    outcomes: list[bool] = []
-    instruments: list[str] = []
-    groups: list[str] = []
-    dates: list[str] = []
-    returns: list[float] = []
+    accumulator = _SampleRows()
     pending_entry: Mapping[str, object] | None = None
-
     for trade in trades:
         if bool(trade.get("rejected", False)):
             continue
@@ -139,65 +217,30 @@ def build_early_exit_samples(
             continue
         if direction != "SELL" or pending_entry is None:
             continue
-
-        entry_date = _date_text(pending_entry.get("date"))
-        sell_signal_date = _date_text(trade.get("signal_date"))
-        sell_execution_date = _date_text(trade.get("date"))
-        start_index = date_to_index.get(entry_date)
-        signal_index = date_to_index.get(sell_signal_date)
-        execution_index = date_to_index.get(sell_execution_date)
-        size = _number(trade.get("size"))
-        cost_basis = _number(trade.get("cost_basis"))
-        base_pnl = _number(trade.get("pnl"))
-        if (
-            start_index is not None
-            and signal_index is not None
-            and execution_index is not None
-            and size is not None
-            and cost_basis is not None
-            and base_pnl is not None
-            and size > 0
-            and cost_basis > 0
-        ):
-            group = _trade_group(market, code, pending_entry)
-            decision_indices = list(range(start_index, signal_index))
-            if len(decision_indices) > max_decision_points_per_trade:
-                sampled_offsets = np.linspace(
-                    0,
-                    len(decision_indices) - 1,
-                    num=max_decision_points_per_trade,
-                    dtype=int,
-                )
-                decision_indices = [decision_indices[int(offset)] for offset in sampled_offsets]
-            for decision_index in decision_indices:
-                next_index = decision_index + 1
-                if next_index >= len(prepared_bars) or next_index > execution_index:
-                    continue
-                decision_date = prepared_bars.iloc[decision_index]["date"].strftime("%Y-%m-%d")
-                feature_row = feature_rows.get(decision_date)
-                if feature_row is None:
-                    continue
-                execution_row = prepared_bars.iloc[next_index]
-                price = float(
-                    execution_row["open"]
-                    if config.execution == "next_open"
-                    else execution_row["close"]
-                )
-                commission = max(size * price * profile.commission, profile.min_commission)
-                stamp_tax = size * price * profile.stamp_tax
-                slippage = size * config.slippage
-                early_exit_pnl = size * price - commission - stamp_tax - slippage - cost_basis
-                rows.append(feature_row)
-                previous_rows.append(_previous_row(feature_rows, previous_dates, decision_date))
-                outcomes.append(early_exit_pnl > base_pnl + 1e-9)
-                instruments.append(f"{market}{code}")
-                groups.append(group)
-                dates.append(decision_date)
-                returns.append(early_exit_pnl / cost_basis)
+        _append_early_exit_trade(
+            accumulator,
+            trade,
+            pending_entry,
+            feature_rows=feature_rows,
+            previous_dates=previous_dates,
+            prepared_bars=prepared_bars,
+            date_to_index=date_to_index,
+            config=config,
+            profile=profile,
+            market=market,
+            code=code,
+            max_decision_points_per_trade=max_decision_points_per_trade,
+        )
         pending_entry = None
-
     return _samples(
-        feature_values, rows, outcomes, instruments, groups, dates, returns, previous_rows
+        feature_values,
+        accumulator.rows,
+        accumulator.outcomes,
+        accumulator.instruments,
+        accumulator.groups,
+        accumulator.dates,
+        accumulator.returns,
+        accumulator.previous_rows,
     )
 
 

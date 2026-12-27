@@ -229,13 +229,95 @@ def _avg_holding_days(trades: Sequence[Mapping[str, Any]]) -> float | None:
     return total_days / total_size if total_size > 0 else None
 
 
-def _risk(
+def _volatility_ratios(
+    returns: Sequence[float],
+) -> tuple[float | None, float | None, float | None, float | None]:
+    """计算年化波动率、下行波动率、夏普与索提诺。"""
+
+    if len(returns) < 2:
+        return None, None, None, None
+    deviation = statistics.stdev(returns)
+    if deviation <= 0:
+        return None, None, None, None
+    volatility = deviation * math.sqrt(TRADING_DAYS_PER_YEAR)
+    sharpe = statistics.fmean(returns) / deviation * math.sqrt(TRADING_DAYS_PER_YEAR)
+    downside = math.sqrt(statistics.fmean(min(value, 0.0) ** 2 for value in returns))
+    downside_volatility = downside * math.sqrt(TRADING_DAYS_PER_YEAR)
+    sortino = (
+        statistics.fmean(returns) / downside * math.sqrt(TRADING_DAYS_PER_YEAR)
+        if downside > 0
+        else None
+    )
+    return volatility, downside_volatility, sharpe, sortino
+
+
+def _tail_ratios(
+    returns: Sequence[float],
+    *,
+    annual_return: float | None,
+    drawdown: float,
+    ulcer: float | None,
+) -> tuple[
+    float | None,
+    float | None,
+    float | None,
+    float | None,
+    float | None,
+    float | None,
+    float | None,
+    float | None,
+    float | None,
+]:
+    """计算卡玛、Omega、偏度峰度、VaR/CVaR 与尾部比率等指标。"""
+
+    calmar = annual_return / drawdown if annual_return is not None and drawdown > 0 else None
+    positive = sum(value for value in returns if value > 0)
+    negative = abs(sum(value for value in returns if value < 0))
+    omega = positive / negative if negative > 0 else None
+    gain_to_pain = sum(returns) / negative if negative > 0 else None
+    mean_return = statistics.fmean(returns)
+    second = statistics.fmean((value - mean_return) ** 2 for value in returns)
+    skew = kurtosis = None
+    if second > 0:
+        third = statistics.fmean((value - mean_return) ** 3 for value in returns)
+        fourth = statistics.fmean((value - mean_return) ** 4 for value in returns)
+        skew = third / second**1.5
+        kurtosis = fourth / second**2 - 3
+    ordered = sorted(returns)
+    var95 = ordered[max(0, math.floor(0.05 * (len(ordered) - 1)))]
+    upper = ordered[min(len(ordered) - 1, math.ceil(0.95 * (len(ordered) - 1)))]
+    tail_ratio = upper / abs(var95) if var95 < 0 else None
+    tail = ordered[: max(1, math.floor(0.05 * len(ordered)))]
+    cvar95 = statistics.fmean(tail)
+    martin = annual_return / ulcer if ulcer and ulcer > 0 and annual_return is not None else None
+    return calmar, omega, gain_to_pain, skew, kurtosis, var95, cvar95, tail_ratio, martin
+
+
+def _streaks(returns: Sequence[float]) -> tuple[int, int]:
+    """计算最长连涨与连跌天数。"""
+
+    up_streak = down_streak = max_up = max_down = 0
+    for value in returns:
+        if value > 0:
+            up_streak += 1
+            down_streak = 0
+        elif value < 0:
+            down_streak += 1
+            up_streak = 0
+        else:
+            up_streak = down_streak = 0
+        max_up = max(max_up, up_streak)
+        max_down = max(max_down, down_streak)
+    return max_up, max_down
+
+
+def _drawdown_profile(
     days: Sequence[date],
     values: Sequence[float],
-    returns: Sequence[float],
     initial_cash: float,
-) -> dict[str, object]:
-    sample = len(values)
+) -> tuple[float, list[float], int, float, float]:
+    """遍历净值序列，返回（最大回撤, 逐日回撤, 最长回撤天数, 当前回撤, 最新净值）。"""
+
     high = initial_cash
     drawdown = 0.0
     drawdowns: list[float] = []
@@ -252,6 +334,86 @@ def _risk(
         drawdowns.append(current)
     last = values[-1] if values else initial_cash
     current = 1 - last / high if high > 0 else 0.0
+    return drawdown, drawdowns, max_days, current, last
+
+
+def _relative_gated_metrics(
+    strategy: Sequence[float],
+    bench: Sequence[float],
+    excess: Sequence[float],
+) -> tuple[
+    float | None,
+    float | None,
+    float | None,
+    float | None,
+    float | None,
+    float | None,
+    float | None,
+    float | None,
+]:
+    """样本量达标时计算 beta、跟踪误差、信息比率与上下行捕获。"""
+
+    pairs_count = len(strategy)
+    mean_strategy = statistics.fmean(strategy)
+    mean_bench = statistics.fmean(bench)
+    variance_bench = statistics.variance(bench)
+    covariance = sum(
+        (left - mean_strategy) * (right - mean_bench)
+        for left, right in zip(strategy, bench, strict=True)
+    ) / (pairs_count - 1)
+    beta = covariance / variance_bench if variance_bench > 0 else None
+    strategy_variance = statistics.variance(strategy)
+    correlation = (
+        covariance / math.sqrt(strategy_variance * variance_bench)
+        if strategy_variance > 0 and variance_bench > 0
+        else None
+    )
+    alpha = treynor = None
+    if beta is not None:
+        alpha = (mean_strategy - beta * mean_bench) * TRADING_DAYS_PER_YEAR
+        if beta != 0:
+            treynor = mean_strategy * TRADING_DAYS_PER_YEAR / beta
+    deviation = statistics.stdev(excess)
+    tracking_error = deviation * math.sqrt(TRADING_DAYS_PER_YEAR)
+    information_ratio = (
+        statistics.fmean(excess) / deviation * math.sqrt(TRADING_DAYS_PER_YEAR)
+        if deviation > 0
+        else None
+    )
+    up_strategy = _compound(strategy[index] for index, item in enumerate(bench) if item > 0)
+    up_bench = _compound(bench[index] for index, item in enumerate(bench) if item > 0)
+    down_strategy = _compound(strategy[index] for index, item in enumerate(bench) if item < 0)
+    down_bench = _compound(bench[index] for index, item in enumerate(bench) if item < 0)
+    up_capture = (
+        up_strategy / up_bench
+        if up_strategy is not None and up_bench is not None and up_bench != 0
+        else None
+    )
+    down_capture = (
+        down_strategy / down_bench
+        if down_strategy is not None and down_bench is not None and down_bench != 0
+        else None
+    )
+    return (
+        beta,
+        correlation,
+        tracking_error,
+        information_ratio,
+        up_capture,
+        down_capture,
+        alpha,
+        treynor,
+    )
+
+
+def _risk(
+    days: Sequence[date],
+    values: Sequence[float],
+    returns: Sequence[float],
+    initial_cash: float,
+) -> dict[str, object]:
+    sample = len(values)
+    drawdown, drawdowns, max_days, current, last = _drawdown_profile(days, values, initial_cash)
     total_return = last / initial_cash - 1 if initial_cash > 0 else 0.0
     gated = sample >= RISK_SAMPLE_MIN_DAYS
     annual_return = None
@@ -264,47 +426,24 @@ def _risk(
     recovery_factor = total_return / drawdown if drawdown > 0 else None
     omega = gain_to_pain = martin = skew = kurtosis = tail_ratio = cvar95 = None
     if gated and len(returns) >= 2:
-        deviation = statistics.stdev(returns)
-        if deviation > 0:
-            volatility = deviation * math.sqrt(TRADING_DAYS_PER_YEAR)
-            sharpe = statistics.fmean(returns) / deviation * math.sqrt(TRADING_DAYS_PER_YEAR)
-            downside = math.sqrt(statistics.fmean(min(value, 0.0) ** 2 for value in returns))
-            downside_volatility = downside * math.sqrt(TRADING_DAYS_PER_YEAR)
-            if downside > 0:
-                sortino = statistics.fmean(returns) / downside * math.sqrt(TRADING_DAYS_PER_YEAR)
-        if annual_return is not None and drawdown > 0:
-            calmar = annual_return / drawdown
-        positive = sum(value for value in returns if value > 0)
-        negative = abs(sum(value for value in returns if value < 0))
-        omega = positive / negative if negative > 0 else None
-        gain_to_pain = sum(returns) / negative if negative > 0 else None
-        mean_return = statistics.fmean(returns)
-        second = statistics.fmean((value - mean_return) ** 2 for value in returns)
-        if second > 0:
-            third = statistics.fmean((value - mean_return) ** 3 for value in returns)
-            fourth = statistics.fmean((value - mean_return) ** 4 for value in returns)
-            skew = third / second**1.5
-            kurtosis = fourth / second**2 - 3
-        ordered = sorted(returns)
-        var95 = ordered[max(0, math.floor(0.05 * (len(ordered) - 1)))]
-        upper = ordered[min(len(ordered) - 1, math.ceil(0.95 * (len(ordered) - 1)))]
-        tail_ratio = upper / abs(var95) if var95 < 0 else None
-        tail = ordered[: max(1, math.floor(0.05 * len(ordered)))]
-        cvar95 = statistics.fmean(tail)
-        if ulcer and ulcer > 0 and annual_return is not None:
-            martin = annual_return / ulcer
-    up_streak = down_streak = max_up = max_down = 0
-    for value in returns:
-        if value > 0:
-            up_streak += 1
-            down_streak = 0
-        elif value < 0:
-            down_streak += 1
-            up_streak = 0
-        else:
-            up_streak = down_streak = 0
-        max_up = max(max_up, up_streak)
-        max_down = max(max_down, down_streak)
+        volatility, downside_volatility, sharpe, sortino = _volatility_ratios(returns)
+        (
+            calmar,
+            omega,
+            gain_to_pain,
+            skew,
+            kurtosis,
+            var95,
+            cvar95,
+            tail_ratio,
+            martin,
+        ) = _tail_ratios(
+            returns,
+            annual_return=annual_return,
+            drawdown=drawdown,
+            ulcer=ulcer,
+        )
+    max_up, max_down = _streaks(returns)
     return {
         "max_drawdown": drawdown,
         "max_drawdown_days": max_days,
@@ -384,46 +523,19 @@ def _relative(
         return empty
     strategy = [pair[0] for pair in pairs]
     bench = [pair[1] for pair in pairs]
-    gated = len(pairs) >= RISK_SAMPLE_MIN_DAYS
-    beta = correlation = None
-    tracking_error = information_ratio = up_capture = down_capture = None
-    alpha = treynor = None
-    if gated:
-        mean_strategy = statistics.fmean(strategy)
-        mean_bench = statistics.fmean(bench)
-        variance_bench = statistics.variance(bench)
-        covariance = sum(
-            (left - mean_strategy) * (right - mean_bench)
-            for left, right in zip(strategy, bench, strict=True)
-        ) / (len(pairs) - 1)
-        beta = covariance / variance_bench if variance_bench > 0 else None
-        strategy_variance = statistics.variance(strategy)
-        if strategy_variance > 0 and variance_bench > 0:
-            correlation = covariance / math.sqrt(strategy_variance * variance_bench)
-        if beta is not None:
-            alpha = (mean_strategy - beta * mean_bench) * TRADING_DAYS_PER_YEAR
-            if beta != 0:
-                treynor = mean_strategy * TRADING_DAYS_PER_YEAR / beta
-        deviation = statistics.stdev(excess)
-        tracking_error = deviation * math.sqrt(TRADING_DAYS_PER_YEAR)
-        if deviation > 0:
-            information_ratio = (
-                statistics.fmean(excess) / deviation * math.sqrt(TRADING_DAYS_PER_YEAR)
-            )
-        up_strategy = _compound(strategy[index] for index, item in enumerate(bench) if item > 0)
-        up_bench = _compound(bench[index] for index, item in enumerate(bench) if item > 0)
-        down_strategy = _compound(strategy[index] for index, item in enumerate(bench) if item < 0)
-        down_bench = _compound(bench[index] for index, item in enumerate(bench) if item < 0)
-        up_capture = (
-            up_strategy / up_bench
-            if up_strategy is not None and up_bench is not None and up_bench != 0
-            else None
-        )
-        down_capture = (
-            down_strategy / down_bench
-            if down_strategy is not None and down_bench is not None and down_bench != 0
-            else None
-        )
+    beta = correlation = tracking_error = information_ratio = None
+    up_capture = down_capture = alpha = treynor = None
+    if len(pairs) >= RISK_SAMPLE_MIN_DAYS:
+        (
+            beta,
+            correlation,
+            tracking_error,
+            information_ratio,
+            up_capture,
+            down_capture,
+            alpha,
+            treynor,
+        ) = _relative_gated_metrics(strategy, bench, excess)
     return {
         "days": len(pairs),
         "beta": beta,

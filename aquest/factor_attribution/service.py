@@ -29,7 +29,7 @@ from .models import (
     FactorAttributionConfig,
 )
 from .trades import RoundTrip, TradeSample, pair_round_trips
-from .values import collect_signal_values
+from .values import SignalValues, collect_signal_values
 
 ProgressCallback = Callable[[int, int], None] | None
 
@@ -46,6 +46,94 @@ BOUNDARIES: tuple[str, ...] = (
 #: History types whose results carry a ``trades`` list. Attribution reads
 #: archived trades, so a type without them is not a candidate at all.
 TRADABLE_TYPES: tuple[str, ...] = ("portfolio", "condition_research", "single_stock")
+
+
+def _attribution_report_base(
+    record: Mapping[str, object],
+    sample: TradeSample,
+    resolved: FactorAttributionConfig,
+    value_ids: tuple[str, ...],
+) -> dict[str, object]:
+    """构造归因报告的初始骨架。"""
+
+    return {
+        "source": _source_summary(record),
+        "samples": _sample_summary(sample),
+        "value_count": len(value_ids),
+        "significant_count": 0,
+        "permutations": resolved.permutations,
+        "block_size_days": resolved.block_size_days,
+        "block_size_trades": None,
+        "alpha": resolved.alpha,
+        "factors": [],
+        "notes": [],
+        "boundaries": list(BOUNDARIES),
+        "reason": None,
+    }
+
+
+def _evaluate_attribution_factors(
+    value_ids: tuple[str, ...],
+    signal: SignalValues,
+    wins: np.ndarray,
+    orders: Sequence[np.ndarray],
+    resolved: FactorAttributionConfig,
+) -> list[AttributionFactor]:
+    """评估全部指标并做 FDR 校正与排序。"""
+
+    catalog = default_indicator_catalog()
+    factors = [
+        evaluate_factor(
+            np.asarray(signal.values[:, index], dtype=float),
+            wins,
+            value_id=value_id,
+            display_name=display_name_for(value_id, catalog),
+            orders=orders,
+            min_group_trades=resolved.min_group_trades,
+        )
+        for index, value_id in enumerate(value_ids)
+    ]
+    factors = apply_fdr(factors, alpha=resolved.alpha)
+    # Verdict first, then strength - and strength is the standardized
+    # difference, never the raw p-value: with thirty indicators the smallest
+    # raw p-value is always impressive.
+    factors.sort(
+        key=lambda item: (
+            not bool(item.significant),
+            -(abs(item.standardized) if item.standardized is not None else 0.0),
+        )
+    )
+    return factors
+
+
+def _finalize_attribution_report(
+    report: Mapping[str, object],
+    sample: TradeSample,
+    trips: tuple[RoundTrip, ...],
+    signal: SignalValues,
+    factors: list[AttributionFactor],
+    resolved: FactorAttributionConfig,
+    signal_days: int,
+) -> dict[str, object]:
+    """用补齐持仓天数的样本生成最终归因报告。"""
+
+    # Holding periods are only known once the bars are in hand, so every
+    # summary downstream has to use the filled sample - otherwise the
+    # holding-period caveat silently never fires.
+    filled = TradeSample(
+        trips=trips,
+        open_positions=sample.open_positions,
+        orphan_sells=sample.orphan_sells,
+        rejected=sample.rejected,
+        unparsable=sample.unparsable,
+    )
+    payload = dict(report)
+    payload["samples"] = _sample_summary(filled, missing_stocks=signal.missing_stocks)
+    payload["factors"] = [item.to_dict() for item in factors]
+    payload["significant_count"] = sum(1 for item in factors if item.significant)
+    payload["notes"] = _notes(filled, signal.missing_stocks)
+    payload["reason"] = _reason(factors, resolved, sample.total, signal_days)
+    return payload
 
 
 class FactorAttributionService:
@@ -68,20 +156,7 @@ class FactorAttributionService:
         sample = pair_round_trips(trades)
         value_ids = _resolve_value_ids(resolved)
 
-        report: dict[str, object] = {
-            "source": _source_summary(record),
-            "samples": _sample_summary(sample),
-            "value_count": len(value_ids),
-            "significant_count": 0,
-            "permutations": resolved.permutations,
-            "block_size_days": resolved.block_size_days,
-            "block_size_trades": None,
-            "alpha": resolved.alpha,
-            "factors": [],
-            "notes": [],
-            "boundaries": list(BOUNDARIES),
-            "reason": None,
-        }
+        report = _attribution_report_base(record, sample, resolved, value_ids)
         if sample.total < MIN_TOTAL_TRADES:
             report["reason"] = (
                 f"可配对的平仓交易只有 {sample.total} 笔，不足 {MIN_TOTAL_TRADES} 笔，不做归因"
@@ -124,46 +199,10 @@ class FactorAttributionService:
         )
         report["block_size_trades"] = block_trades
 
-        catalog = default_indicator_catalog()
-        factors = [
-            evaluate_factor(
-                np.asarray(signal.values[:, index], dtype=float),
-                wins,
-                value_id=value_id,
-                display_name=display_name_for(value_id, catalog),
-                orders=orders,
-                min_group_trades=resolved.min_group_trades,
-            )
-            for index, value_id in enumerate(value_ids)
-        ]
-        factors = apply_fdr(factors, alpha=resolved.alpha)
-        # Verdict first, then strength - and strength is the standardized
-        # difference, never the raw p-value: with thirty indicators the smallest
-        # raw p-value is always impressive.
-        factors.sort(
-            key=lambda item: (
-                not bool(item.significant),
-                -(abs(item.standardized) if item.standardized is not None else 0.0),
-            )
+        factors = _evaluate_attribution_factors(value_ids, signal, wins, orders, resolved)
+        return _finalize_attribution_report(
+            report, sample, trips, signal, factors, resolved, signal_days
         )
-
-        # Holding periods are only known once the bars are in hand, so every
-        # summary downstream has to use the filled sample - otherwise the
-        # holding-period caveat silently never fires.
-        filled = TradeSample(
-            trips=trips,
-            open_positions=sample.open_positions,
-            orphan_sells=sample.orphan_sells,
-            rejected=sample.rejected,
-            unparsable=sample.unparsable,
-        )
-        payload = dict(report)
-        payload["samples"] = _sample_summary(filled, missing_stocks=signal.missing_stocks)
-        payload["factors"] = [item.to_dict() for item in factors]
-        payload["significant_count"] = sum(1 for item in factors if item.significant)
-        payload["notes"] = _notes(filled, signal.missing_stocks)
-        payload["reason"] = _reason(factors, resolved, sample.total, signal_days)
-        return payload
 
     def _resolve_refs(self, trips: Sequence[RoundTrip]) -> list[StockRef]:
         wanted = {(trip.market.lower(), trip.code) for trip in trips}

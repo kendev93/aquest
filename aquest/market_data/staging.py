@@ -6,7 +6,7 @@ import csv
 import shutil
 import time
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -403,6 +403,63 @@ def cleanup_stale_staging(
     return tuple(removed)
 
 
+def _run_stage_target(
+    writer: CsvStageWriter,
+    target: StageTarget,
+    provider: Any,
+    request: StageWorkerRequest,
+    gate: ProcessRateGate,
+    cancel: Callable[[], bool],
+) -> tuple[StageTargetResult, int, bool, str | None]:
+    """抓取并落盘单只标的，返回（结果, 写入行数, 是否更新, 失败原因）。"""
+
+    from aquest.adapters.market_sync import MarketDataCancelledError
+
+    try:
+        result = provider.fetch_stage_target(
+            target,
+            request.config,
+            abort_check=cancel,
+            rate_gate=gate,
+        )
+        staged = writer.write_target(
+            target,
+            result.frame,
+            status=result.status,
+            range_start=result.range_start,
+            range_end=result.range_end,
+            retries=result.retries,
+            history_source=result.history_source,
+            error=result.error,
+        )
+        return result, staged, result.status == "updated", None
+    except MarketDataCancelledError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - isolate one instrument
+        reason = error_reason(exc)
+        writer.write_target(
+            target,
+            pd.DataFrame(),
+            status="error",
+            range_start=None,
+            range_end=None,
+            retries=0,
+            history_source="error",
+            error=reason,
+        )
+        return (
+            StageTargetResult(
+                status="error",
+                frame=pd.DataFrame(),
+                error=reason,
+                history_source="error",
+            ),
+            0,
+            False,
+            reason,
+        )
+
+
 def run_stage_worker(request: StageWorkerRequest) -> StageWorkerResult:
     """Entry point executed in a spawned process; imports providers lazily."""
 
@@ -444,50 +501,19 @@ def run_stage_worker(request: StageWorkerRequest) -> StageWorkerResult:
                 },
             )
             try:
-                result = provider.fetch_stage_target(
-                    target,
-                    request.config,
-                    abort_check=cancel,
-                    rate_gate=gate,
-                )
-                staged = writer.write_target(
-                    target,
-                    result.frame,
-                    status=result.status,
-                    range_start=result.range_start,
-                    range_end=result.range_end,
-                    retries=result.retries,
-                    history_source=result.history_source,
-                    error=result.error,
+                result, staged, updated, failure_reason = _run_stage_target(
+                    writer, target, provider, request, gate, cancel
                 )
                 staged_rows += staged
-                if result.status == "updated":
+                if updated:
                     updated_files += 1
                 else:
                     unchanged_files += 1
                 history_sources[result.history_source] += 1
+                if failure_reason is not None:
+                    failures[failure_reason] += 1
             except MarketDataCancelledError:
                 raise
-            except Exception as exc:  # noqa: BLE001 - isolate one instrument
-                reason = error_reason(exc)
-                failures[reason] += 1
-                writer.write_target(
-                    target,
-                    pd.DataFrame(),
-                    status="error",
-                    range_start=None,
-                    range_end=None,
-                    retries=0,
-                    history_source="error",
-                    error=reason,
-                )
-                history_sources["error"] += 1
-                result = StageTargetResult(
-                    status="error",
-                    frame=pd.DataFrame(),
-                    error=reason,
-                    history_source="error",
-                )
             processed += 1
             _put_event(
                 request.event_queue,
