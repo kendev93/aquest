@@ -40,7 +40,7 @@ import bisect
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
-from typing import Protocol, cast
+from typing import Any, Protocol, cast
 
 import pandas as pd
 
@@ -243,6 +243,65 @@ def _calendar_window_text(calendar: Sequence[date]) -> str:
     return f"{calendar[0]} ~ {calendar[-1]}" if calendar else "（空）"
 
 
+def _skipped_gap(
+    row: Any,
+    trade_date: date,
+    close: float,
+    drop_pct: float,
+    *,
+    reason: str,
+    detail: str,
+) -> SkippedGap:
+    """构造一条跳过的跳空记录。"""
+
+    return SkippedGap(
+        market=str(row.market),
+        code=str(row.code),
+        trade_date=trade_date,
+        close=close,
+        drop_pct=drop_pct,
+        reason=reason,
+        detail=detail,
+    )
+
+
+def _calendar_or_halt_skip(
+    row: Any,
+    *,
+    calendar: Sequence[date],
+    prev_date: date,
+    trade_date: date,
+    close: float,
+    drop_pct: float,
+) -> SkippedGap | None:
+    """检查日历覆盖与跨停牌，命中时返回对应的跳过记录。"""
+
+    if not calendar or prev_date < calendar[0] or trade_date > calendar[-1]:
+        return _skipped_gap(
+            row,
+            trade_date,
+            close,
+            drop_pct,
+            reason=SkippedGap.REASON_CALENDAR_UNCOVERED,
+            detail=(
+                f"权威交易日历只覆盖 {_calendar_window_text(calendar)}，"
+                f"无法判定 {prev_date} ~ {trade_date} 之间是否停牌"
+            ),
+        )
+
+    missed = _trading_days_between(prev_date, trade_date, calendar)
+    if missed:
+        return _skipped_gap(
+            row,
+            trade_date,
+            close,
+            drop_pct,
+            reason=SkippedGap.REASON_HALTED,
+            detail=f"跨越 {missed} 个交易日",
+        )
+    return None
+
+
 def infer_corporate_actions(
     candidates: pd.DataFrame,
     calendar: Sequence[date],
@@ -273,47 +332,26 @@ def infer_corporate_actions(
         prev_close = float(cast(float, row.prev_close))
         drop_pct = (close / prev_close - 1) * 100 if prev_close else 0.0
 
-        if not calendar or prev_date < calendar[0] or trade_date > calendar[-1]:
-            skipped.append(
-                SkippedGap(
-                    market=str(row.market),
-                    code=str(row.code),
-                    trade_date=trade_date,
-                    close=close,
-                    drop_pct=drop_pct,
-                    reason=SkippedGap.REASON_CALENDAR_UNCOVERED,
-                    detail=(
-                        f"权威交易日历只覆盖 {_calendar_window_text(calendar)}，"
-                        f"无法判定 {prev_date} ~ {trade_date} 之间是否停牌"
-                    ),
-                )
-            )
-            continue
-
-        missed = _trading_days_between(prev_date, trade_date, calendar)
-        if missed:
-            skipped.append(
-                SkippedGap(
-                    market=str(row.market),
-                    code=str(row.code),
-                    trade_date=trade_date,
-                    close=close,
-                    drop_pct=drop_pct,
-                    reason=SkippedGap.REASON_HALTED,
-                    detail=f"跨越 {missed} 个交易日",
-                )
-            )
+        skip = _calendar_or_halt_skip(
+            row,
+            calendar=calendar,
+            prev_date=prev_date,
+            trade_date=trade_date,
+            close=close,
+            drop_pct=drop_pct,
+        )
+        if skip is not None:
+            skipped.append(skip)
             continue
 
         factor_ratio = prev_close / open_price
         if not (1.0 < factor_ratio <= MAX_INFERRED_FACTOR):
             skipped.append(
-                SkippedGap(
-                    market=str(row.market),
-                    code=str(row.code),
-                    trade_date=trade_date,
-                    close=close,
-                    drop_pct=drop_pct,
+                _skipped_gap(
+                    row,
+                    trade_date,
+                    close,
+                    drop_pct,
                     reason=SkippedGap.REASON_IMPLAUSIBLE,
                     detail=f"开盘价隐含因子 {factor_ratio:.4f} 不可用",
                 )
@@ -440,6 +478,61 @@ def _verify_halted(
     return still, actions, gaps
 
 
+def _inferred_gap_details(
+    candidates: pd.DataFrame,
+    actions: Sequence[CorporateAction],
+) -> list[InferredGap]:
+    """按推断出的事件回填审计明细（前收盘与开盘价）。"""
+
+    detail: list[InferredGap] = []
+    for item in candidates.itertuples(index=False):
+        trade_date = _as_date(item.date)
+        prev_close = float(cast(float, item.prev_close))
+        open_price = float(cast(float, item.open))
+        if any(
+            action.ex_date == trade_date
+            and action.market == str(item.market)
+            and action.code == str(item.code)
+            for action in actions
+        ):
+            detail.append(
+                InferredGap(
+                    market=str(item.market),
+                    code=str(item.code),
+                    ex_date=trade_date,
+                    prev_close=prev_close,
+                    open_price=open_price,
+                    factor_ratio=prev_close / open_price,
+                )
+            )
+    return detail
+
+
+def _write_inferred_actions(
+    store: _ActionStore,
+    *,
+    write: bool,
+    actions: Sequence[CorporateAction],
+    verified_actions: Sequence[CorporateAction],
+) -> int:
+    """按来源标记分别写入推断事件与权威确认事件，返回写入条数。"""
+
+    written = 0
+    if write and actions:
+        written += store.upsert_corporate_actions(
+            actions,
+            source=INFERRED_SOURCE,
+            provider=INFERRED_PROVIDER,
+        )
+    if write and verified_actions:
+        written += store.upsert_corporate_actions(
+            verified_actions,
+            source=BAOSTOCK_SOURCE,
+            provider=BAOSTOCK_PROVIDER,
+        )
+    return written
+
+
 def backfill_inferred_actions(
     store: _ActionStore,
     *,
@@ -481,41 +574,14 @@ def backfill_inferred_actions(
     verified_actions: list[CorporateAction] = []
     if verify_halted_with is not None:
         skipped, verified_actions, verified = _verify_halted(skipped, verify_halted_with)
-    detail: list[InferredGap] = []
-    for item in candidates.itertuples(index=False):
-        trade_date = _as_date(item.date)
-        prev_close = float(cast(float, item.prev_close))
-        open_price = float(cast(float, item.open))
-        if any(
-            action.ex_date == trade_date
-            and action.market == str(item.market)
-            and action.code == str(item.code)
-            for action in actions
-        ):
-            detail.append(
-                InferredGap(
-                    market=str(item.market),
-                    code=str(item.code),
-                    ex_date=trade_date,
-                    prev_close=prev_close,
-                    open_price=open_price,
-                    factor_ratio=prev_close / open_price,
-                )
-            )
+    detail = _inferred_gap_details(candidates, actions)
     symbols = {(item.market, item.code) for item in [*actions, *verified_actions]}
-    written = 0
-    if write and actions:
-        written += store.upsert_corporate_actions(
-            actions,
-            source=INFERRED_SOURCE,
-            provider=INFERRED_PROVIDER,
-        )
-    if write and verified_actions:
-        written += store.upsert_corporate_actions(
-            verified_actions,
-            source=BAOSTOCK_SOURCE,
-            provider=BAOSTOCK_PROVIDER,
-        )
+    written = _write_inferred_actions(
+        store,
+        write=write,
+        actions=actions,
+        verified_actions=verified_actions,
+    )
     return BackfillReport(
         inferred=len(actions),
         inferred_symbols=len(symbols),

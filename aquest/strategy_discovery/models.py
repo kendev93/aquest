@@ -6,10 +6,13 @@ import hashlib
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from aquest.screening.models import ScreenCondition
 from aquest.screening.rules import RuleGroup
+
+if TYPE_CHECKING:
+    from .catalog import IndicatorCatalog
 
 DiscoverySplit = Literal["search", "coarse", "medium", "full", "validation", "holdout"]
 RiskMode = Literal["pct", "atr"]
@@ -373,78 +376,92 @@ def _candidate_hash(candidate: StrategyCandidate) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+_OPERATOR_LABELS = {
+    "gt": ">",
+    "gte": "≥",
+    "lt": "<",
+    "lte": "≤",
+    "eq": "=",
+    "neq": "≠",
+    "cross_up": "上穿",
+    "cross_down": "下穿",
+}
+
+
+def _rule_condition_text(condition: ScreenCondition, catalog: IndicatorCatalog) -> str:
+    """把单个筛选条件渲染成可读文本。"""
+
+    right = (
+        catalog.display_name(condition.right_value)
+        if condition.right_value is not None
+        else condition.right_constant
+    )
+    return (
+        f"{catalog.display_name(condition.left_value)} "
+        f"{_OPERATOR_LABELS.get(condition.operator, condition.operator)} {right}"
+    )
+
+
+def _describe_rule(rule: RuleGroup, catalog: IndicatorCatalog) -> str:
+    """把规则组渲染成可读文本（必要条件与生成条件）。"""
+
+    required_parts = [
+        _rule_condition_text(condition, catalog) for condition in rule.required_conditions
+    ]
+    generated_parts = [catalog.display_name(signal) for signal in rule.signals]
+    generated_parts.extend(
+        _rule_condition_text(condition, catalog) for condition in rule.conditions
+    )
+    required_text = " AND ".join(required_parts)
+    generated_text = (
+        f" {rule.combine_mode.upper()} ".join(generated_parts) if generated_parts else ""
+    )
+    if required_text and generated_text:
+        return f"{required_text} AND ({generated_text})"
+    return required_text or generated_text or "无"
+
+
+def _risk_text(
+    label: str,
+    mode: RiskMode,
+    percentage: float | None,
+    atr_multiplier: float | None,
+    cooldown_days: int,
+) -> str | None:
+    """把一项风控设置渲染成可读文本，未设置时返回 None。"""
+
+    if percentage is None and atr_multiplier is None:
+        return None
+    setting = (
+        f"{percentage:.2%}"
+        if mode == "pct" and percentage is not None
+        else f"ATR×{atr_multiplier:g}"
+    )
+    return f"{label}{setting}/冷却{cooldown_days}日"
+
+
 def _human_readable(candidate: StrategyCandidate) -> str:
     from .catalog import default_indicator_catalog
 
     catalog = default_indicator_catalog()
-    operator_labels = {
-        "gt": ">",
-        "gte": "≥",
-        "lt": "<",
-        "lte": "≤",
-        "eq": "=",
-        "neq": "≠",
-        "cross_up": "上穿",
-        "cross_down": "下穿",
-    }
-
-    def describe(rule: RuleGroup) -> str:
-        def condition_text(condition: ScreenCondition) -> str:
-            right = (
-                catalog.display_name(condition.right_value)
-                if condition.right_value is not None
-                else condition.right_constant
-            )
-            return (
-                f"{catalog.display_name(condition.left_value)} "
-                f"{operator_labels.get(condition.operator, condition.operator)} {right}"
-            )
-
-        required_parts = [condition_text(condition) for condition in rule.required_conditions]
-        generated_parts = [catalog.display_name(signal) for signal in rule.signals]
-        generated_parts.extend(condition_text(condition) for condition in rule.conditions)
-        required_text = " AND ".join(required_parts)
-        generated_text = (
-            f" {rule.combine_mode.upper()} ".join(generated_parts) if generated_parts else ""
-        )
-        if required_text and generated_text:
-            return f"{required_text} AND ({generated_text})"
-        return required_text or generated_text or "无"
-
-    def risk_text(
-        label: str,
-        mode: RiskMode,
-        percentage: float | None,
-        atr_multiplier: float | None,
-        cooldown_days: int,
-    ) -> str | None:
-        if percentage is None and atr_multiplier is None:
-            return None
-        setting = (
-            f"{percentage:.2%}"
-            if mode == "pct" and percentage is not None
-            else f"ATR×{atr_multiplier:g}"
-        )
-        return f"{label}{setting}/冷却{cooldown_days}日"
-
     risk = [
         value
         for value in (
-            risk_text(
+            _risk_text(
                 "止损",
                 candidate.stop_loss_mode,
                 candidate.stop_loss_pct,
                 candidate.stop_loss_atr_multiplier,
                 candidate.stop_loss_cooldown_days,
             ),
-            risk_text(
+            _risk_text(
                 "止盈",
                 candidate.take_profit_mode,
                 candidate.take_profit_pct,
                 candidate.take_profit_atr_multiplier,
                 candidate.take_profit_cooldown_days,
             ),
-            risk_text(
+            _risk_text(
                 "移动止盈",
                 candidate.trailing_stop_mode,
                 candidate.trailing_stop_pct,
@@ -456,7 +473,8 @@ def _human_readable(candidate: StrategyCandidate) -> str:
     ]
     rank_direction = "高→低" if candidate.rank_order == "desc" else "低→高"
     return (
-        f"买入[{describe(candidate.buy_rule)}]；卖出[{describe(candidate.sell_rule)}]；"
+        f"买入[{_describe_rule(candidate.buy_rule, catalog)}]；"
+        f"卖出[{_describe_rule(candidate.sell_rule, catalog)}]；"
         f"排序[{catalog.display_name(candidate.ranking_value)} {rank_direction}]；"
         f"持仓{candidate.max_positions}个；{('、'.join(risk) if risk else '无额外风控')}"
     )

@@ -387,6 +387,49 @@ class SwingResearchService(_SwingScoringMixin):
         )
         return panel, labels
 
+    def _study_splits(
+        self,
+        calendar: np.ndarray,
+        resolved: SwingIndicatorConfig,
+    ) -> tuple[slice, slice, slice, dict[str, object]]:
+        """切分训练/验证/留出段并补齐口径说明。"""
+
+        split_slices, split_metadata = split_trading_days(calendar, resolved.horizon)
+        split_metadata["method"] = "按交易日顺序固定切分 60/20/20，并在边界清除前视窗口"
+        split_metadata["holdout_policy"] = "只复核验证段选出的候选，不参与筛选或排序"
+        split_metadata["attribution_note"] = (
+            "波段高低点标签仅作事后归因；只有近期将启动上涨/下跌标签可交易"
+        )
+        return (
+            split_slices["train"],
+            split_slices["validation"],
+            split_slices["holdout"],
+            split_metadata,
+        )
+
+    def _score_validation_scores(
+        self,
+        panel: np.memmap,
+        labels: np.ndarray,
+        resolved: SwingIndicatorConfig,
+        value_ids: tuple[str, ...],
+        validation_slice: slice,
+        progress: _StudyProgress,
+    ) -> list[IndicatorScore]:
+        """对验证段逐日横截面打分并标注显著性。"""
+
+        validation_scores = self._score_panel(
+            panel,
+            labels,
+            resolved,
+            value_ids,
+            validation_slice,
+            lambda _done, _stage: progress.score_progress(
+                progress.permutation_score_weight, "正在逐日横截面打分"
+            ),
+        )
+        return annotate_significance(validation_scores, alpha=resolved.alpha)
+
     def _score_study_panel(
         self,
         panel: np.memmap,
@@ -411,15 +454,9 @@ class SwingResearchService(_SwingScoringMixin):
         )
         if filled == 0:
             return _StudyResult(filled=0)
-        split_slices, split_metadata = split_trading_days(calendar, resolved.horizon)
-        split_metadata["method"] = "按交易日顺序固定切分 60/20/20，并在边界清除前视窗口"
-        split_metadata["holdout_policy"] = "只复核验证段选出的候选，不参与筛选或排序"
-        split_metadata["attribution_note"] = (
-            "波段高低点标签仅作事后归因；只有近期将启动上涨/下跌标签可交易"
+        train_slice, validation_slice, holdout_slice, split_metadata = self._study_splits(
+            calendar, resolved
         )
-        train_slice = split_slices["train"]
-        validation_slice = split_slices["validation"]
-        holdout_slice = split_slices["holdout"]
         train_metrics = self._rank_panel(
             panel,
             labels,
@@ -428,17 +465,14 @@ class SwingResearchService(_SwingScoringMixin):
             train_slice,
             lambda: progress.score_progress(progress.fast_score_weight, "正在计算训练段指标"),
         )
-        validation_scores = self._score_panel(
+        validation_scores = self._score_validation_scores(
             panel,
             labels,
             resolved,
             value_ids,
             validation_slice,
-            lambda _done, _stage: progress.score_progress(
-                progress.permutation_score_weight, "正在逐日横截面打分"
-            ),
+            progress,
         )
-        validation_scores = annotate_significance(validation_scores, alpha=resolved.alpha)
         combination_scores, combination_counts, pair_holdout_scores = self._score_combinations(
             panel,
             labels,
