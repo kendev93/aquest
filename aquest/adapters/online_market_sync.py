@@ -599,6 +599,65 @@ class OnlineMarketSync(_OnlineStagingMixin, _OnlineBarsMixin):
             )
         return snapshots
 
+    def _sync_batch_target(
+        self,
+        module: OnlineModule,
+        target: OnlineTarget,
+        config: MarketSyncConfig,
+        existing_by_key: Mapping[tuple[str, str], _ExistingBars],
+        detail_callback: DetailCallback | None,
+    ) -> tuple[int, str, str | None]:
+        """同步单只标的并上报明细，返回（写入行数, 历史来源, 失败原因）。"""
+
+        market, code, instrument_type, board, name = target
+        try:
+            sync_result = self._sync_one(
+                module,
+                market,
+                code,
+                instrument_type,
+                board,
+                name,
+                config,
+                existing=existing_by_key.get((market, code), _ExistingBars(pd.DataFrame())),
+            )
+            written = sync_result.written_bars
+            _report_detail(
+                detail_callback,
+                _instrument_detail(
+                    market,
+                    code,
+                    name,
+                    status="updated" if written > 0 else "unchanged",
+                    bar_count=sync_result.bar_count,
+                    range_start=sync_result.range_start,
+                    range_end=sync_result.range_end,
+                    retry=sync_result.retries,
+                )
+                | {
+                    "provider": "eastmoney",
+                    "bar_provider": sync_result.bar_provider,
+                    "history_source": sync_result.history_source,
+                },
+            )
+            return written, sync_result.history_source, None
+        except MarketDataCancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - isolate one instrument
+            reason = error_reason(exc)
+            _report_detail(
+                detail_callback,
+                _instrument_detail(
+                    market,
+                    code,
+                    name,
+                    status="error",
+                    error=reason,
+                )
+                | {"provider": "eastmoney"},
+            )
+            return 0, "", reason
+
     def _sync_batch(
         self,
         batch: list[OnlineTarget],
@@ -609,15 +668,13 @@ class OnlineMarketSync(_OnlineStagingMixin, _OnlineBarsMixin):
         abort_check: AbortCheck | None,
     ) -> _BatchReport:
         failure_reasons: Counter[str] = Counter()
-        processed = 0
-        updated_files = 0
-        unchanged_files = 0
-        written_bars = 0
+        processed = updated_files = unchanged_files = written_bars = 0
         history_sources: Counter[str] = Counter()
         module = self._module_factory()
         buffer = _BarWriteBuffer(self._store)
         self._bar_buffers.buffer = buffer
-        for market, code, instrument_type, board, name in batch:
+        for target in batch:
+            market, code, _instrument_type, _board, name = target
             if abort_check is not None and abort_check():
                 raise MarketDataCancelledError("行情同步已取消")
             _report_detail(
@@ -633,58 +690,18 @@ class OnlineMarketSync(_OnlineStagingMixin, _OnlineBarsMixin):
                 )
                 | {"provider": "eastmoney", "retry": 0},
             )
-            try:
-                sync_result = self._sync_one(
-                    module,
-                    market,
-                    code,
-                    instrument_type,
-                    board,
-                    name,
-                    config,
-                    existing=existing_by_key.get((market, code), _ExistingBars(pd.DataFrame())),
-                )
-                written = sync_result.written_bars
-                _report_detail(
-                    detail_callback,
-                    _instrument_detail(
-                        market,
-                        code,
-                        name,
-                        status="updated" if written > 0 else "unchanged",
-                        bar_count=sync_result.bar_count,
-                        range_start=sync_result.range_start,
-                        range_end=sync_result.range_end,
-                        retry=sync_result.retries,
-                    )
-                    | {
-                        "provider": "eastmoney",
-                        "bar_provider": sync_result.bar_provider,
-                        "history_source": sync_result.history_source,
-                    },
-                )
+            written, history_source, failure_reason = self._sync_batch_target(
+                module, target, config, existing_by_key, detail_callback
+            )
+            if failure_reason is not None:
+                failure_reasons[failure_reason] += 1
+            else:
+                history_sources[history_source] += 1
                 if written > 0:
                     updated_files += 1
                     written_bars += written
                 else:
                     unchanged_files += 1
-                history_sources[sync_result.history_source] += 1
-            except MarketDataCancelledError:
-                raise
-            except Exception as exc:  # noqa: BLE001 - isolate one instrument
-                reason = error_reason(exc)
-                failure_reasons[reason] += 1
-                _report_detail(
-                    detail_callback,
-                    _instrument_detail(
-                        market,
-                        code,
-                        name,
-                        status="error",
-                        error=reason,
-                    )
-                    | {"provider": "eastmoney"},
-                )
             processed += 1
             target_done()
         buffer.flush()

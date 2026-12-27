@@ -566,81 +566,65 @@ class OnlineMarketClient:
         frame = frame.loc[(frame["date"].dt.date >= start) & (frame["date"].dt.date <= end)]
         return frame.reset_index(drop=True)
 
-    def fetch_tencent_daily_history(
+    def _tencent_year_frame(
         self,
+        symbol: str,
+        year: int,
+        timeout: float,
+    ) -> pd.DataFrame | None:
+        """请求并解析腾讯单年日线，空年份返回 None。"""
+
+        payload = self._request_tencent_history(
+            {
+                "_var": f"kline_day{year}",
+                # param 第 6 段是复权类型，留空即不复权。复权价不能当数据源：
+                # 它把历次除权累积进价格，每发生一次分红除权全部历史 bar 都会变，
+                # 和本项目的增量回补机制根本不兼容（详见 fetch_daily_history）。
+                "param": f"{symbol},day,{year}-01-01,{year + 1}-12-31,640,",
+                "r": "0.8205512681390605",
+            },
+            timeout,
+        )
+        data = payload.get("data")
+        if not isinstance(data, Mapping):
+            raise OnlineDataError("Tencent 日线响应缺少有效 data 对象")
+        symbol_value = data.get(symbol)
+        if not isinstance(symbol_value, Mapping):
+            raise OnlineDataError(f"Tencent 日线响应缺少 {symbol} 数据对象")
+        # 腾讯响应的数据 key 跟随复权类型：留空（不复权）返回 day，hfq 返回 hfqday。
+        raw_rows = symbol_value.get("day")
+        if not isinstance(raw_rows, (list, tuple)):
+            raise OnlineDataError(f"Tencent 日线响应缺少有效 {symbol}.day 列表")
+        if any(not isinstance(row, (list, tuple)) or len(row) < 9 for row in raw_rows):
+            raise OnlineDataError("Tencent 日线响应包含格式无效的 day 行")
+        rows = list(raw_rows)
+        if not rows:
+            return None
+        return pd.DataFrame(
+            [[row[0], row[1], row[2], row[3], row[4], row[5], row[7], row[8]] for row in rows],
+            columns=[
+                "date",
+                "open",
+                "close",
+                "high",
+                "low",
+                "volume",
+                "turnover",
+                "amount",
+            ],
+        )
+
+    @staticmethod
+    def _normalize_tencent_history(
+        frame: pd.DataFrame,
+        *,
         market: MarketCode,
         code: str,
-        start_date: str,
-        end_date: str,
-        *,
-        timeout: float,
+        start: date,
+        end: date,
     ) -> pd.DataFrame:
-        """Fetch unadjusted (raw) daily bars from Tencent's year-bounded endpoint."""
+        """校验并归一化腾讯日线数值、单位与日期窗口。"""
 
-        start = _parse_compact_date(start_date)
-        end = _parse_compact_date(end_date)
-        symbol = f"{market.lower()}{code}"
-        parts: list[pd.DataFrame] = []
-        for year in range(start.year, end.year + 1):
-            payload = self._request_tencent_history(
-                {
-                    "_var": f"kline_day{year}",
-                    # param 第 6 段是复权类型，留空即不复权。复权价不能当数据源：
-                    # 它把历次除权累积进价格，每发生一次分红除权全部历史 bar 都会变，
-                    # 和本项目的增量回补机制根本不兼容（详见 fetch_daily_history）。
-                    "param": f"{symbol},day,{year}-01-01,{year + 1}-12-31,640,",
-                    "r": "0.8205512681390605",
-                },
-                timeout,
-            )
-            data = payload.get("data")
-            if not isinstance(data, Mapping):
-                raise OnlineDataError("Tencent 日线响应缺少有效 data 对象")
-            symbol_value = data.get(symbol)
-            if not isinstance(symbol_value, Mapping):
-                raise OnlineDataError(f"Tencent 日线响应缺少 {symbol} 数据对象")
-            symbol_data = symbol_value
-            # 腾讯响应的数据 key 跟随复权类型：留空（不复权）返回 day，hfq 返回 hfqday。
-            raw_rows = symbol_data.get("day")
-            if not isinstance(raw_rows, (list, tuple)):
-                raise OnlineDataError(f"Tencent 日线响应缺少有效 {symbol}.day 列表")
-            if any(not isinstance(row, (list, tuple)) or len(row) < 9 for row in raw_rows):
-                raise OnlineDataError("Tencent 日线响应包含格式无效的 day 行")
-            rows = list(raw_rows)
-            if not rows:
-                continue
-            parts.append(
-                pd.DataFrame(
-                    [
-                        [
-                            row[0],
-                            row[1],
-                            row[2],
-                            row[3],
-                            row[4],
-                            row[5],
-                            row[7],
-                            row[8],
-                        ]
-                        for row in rows
-                    ],
-                    columns=[
-                        "date",
-                        "open",
-                        "close",
-                        "high",
-                        "low",
-                        "volume",
-                        "turnover",
-                        "amount",
-                    ],
-                )
-            )
-        if not parts:
-            return _valid_empty_frame(
-                ["date", "open", "close", "high", "low", "volume", "turnover", "amount"]
-            )
-        frame = pd.concat(parts, ignore_index=True)
         dates = pd.to_datetime(frame["date"], errors="coerce")
         for column in ("open", "close", "high", "low", "volume", "turnover", "amount"):
             frame[column] = pd.to_numeric(frame[column], errors="coerce")
@@ -668,6 +652,37 @@ class OnlineMarketClient:
         if frame.empty:
             frame.attrs[_EMPTY_RESPONSE_STATUS_ATTR] = _VALID_NO_DATA_STATUS
         return frame
+
+    def fetch_tencent_daily_history(
+        self,
+        market: MarketCode,
+        code: str,
+        start_date: str,
+        end_date: str,
+        *,
+        timeout: float,
+    ) -> pd.DataFrame:
+        """Fetch unadjusted (raw) daily bars from Tencent's year-bounded endpoint."""
+
+        start = _parse_compact_date(start_date)
+        end = _parse_compact_date(end_date)
+        symbol = f"{market.lower()}{code}"
+        parts = [
+            year_frame
+            for year in range(start.year, end.year + 1)
+            if (year_frame := self._tencent_year_frame(symbol, year, timeout)) is not None
+        ]
+        if not parts:
+            return _valid_empty_frame(
+                ["date", "open", "close", "high", "low", "volume", "turnover", "amount"]
+            )
+        return self._normalize_tencent_history(
+            pd.concat(parts, ignore_index=True),
+            market=market,
+            code=code,
+            start=start,
+            end=end,
+        )
 
     def _request_tencent_history(
         self, params: Mapping[str, object], timeout: float

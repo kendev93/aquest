@@ -113,6 +113,58 @@ def _conditions(value: object, limit: int) -> list[dict[str, object]]:
     return result
 
 
+def _normalize_minimum_matches(
+    source: Mapping[str, object],
+    combine_mode: str,
+    conditions: list[dict[str, object]],
+    notes: list[str],
+) -> int | None:
+    """规范化「至少满足 N 条」数量并记录夹紧说明。"""
+
+    if combine_mode != "at_least":
+        return None
+    raw_minimum = source.get("minimum_matches")
+    if isinstance(raw_minimum, (int, float)) and not isinstance(raw_minimum, bool):
+        minimum_matches = int(raw_minimum)
+    else:
+        minimum_matches = 1
+    # 至少满足 N 条里 N 不可能超过条件总数，超过的话规则永远不成立。
+    upper = max(len(conditions), 1)
+    if minimum_matches < 1 or minimum_matches > upper:
+        clamped = min(max(minimum_matches, 1), upper)
+        notes.append(f"「至少满足数量」超出 1~{upper} 的范围，已调整为 {clamped}")
+        minimum_matches = clamped
+    return minimum_matches
+
+
+def _normalize_workers(source: Mapping[str, object], notes: list[str]) -> int:
+    """规范化并发数并记录越界调整说明。"""
+
+    workers_raw = source.get("workers")
+    workers = 8
+    if isinstance(workers_raw, (int, float)) and not isinstance(workers_raw, bool):
+        workers = int(workers_raw)
+        if workers < 1 or workers > MAX_WORKERS:
+            notes.append(
+                f"并发数超出 1~{MAX_WORKERS} 的范围，已调整为 {min(max(workers, 1), MAX_WORKERS)}"
+            )
+            workers = min(max(workers, 1), MAX_WORKERS)
+    return workers
+
+
+def _truncate_oversized_payload(payload: dict[str, object], notes: list[str]) -> None:
+    """超限时截断公式文本并清空公式参数。"""
+
+    encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    if len(encoded.encode("utf-8")) > MAX_PAYLOAD_BYTES:
+        # 到这一步已经是白名单里的字段了，超限只能是公式文本太长——砍它比砍条件
+        # 更安全：条件丢一条规则就变了，公式截一段最多是解析失败并当场报错。
+        keep = max(MAX_TEXT_LENGTH // 4, 0)
+        payload["formula_text"] = str(payload["formula_text"])[:keep]
+        payload["formula_parameters"] = {}
+        notes.append("方案内容过大，已截断自定义公式文本并清空公式参数")
+
+
 def normalize_payload(value: object) -> tuple[dict[str, object], list[str]]:
     """Whitelist-clip an incoming payload, returning it together with notes."""
 
@@ -148,29 +200,8 @@ def normalize_payload(value: object) -> tuple[dict[str, object], list[str]]:
         dropped = len(raw_conditions) - len(conditions)
         notes.append(f"有 {dropped} 条条件无法求值（指标为空或左右值不合法），已丢弃")
 
-    minimum_matches: int | None = None
-    if combine_mode == "at_least":
-        raw_minimum = source.get("minimum_matches")
-        if isinstance(raw_minimum, (int, float)) and not isinstance(raw_minimum, bool):
-            minimum_matches = int(raw_minimum)
-        else:
-            minimum_matches = 1
-        # 至少满足 N 条里 N 不可能超过条件总数，超过的话规则永远不成立。
-        upper = max(len(conditions), 1)
-        if minimum_matches < 1 or minimum_matches > upper:
-            clamped = min(max(minimum_matches, 1), upper)
-            notes.append(f"「至少满足数量」超出 1~{upper} 的范围，已调整为 {clamped}")
-            minimum_matches = clamped
-
-    workers_raw = source.get("workers")
-    workers = 8
-    if isinstance(workers_raw, (int, float)) and not isinstance(workers_raw, bool):
-        workers = int(workers_raw)
-        if workers < 1 or workers > MAX_WORKERS:
-            notes.append(
-                f"并发数超出 1~{MAX_WORKERS} 的范围，已调整为 {min(max(workers, 1), MAX_WORKERS)}"
-            )
-            workers = min(max(workers, 1), MAX_WORKERS)
+    minimum_matches = _normalize_minimum_matches(source, combine_mode, conditions, notes)
+    workers = _normalize_workers(source, notes)
 
     instrument_types = [
         item
@@ -197,15 +228,7 @@ def normalize_payload(value: object) -> tuple[dict[str, object], list[str]]:
         "formula_parameters": formula_parameters,
     }
 
-    encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-    if len(encoded.encode("utf-8")) > MAX_PAYLOAD_BYTES:
-        # 到这一步已经是白名单里的字段了，超限只能是公式文本太长——砍它比砍条件
-        # 更安全：条件丢一条规则就变了，公式截一段最多是解析失败并当场报错。
-        keep = max(MAX_TEXT_LENGTH // 4, 0)
-        payload["formula_text"] = str(payload["formula_text"])[:keep]
-        payload["formula_parameters"] = {}
-        notes.append("方案内容过大，已截断自定义公式文本并清空公式参数")
-
+    _truncate_oversized_payload(payload, notes)
     known = set(DEFAULT_PAYLOAD)
     unknown = sorted(key for key in source if isinstance(key, str) and key not in known)
     if unknown:

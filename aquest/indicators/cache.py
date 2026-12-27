@@ -6,7 +6,7 @@ import hashlib
 import json
 import time
 from collections import OrderedDict, deque
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import date
 from threading import RLock
 
@@ -536,6 +536,75 @@ class IndicatorCache(_CachePersistenceMixin):
         finally:
             self._record_latency(started)
 
+    def _load_persistent_missing(
+        self,
+        missing: Mapping[str, _CacheKey],
+        persistent_rows: Mapping[str, list[dict[str, object]]],
+        definitions: Mapping[str, FormulaDefinition],
+        *,
+        end: date | None,
+        target_length: int,
+        revision: str,
+        results: dict[str, FormulaResult],
+    ) -> list[str]:
+        """从持久化分块恢复缺失公式，返回仍需计算的公式列表。"""
+
+        to_compute: list[str] = []
+        for formula_id, key in missing.items():
+            rows = persistent_rows.get(formula_id) or []
+            # 缓存存的是一段连续序列，只有当请求区间正好是它的后缀时才可切片复用。
+            decoded = self._decode_chunks(
+                rows,
+                definitions[formula_id],
+                end,
+                total_length=_revision_bar_count(revision),
+            )
+            sliced = _tail_slice(decoded, target_length) if decoded is not None else None
+            if sliced is not None and decoded is not None:
+                self._memory_put(key, decoded, end)
+                with self._lock:
+                    self._hits += 1
+                    self._persistent_hits += 1
+                results[formula_id] = sliced
+                continue
+            to_compute.append(formula_id)
+            with self._lock:
+                self._misses += 1
+        return to_compute
+
+    def _compute_missing_formulas(
+        self,
+        to_compute: Sequence[str],
+        keys: Mapping[str, _CacheKey],
+        definitions: Mapping[str, FormulaDefinition],
+        frame: pd.DataFrame,
+        results: dict[str, FormulaResult],
+        *,
+        start: date | None,
+        end: date | None,
+        full_history: bool,
+        chunks: tuple[Chunk, ...],
+    ) -> list[tuple[_CacheKey, FormulaResult, date | None, date | None, tuple[Chunk, ...]]]:
+        """计算缺失公式并记录需要持久化的条目。"""
+
+        computed_entries: list[
+            tuple[_CacheKey, FormulaResult, date | None, date | None, tuple[Chunk, ...]]
+        ] = []
+        for formula_id in to_compute:
+            key = keys[formula_id]
+            definition = definitions[formula_id]
+            started = time.perf_counter()
+            result = definition.calculate(frame.copy(deep=True))
+            self._record_phase("_compute_time_ms", started)
+            with self._lock:
+                self._computed += 1
+            # 只缓存完整序列：窗口结果按同一个键存进去会污染后续更长的请求。
+            if full_history:
+                self._memory_put(key, result, end)
+                computed_entries.append((key, result, start, end, chunks))
+            results[formula_id] = result
+        return computed_entries
+
     def _get_or_compute(
         self,
         frame: pd.DataFrame,
@@ -585,51 +654,32 @@ class IndicatorCache(_CachePersistenceMixin):
         persistent_rows = (
             self._persistent_get_many(missing, min_end_date=start) if persistent_read else {}
         )
-        to_compute: list[str] = []
-        for formula_id, key in missing.items():
-            rows = persistent_rows.get(formula_id) or []
-            # 缓存存的是一段连续序列，只有当请求区间正好是它的后缀时才可切片复用。
-            decoded = self._decode_chunks(
-                rows,
-                definitions[formula_id],
-                end,
-                total_length=_revision_bar_count(revision),
-            )
-            sliced = _tail_slice(decoded, target_length) if decoded is not None else None
-            if sliced is not None and decoded is not None:
-                self._memory_put(key, decoded, end)
-                with self._lock:
-                    self._hits += 1
-                    self._persistent_hits += 1
-                results[formula_id] = sliced
-                continue
-            to_compute.append(formula_id)
-
-            with self._lock:
-                self._misses += 1
-        computed_entries: list[
-            tuple[_CacheKey, FormulaResult, date | None, date | None, tuple[Chunk, ...]]
-        ] = []
+        to_compute = self._load_persistent_missing(
+            missing,
+            persistent_rows,
+            definitions,
+            end=end,
+            target_length=target_length,
+            revision=revision,
+            results=results,
+        )
         # 版本号拿不到时键已绑定窗口（帧指纹），缓存同样安全；拿得到时只有
         # 完整序列可缓存，否则窗口结果会污染后续更长的请求。
         full_history = _revision_bar_count(revision) is None or (
             _revision_bar_count(revision) == target_length
         )
         chunks = _chunk_plan(frame)
-        for formula_id in to_compute:
-            key = keys[formula_id]
-            definition = definitions[formula_id]
-            started = time.perf_counter()
-            result = definition.calculate(frame.copy(deep=True))
-            self._record_phase("_compute_time_ms", started)
-            with self._lock:
-                self._computed += 1
-            # 只缓存完整序列：窗口结果按同一个键存进去会污染后续更长的请求。
-            if full_history:
-                self._memory_put(key, result, end)
-            if full_history:
-                computed_entries.append((key, result, start, end, chunks))
-            results[formula_id] = result
+        computed_entries = self._compute_missing_formulas(
+            to_compute,
+            keys,
+            definitions,
+            frame,
+            results,
+            start=start,
+            end=end,
+            full_history=full_history,
+            chunks=chunks,
+        )
         # persist_results() is the explicit chunk-write API used by precompute;
         # ordinary requests may only persist a complete instrument history.
         if persist and full_history:
