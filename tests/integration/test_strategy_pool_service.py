@@ -2011,3 +2011,40 @@ def test_replacement_uses_frozen_same_window_composite_reference() -> None:
         None, new, old, "annual_return", replay=replay, composite_reference=reference
     )
     assert not pool_service._replacement_reference(dict(list(entries.items())[:19]))
+
+
+def test_research_queue_plan_preserves_membership_reasons_and_order(monkeypatch):
+    service = MarketStrategyPoolService(store=object(), adapter=object())
+    older = datetime(2025, 1, 1)
+    newer = datetime(2025, 2, 1)
+    due = date(2026, 12, 31)
+    refs = [StockRef("SH", str(600000 + index), Path()) for index in (5, 4, 3, 2, 1)]
+    prior = {
+        ("SH", "600002"): ("", "config", "ready", True, older),
+        ("SH", "600003"): ("", "config", "ready", True, newer),
+        ("SH", "600004"): ("", "config", "ready", False, newer),
+        ("SH", "600005"): ("", "config", "insufficient_history", False, newer),
+    }
+    monkeypatch.setattr(
+        service,
+        "_insufficient_deferral",
+        lambda ref, *_args, **_kwargs: due if ref.code == "600005" else None,
+    )
+    monkeypatch.setattr(
+        service,
+        "_research_recheck_due",
+        lambda *_args, **kwargs: kwargs["symbol"] == ("SH", "600002"),
+    )
+
+    plan = service._plan_research_queue(
+        refs, prior, "config", post_launch_summaries={}, entries={}, data_end=due
+    )
+
+    assert [ref.code for ref in plan.pending] == ["600001", "600002", "600004"]
+    assert [ref.code for ref in plan.reusable] == ["600003"]
+    assert [(ref.code, until) for ref, until in plan.deferred] == [("600005", due)]
+    assert plan.pending_reasons == {
+        ("SH", "600001"): "research_required",
+        ("SH", "600002"): "recheck_due",
+        ("SH", "600004"): "missing_metrics",
+    }

@@ -11,7 +11,7 @@ from bisect import bisect_left
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from contextlib import nullcontext
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 from threading import Lock, local
 from typing import Literal, NamedTuple, cast
@@ -513,6 +513,17 @@ class _PoolProgressCoordinator:
             self._callback(current, self._total_work, phase, payload)
 
 
+@dataclass(frozen=True)
+class _ResearchQueuePlan:
+    pending: list[StockRef]
+    reusable: list[StockRef]
+    deferred: list[tuple[StockRef, date]]
+    pending_reasons: dict[
+        tuple[str, str], Literal["research_required", "missing_metrics", "recheck_due"]
+    ]
+    bottom_symbols: set[tuple[str, str]]
+
+
 class MarketStrategyPoolService:
     """Research local A shares with memory-bounded concurrency and checkpoints."""
 
@@ -763,67 +774,46 @@ class MarketStrategyPoolService:
                 }
             return record, single_result
 
-    def _filter_reusable(
+    def _plan_research_queue(
         self,
         refs: list[StockRef],
         prior_entries: Mapping[tuple[str, str], tuple[str, str, str, bool, datetime | None]],
         config_fingerprint: str,
-        post_launch_summaries: (Mapping[tuple[str, str, str], Mapping[str, object]] | None) = None,
-        entries: Mapping[tuple[str, str], Mapping[str, object]] | None = None,
-        data_end: date | None = None,
-        bottom_symbols: set[tuple[str, str]] | None = None,
-    ) -> tuple[list[StockRef], int, list[date]]:
-        """把本次增量无需触碰的标的预先剔除，让任务总数只反映真实工作量。
-
-        之前复用判定发生在提交循环里，被跳过的标的仍计入 ``total_symbols``：
-        5224 只全市场里哪怕 5100 只可复用，页面也显示「0 / 5224」，用户无从
-        分辨增量是否在工作（2026-10-08 用户报告「已处理 0 / 5224 不对，已经有
-        策略的不应该在里面」）。预先剔除后，总数就是真正要研究或补算的标的数。
-
-        有欠账的条目不能纯跳过——缺全区间指标或基准缺失/口径过期的，补算本身
-        就是真实工作量，留在队列里由提交循环的复用分支处理（``skipped`` 计数
-        会在补算完成后才 +1，这是刻意的：补算期间任务确实没闲着）。
-
-        重新寻优判定也在这里过一遍（``_research_recheck_due``）：弱策略到期、
-        上线后衰减的 ready 条目必须留在队列里，否则预扫描会把它们
-        当成纯复用剔掉，提交循环里的重查分支永远轮不到——判定两处口径必须一致，
-        都走同一个函数（2026-10-13 修复）。
-        """
-
+        *,
+        post_launch_summaries: Mapping[tuple[str, str, str], Mapping[str, object]],
+        entries: Mapping[tuple[str, str], Mapping[str, object]],
+        data_end: date | None,
+    ) -> _ResearchQueuePlan:
+        """Plan pending, reusable, and deferred stocks with one observation time."""
+        bottom_symbols = _bottom_ranked_symbols(
+            entries, post_launch_summaries, bottom_recheck_percent()
+        )
         pending: list[StockRef] = []
-        reused = 0
-        deferred: list[date] = []
+        reusable: list[StockRef] = []
+        deferred: list[tuple[StockRef, date]] = []
+        pending_reasons: dict[
+            tuple[str, str], Literal["research_required", "missing_metrics", "recheck_due"]
+        ] = {}
         now = datetime.now(timezone.utc).replace(tzinfo=None)
-        post_launch = post_launch_summaries or {}
         for ref in refs:
-            prior = prior_entries.get((ref.market, ref.code))
+            key = (ref.market, ref.code)
+            prior = prior_entries.get(key)
             until = self._insufficient_deferral(ref, prior, data_end=data_end, now=now)
             if until is not None:
-                deferred.append(until)
+                deferred.append((ref, until))
                 continue
-            if not self._can_reuse(
-                prior,
-                config_fingerprint,
-                now=now,
-            ):
+            if not self._can_reuse(prior, config_fingerprint, now=now):
                 pending.append(ref)
+                pending_reasons[key] = "research_required"
                 continue
             if prior is not None and prior[2] in {"ready", "partial"}:
-                entry = (
-                    entries.get((ref.market, ref.code))
-                    if entries is not None
-                    else (
-                        self._pool_store.get(ref.market, ref.code)
-                        if self._pool_store is not None
-                        else None
-                    )
-                )
+                entry = entries.get(key)
                 if not prior[3] or (entry is not None and self._needs_full_period_backfill(entry)):
                     pending.append(ref)
+                    pending_reasons[key] = "missing_metrics"
                     continue
-                # 与提交循环同款判定：命中重查的条目留在队列里重新寻优。
                 stock_post_launch = {
-                    objective: post_launch.get((ref.market, ref.code, objective), {})
+                    objective: post_launch_summaries.get((*key, objective), {})
                     for objective in ("annual_return", "sharpe")
                 }
                 if self._research_recheck_due(
@@ -831,13 +821,20 @@ class MarketStrategyPoolService:
                     prior,
                     stock_post_launch,
                     now=now,
-                    symbol=(ref.market, ref.code),
+                    symbol=key,
                     bottom_symbols=bottom_symbols,
                 ):
                     pending.append(ref)
+                    pending_reasons[key] = "recheck_due"
                     continue
-            reused += 1
-        return pending, reused, deferred
+            reusable.append(ref)
+        return _ResearchQueuePlan(
+            _sort_pending_oldest_first(pending, prior_entries),
+            reusable,
+            deferred,
+            pending_reasons,
+            bottom_symbols,
+        )
 
     def _run_full_research(
         self,
@@ -1485,21 +1482,17 @@ class MarketStrategyPoolService:
                 if snapshot is not None
                 else self._pool_entries_index()
             )
-            bottom_symbols = _bottom_ranked_symbols(
-                entries_index, post_launch_summaries, bottom_recheck_percent()
-            )
-            refs, reused_count, deferred = self._filter_reusable(
+            plan = self._plan_research_queue(
                 refs,
                 prior_entries,
                 config_fingerprint,
                 post_launch_summaries=post_launch_summaries,
                 entries=entries_index,
                 data_end=calendar[-1] if calendar else None,
-                bottom_symbols=bottom_symbols,
             )
-            # 一天只跑有限时长时，按代码顺序会反复从头部开始：短期重查周期下头部标的
-            # 天天到期、尾部迟迟轮不到。按上次研究时间升序排队，欠账最久的先补齐。
-            refs = _sort_pending_oldest_first(refs, prior_entries)
+            refs = plan.pending
+            reused_count = len(plan.reusable)
+            deferred = [until for _, until in plan.deferred]
             total = len(refs)
             total_work = total
             completed, skipped, failed, errors, metrics_failed = self._run_full_research(
@@ -1512,7 +1505,7 @@ class MarketStrategyPoolService:
                 prior_entries=prior_entries,
                 post_launch_summaries=post_launch_summaries,
                 previous_entries=entries_index,
-                bottom_symbols=bottom_symbols,
+                bottom_symbols=plan.bottom_symbols,
                 job_id=job_id,
                 total_work=total_work,
                 reused_symbols=reused_count,
@@ -2282,7 +2275,7 @@ class MarketStrategyPoolService:
         """点「增量更新策略池」之前的工作量预估。
 
         与任务预扫描同源：同一份研究口径指纹、同一批跟踪摘要、同一个
-        `_filter_reusable`（含弱策略到期与上线后衰减那两道判定），所以这里的
+        `_plan_research_queue`（含弱策略到期与上线后衰减那两道判定），所以这里的
         「待重算」就是点下去之后进度条上「需重算 N 只」的那个数。
         """
 
@@ -2324,21 +2317,21 @@ class MarketStrategyPoolService:
         )
         entries = self._pool_entries_index() if needs_candidate_data else {}
         summaries = PoolTrackingStore(self._store).automatic_summaries() if entries else {}
-        pending, reused, deferred = self._filter_reusable(
+        plan = self._plan_research_queue(
             refs,
             prior_entries,
             config_fingerprint,
             post_launch_summaries=summaries,
             entries=entries,
             data_end=data_end,
-            bottom_symbols=_bottom_ranked_symbols(entries, summaries, bottom_recheck_percent()),
         )
+        next_date = min((until for _, until in plan.deferred), default=None)
         return {
             "universe_symbols": len(refs),
-            "pending_symbols": len(pending),
-            "reusable_symbols": reused,
-            "deferred_symbols": len(deferred),
-            "next_eligible_date": min(deferred).isoformat() if deferred else None,
+            "pending_symbols": len(plan.pending),
+            "reusable_symbols": len(plan.reusable),
+            "deferred_symbols": len(plan.deferred),
+            "next_eligible_date": next_date.isoformat() if next_date is not None else None,
             "rebuild": False,
             "risk_trials": risk_trials,
             "boards": sorted(research_boards) if research_boards is not None else None,
