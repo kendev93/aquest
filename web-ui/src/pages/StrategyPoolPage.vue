@@ -9,16 +9,9 @@ import StrategyPoolPostLaunchBoard from '../components/StrategyPoolPostLaunchBoa
 import { fetchStoreStatus } from '../api/marketData'
 import {
   createStrategyPoolJob,
-  fetchResearchSettings,
   fetchStrategyPoolEntries,
   fetchStrategyPoolJobStats,
   fetchStrategyPoolJobs,
-  fetchPoolSignalDays,
-  fetchStrategyPoolResearchEstimate,
-  getStrategyPoolJob,
-  saveResearchSettings,
-  type StrategyPoolBoard,
-  type StrategyPoolJobRequest,
 } from '../api/strategyPool'
 import { describeError } from '../api/client'
 import { useStrategyPoolTasks } from '../composables/useStrategyPoolTasks'
@@ -27,25 +20,24 @@ import { useStrategyPoolFocus } from '../composables/useStrategyPoolFocus'
 import { useStrategyPoolProgress } from '../composables/useStrategyPoolProgress'
 import { useStrategyPoolSignalPanels } from '../composables/useStrategyPoolSignalPanels'
 import { useStrategyPoolSignalView } from '../composables/useStrategyPoolSignalView'
+import { useStrategyPoolResearchSettings } from '../composables/useStrategyPoolResearchSettings'
+import { useStrategyPoolSignalHistory } from '../composables/useStrategyPoolSignalHistory'
+import { useStrategyPoolSignalTexts } from '../composables/useStrategyPoolSignalTexts'
 // 这里的任务轮询有意不用 composables/usePolling 的 pollUntil：它内嵌了
 // 「标的状态刷新」编排（refreshPoolEntries + refreshingEntries 抑制）、
 // token 竞态守卫（canApply）和多种完成态的清理动作，抽象盖不住这些差异。
 import type {
   DataStoreStatus,
   StrategyPoolEntry,
-  StrategyPoolHolding,
   StrategyPoolJobResult,
   StrategyPoolJobState,
   StrategyPoolJobStats,
   StrategyPoolJobSummary,
-  StrategyPoolResearchEstimate,
   StrategyPoolMode,
   StrategyPoolObjective,
-  StrategyPoolSignal,
-  StrategyPoolSignalDay,
 } from '../types'
 import AppTopbar from '../components/AppTopbar.vue'
-import { formatNumber, formatPercent, formatSignedPercent } from '../utils/format'
+import { formatNumber, formatPercent } from '../utils/format'
 import {
   activeReplayableCandidate,
   detailHrefFor,
@@ -59,7 +51,6 @@ import {
   type StrategyPoolSortColumn,
   type StrategyPoolSortDirection,
 } from '../utils/strategyPoolStatus'
-import { formatChinaTimestamp } from '../utils/time'
 import { isActiveJobStatus } from '../utils/jobStatus'
 
 const OBJECTIVE_STORAGE_KEY = 'aquest.strategy-pool.objective'
@@ -69,23 +60,6 @@ const objective = ref<StrategyPoolObjective | null>(null)
 const entries = shallowRef<StrategyPoolEntry[]>([])
 const history = ref<StrategyPoolJobSummary[]>([])
 const historyStats = ref<StrategyPoolJobStats | null>(null)
-// 显示哪一天的信号由 signalDate 决定：默认是最新行情那天（live 路径，全市场扫描结果
-// 再合并之后逐股重跑的增量）；选到更早的交易日就读那一天的扫描结果，两者形状一样。
-const liveSignalResult = ref<StrategyPoolJobResult | null>(null)
-const pinnedSignalResult = ref<StrategyPoolJobResult | null>(null)
-const signalDays = ref<StrategyPoolSignalDay[]>([])
-const signalDaysUnavailable = ref(false)
-const signalDate = ref('')
-const latestSignalDay = computed(() => signalDays.value[0]?.as_of_date ?? '')
-const signalIsPinned = computed(() => !!signalDate.value
-  && !!latestSignalDay.value
-  && signalDate.value !== latestSignalDay.value)
-const signalResult = computed<StrategyPoolJobResult | null>(() => {
-  if (!signalIsPinned.value) return liveSignalResult.value
-  const raw = pinnedSignalResult.value
-  if (!raw) return null
-  return raw.results_by_objective?.[objective.value ?? 'annual_return'] ?? raw
-})
 const marketStatus = ref<DataStoreStatus | null>(null)
 const activeJobId = ref('')
 const submittingTask = ref(false)
@@ -97,27 +71,6 @@ const loading = ref(false)
 const errorMessage = ref('')
 const pollWarning = ref('')
 const successMessage = ref('')
-const riskTrials = ref<1_000 | 2_000 | 3_000>(3_000)
-// 最长持仓交易日数（≈ 天数×7/5 的自然日）。20 交易日 ≈ 30 自然日。
-const maxHoldDays = ref<number>(20)
-// 研究范围即时保存到后端。过滤 ST 还会阻止信号和模拟盘新开仓，
-// 下次提交任务自动带上。默认三板块全开、不过滤 ST——与未保存偏好时的行为一致。
-const BOARD_OPTIONS: { id: StrategyPoolBoard; label: string }[] = [
-  { id: 'main', label: '主板' },
-  { id: 'chinext', label: '创业板' },
-  { id: 'star', label: '科创板' },
-]
-const researchBoards = ref<StrategyPoolBoard[]>(['main', 'chinext', 'star'])
-const excludeSt = ref(false)
-// 默认只刷当前目标；勾选后同时刷新年化与夏普两套信号（耗时约翻倍）。
-const refreshBothObjectives = ref(false)
-// 点「增量更新策略池」之前的工作量预估：不点按钮也该知道这一轮要跑多少只。
-const researchEstimate = ref<StrategyPoolResearchEstimate | null>(null)
-const researchEstimatePending = ref(false)
-// 第一次任务历史回来之前不许预估：那时还不知道有没有任务在跑，而预扫描要读整张池表。
-const researchEstimateArmed = ref(false)
-// 连续改参数会并行发几次预估；参数已经变了，晚到的旧响应不能覆盖新结果。
-let researchEstimateSequence = 0
 const market = ref<'SH' | 'SZ'>('SH')
 const code = ref('')
 const searchQuery = ref('')
@@ -143,6 +96,49 @@ watch(() => isBusy.value && ['full', 'single', 'signals'].includes(activeIntent.
     elapsedTimer = window.setInterval(() => { elapsedClock.value = Date.now() }, 1000)
   }
 })
+
+// 研究参数、板块偏好与工作量预估在 composables/useStrategyPoolResearchSettings。
+const {
+  BOARD_OPTIONS,
+  riskTrials,
+  maxHoldDays,
+  researchBoards,
+  excludeSt,
+  refreshBothObjectives,
+  researchEstimateArmed,
+  loadResearchSettings,
+  toggleBoard,
+  toggleExcludeSt,
+  fullJobPayload,
+  refreshResearchEstimate,
+  researchEstimateText,
+  researchEstimateTitle,
+} = useStrategyPoolResearchSettings({
+  isBusy,
+  errorMessage,
+  describeError: apiMessage,
+})
+
+// 信号结果还原与历史交易日切换在 composables/useStrategyPoolSignalHistory。
+const {
+  liveSignalResult,
+  pinnedSignalResult,
+  signalDays,
+  signalDaysUnavailable,
+  signalDate,
+  latestSignalDay,
+  signalIsPinned,
+  signalResult,
+  restoreLatestSignalResult,
+  loadSignalDays,
+  selectSignalDay,
+} = useStrategyPoolSignalHistory({
+  objective,
+  history,
+  errorMessage,
+  describeError: apiMessage,
+})
+
 const {
   progressPercent,
   progressHeading,
@@ -192,6 +188,19 @@ const {
   signalLag,
   signalStates,
 } = useStrategyPoolSignalPanels({ signalResult })
+
+const {
+  holdingStatus,
+  incompleteHoldingsWarning,
+  holdingReturnText,
+  riskExitReturnText,
+  riskExitFilledText,
+  formatTimestamp,
+} = useStrategyPoolSignalTexts({
+  sellNextTradingDaySymbols,
+  currentHoldingReturns,
+  signalResult,
+})
 
 // 「有效策略数」与表格里「无可用策略」的判定同源：有可回放且买卖规则完整的生效候选才算有效。
 const validStrategyCount = computed(() => entries.value.filter((entry) => activeReplayableCandidate(entry)).length)
@@ -376,204 +385,6 @@ async function refreshPoolEntries(canApply: () => boolean): Promise<boolean> {
   return true
 }
 
-async function restoreLatestSignalResult(jobs: StrategyPoolJobSummary[]): Promise<void> {
-  const rebuild = jobs.find((job) => job.mode === 'full' && job.rebuild)
-  const cutoff = rebuild ? timestampMillis(rebuild.created_at) : 0
-  const signalJobs = jobs.filter((job) =>
-    (!cutoff || timestampMillis(job.created_at) > cutoff)
-    && job.mode === 'signals'
-    && job.status === 'completed'
-    && (!job.objective || job.objective === objective.value || job.dual_objectives),
-  )
-  const baselineIndex = signalJobs.findIndex((job) => !job.market || !job.code)
-  if (baselineIndex < 0) {
-    if (cutoff) {
-      liveSignalResult.value = null
-    }
-    return
-  }
-
-  const baseline = await readCompletedSignalResult(signalJobs[baselineIndex]!)
-  if (!baseline) return
-  let restored = baseline
-  const incrementalJobs = signalJobs
-    .slice(0, baselineIndex)
-    .filter((job) => job.market && job.code)
-    .reverse()
-  for (const job of incrementalJobs) {
-    const update = await readCompletedSignalResult(job)
-    if (!update) continue
-    restored = mergeSignalResult(restored, update, {
-      market: job.market as 'SH' | 'SZ',
-      code: job.code ?? '',
-    }, objective.value ?? 'annual_return')
-  }
-  liveSignalResult.value = restored
-  if (!signalDate.value) signalDate.value = restored.as_of_date ?? latestSignalDay.value
-}
-
-// 可回看的交易日：后端每个交易日只留最后一次全市场扫描，最多 10 天。读不到就当没有
-// 历史可看，页面照常显示最新那天，不打断初始化。
-async function loadSignalDays(): Promise<void> {
-  try {
-    const days = (await fetchPoolSignalDays()) ?? []
-    // 更新日期列表前判断是否跟随最新，避免把原来的最新日期误判为历史选择。
-    const followsLatest = !signalDate.value || !signalIsPinned.value
-    signalDays.value = days
-    if (followsLatest) signalDate.value = latestSignalDay.value
-    signalDaysUnavailable.value = false
-  } catch {
-    // 读不到和「还没有历史」要分开说：一个空下拉框看不出是哪一种。
-    signalDays.value = []
-    signalDaysUnavailable.value = true
-    return
-  }
-}
-
-async function selectSignalDay(value: string): Promise<void> {
-  if (value === latestSignalDay.value) {
-    signalDate.value = value
-    pinnedSignalResult.value = null
-    await restoreLatestSignalResult(history.value)
-    return
-  }
-  const day = signalDays.value.find((item) => item.as_of_date === value)
-  if (!day) return
-  signalDate.value = value
-  try {
-    const state = await getStrategyPoolJob(day.job_id)
-    pinnedSignalResult.value = state.result ?? null
-    if (!state.result) {
-      errorMessage.value = `${value} 那天已经没有可看的信号结果了。`
-    }
-  } catch (error) {
-    pinnedSignalResult.value = null
-    errorMessage.value = apiMessage(error)
-  }
-}
-
-async function readCompletedSignalResult(
-  job: StrategyPoolJobSummary,
-): Promise<StrategyPoolJobResult | null> {
-  try {
-    const state = await getStrategyPoolJob(job.job_id)
-    const result = state.result?.results_by_objective?.[objective.value ?? 'annual_return'] ?? state.result
-    return state.status === 'completed'
-      && result?.mode === 'signals'
-      && result.objective === objective.value
-      ? result
-      : null
-  } catch {
-    // Older task results may have been pruned.
-    return null
-  }
-}
-
-function timestampMillis(value: number | string | null | undefined): number {
-  if (typeof value === 'number') return value < 1_000_000_000_000 ? value * 1_000 : value
-  if (typeof value === 'string') return Date.parse(value) || 0
-  return 0
-}
-
-async function loadResearchSettings(): Promise<void> {
-  try {
-    const settings = await fetchResearchSettings()
-    const boards = settings.boards.filter((id) => BOARD_OPTIONS.some((option) => option.id === id))
-    researchBoards.value = boards.length ? boards : BOARD_OPTIONS.map((option) => option.id)
-    excludeSt.value = settings.exclude_st
-  } catch {
-    // 偏好读不到就用默认值，不打断页面初始化。
-  }
-}
-
-async function persistResearchSettings(): Promise<void> {
-  try {
-    await saveResearchSettings({ boards: [...researchBoards.value], exclude_st: excludeSt.value })
-  } catch (error) {
-    errorMessage.value = apiMessage(error)
-  }
-}
-
-function toggleBoard(id: StrategyPoolBoard): void {
-  const next = researchBoards.value.includes(id)
-    ? researchBoards.value.filter((item) => item !== id)
-    : [...researchBoards.value, id]
-  if (!next.length) {
-    errorMessage.value = '至少要保留一个板块。'
-    return
-  }
-  errorMessage.value = ''
-  researchBoards.value = next
-  void persistResearchSettings()
-}
-
-function toggleExcludeSt(): void {
-  excludeSt.value = !excludeSt.value
-  void persistResearchSettings()
-}
-
-/**
- * 全市场任务的参数。预估和点击共用这一个构造器：分两处写就会漂移，
- * 而页面上那个数字正是用户决定「现在就点」还是「等会儿再点」的依据。
- */
-function fullJobPayload(rebuild: boolean): StrategyPoolJobRequest {
-  return {
-    mode: 'full',
-    rebuild,
-    risk_trials: riskTrials.value,
-    max_hold_days: maxHoldDays.value || null,
-    boards: [...researchBoards.value],
-    exclude_st: excludeSt.value,
-  }
-}
-
-async function refreshResearchEstimate(): Promise<void> {
-  // 有任务在跑时队列已经在动了，进度条上有实时数；这时预估反而会说谎。
-  if (isBusy.value) return
-  const sequence = ++researchEstimateSequence
-  researchEstimatePending.value = true
-  try {
-    const next = await fetchStrategyPoolResearchEstimate(fullJobPayload(false))
-    if (sequence === researchEstimateSequence) researchEstimate.value = next
-  } catch {
-    // 预估失败就留白，不拿上一次的数字冒充现在的状态。
-    if (sequence === researchEstimateSequence) researchEstimate.value = null
-  } finally {
-    if (sequence === researchEstimateSequence) researchEstimatePending.value = false
-  }
-}
-
-const researchEstimateText = computed(() => {
-  if (researchEstimatePending.value) return '统计中…'
-  const estimate = researchEstimate.value
-  if (!estimate) return ''
-  if (!estimate.universe_symbols) return '当前研究范围里没有可研究的标的'
-  // 排期只报最早的那一天：各标的回来的日子不同，但用户只需要知道哪天之前点了也一样。
-  const scheduled = estimate.deferred_symbols ?? 0
-  const schedule = scheduled > 0
-    ? ` · ${scheduled} 只样本不足已排期（最早 ${estimate.next_eligible_date ?? '待定'}）`
-    : ''
-  if (estimate.pending_symbols === 0) {
-    return `没有待更新：${estimate.reusable_symbols} 只可直接复用${schedule}`
-  }
-  return `待重算 ${estimate.pending_symbols} 只 · 可复用 ${estimate.reusable_symbols} 只${schedule}`
-})
-const researchEstimateTitle = computed(() => {
-  const estimate = researchEstimate.value
-  if (!estimate) return '按当前研究范围与参数预估下一次「增量更新策略池」的工作量'
-  const scheduled = estimate.deferred_symbols ?? 0
-  const schedule = scheduled > 0
-    ? `另有 ${scheduled} 只历史样本不足不进队列：上市历史未满两年的排到`
-      + `「上市首日 + 730 天」（自身 268 根预热 + 244 根研究样本）、`
-      + `其余每 30 天重查一次，最早 ${estimate.next_eligible_date ?? '待定'} 自动回来，不需要手动重跑。`
-    : ''
-  return '按当前研究范围与参数，下次「增量更新策略池」真正要逐只研究的标的数：'
-    + '研究口径指纹没变、结果没欠账的直接复用，弱策略到期与上线后衰减的仍会重跑；'
-    + '重研没有选出候选或新候选明显变差时保留旧策略。'
-    + schedule
-    + `标的范围 ${estimate.universe_symbols} 只，数据截至 ${estimate.data_end ?? '未知'}。`
-})
-
 async function startFullResearch(rebuild = true): Promise<void> {
   if (isBusy.value) return
   // 这个入口会先删空整张策略池再从头逐只重跑，误点一次的代价是几个小时，所以先确认。
@@ -739,81 +550,6 @@ function changePageSize(value: string): void {
   page.value = 1
 }
 
-function holdingStatus(holding: StrategyPoolHolding): string {
-  // 风控挂单是昨收判定、今开成交，还没成交前它仍是持仓，标签要说清是哪条线触发的。
-  const exitLabel = holding.pending_exit_reason
-    ? `今日触发${holding.pending_exit_reason} · 下一交易日开盘卖出`
-    : sellNextTradingDaySymbols.value.has(`${holding.market}${holding.code}`)
-      ? '今日触发卖出 · 下一交易日卖出'
-      : '当前持仓中'
-  const holdingReturn = typeof holding.holding_return_pct === 'number'
-    && Number.isFinite(holding.holding_return_pct)
-    ? `当前持仓收益 ${formatSignedPercent(holding.holding_return_pct)}`
-    : ''
-  return holdingReturn ? `${holdingReturn} · ${exitLabel}` : exitLabel
-}
-
-function incompleteHoldingsWarning(): string {
-  const result = signalResult.value
-  const portfolio = result?.model_portfolio
-  const reason = portfolio?.reason ? ` ${portfolio.reason}` : ''
-  if (typeof portfolio?.failed_symbols === 'number' && portfolio.failed_symbols > 0) {
-    return `逐股持仓回放有 ${portfolio.failed_symbols} 个标的未能确认，结果不完整；当前仅展示已确认的持仓。${reason}`
-  }
-  if (typeof portfolio?.failed_batches === 'number' && portfolio.failed_batches > 0) {
-    return `逐股持仓回放有 ${portfolio.failed_batches} 个批次失败，结果不完整；当前仅展示已确认的持仓。${reason}`
-  }
-  if (result?.signal_target) {
-    return '这是单股增量结果，尚未覆盖全市场；当前仅展示已确认的持仓，请刷新最新交易日信号查看完整持仓。'
-  }
-  return '结果不完整，当前仅展示已确认的持仓；请刷新最新交易日信号查看完整持仓。'
-}
-
-function holdingReturnText(signal: StrategyPoolSignal): string {
-  const value = currentHoldingReturns.value.get(signal.symbol)
-  return typeof value === 'number' && Number.isFinite(value)
-    ? `当前持仓收益 ${formatSignedPercent(value)}`
-    : ''
-}
-
-function riskExitReturnText(signal: Record<string, unknown>): string {
-  if (signal.pending === true) {
-    const current = signal.holding_return_pct
-    return typeof current === 'number' && Number.isFinite(current)
-      ? `当前持仓收益 ${formatSignedPercent(current)}`
-      : ''
-  }
-  const value = signal.trade_return_pct
-  return typeof value === 'number' && Number.isFinite(value)
-    ? `本次持仓收益 ${formatSignedPercent(value)}`
-    : ''
-}
-
-/** 风控退出行的出处：哪一天的收盘碰到哪条线、成交了没有，状态要写清。 */
-function riskExitFilledText(signal: Record<string, unknown>): string {
-  const reason = (typeof signal.reason === 'string' && signal.reason)
-    || (typeof signal.risk_trigger === 'string' && signal.risk_trigger)
-    || '风控'
-  const trigger = typeof signal.signal_date === 'string' && signal.signal_date
-    ? `${signal.signal_date} 收盘`
-    : '前一交易日收盘'
-  if (signal.pending === true) return `${trigger}触发${reason} · 下一交易日开盘待成交`
-  const filled = typeof signal.date === 'string' && signal.date ? `${signal.date} 开盘` : '今日开盘'
-  return `${trigger}触发${reason} · ${filled}已成交`
-}
-
-// created_at 是裸 UTC（后端 `_now()` 落库前把 tzinfo 去掉了），必须显式按东八区展示。
-// 以前直接 `new Date(串).toLocaleString('zh-CN')` 会按浏览器时区解释，同一个
-// job.created_at 在本页和别的页面能差出 8 小时。
-function formatTimestamp(value: unknown): string {
-  if (typeof value === 'number') {
-    return Number.isFinite(value)
-      ? formatChinaTimestamp(new Date(value * 1000).toISOString())
-      : '—'
-  }
-  return formatChinaTimestamp(value)
-}
-
 function apiMessage(error: unknown): string {
   return describeError(error, { fallback: '全市场策略池请求失败，请重试。', localMessage: 'raw' })
 }
@@ -860,24 +596,10 @@ async function initialize(): Promise<void> {
   void refreshResearchEstimate()
 }
 
-let estimateDay = formatChinaTimestamp(new Date().toISOString()).slice(0, 10)
-let estimateDayTimer: number | null = null
-
 onMounted(() => {
   void initialize()
-  estimateDayTimer = window.setInterval(() => {
-    const today = formatChinaTimestamp(new Date().toISOString()).slice(0, 10)
-    if (today === estimateDay) return
-    estimateDay = today
-    if (researchEstimateArmed.value) void refreshResearchEstimate()
-  }, 60_000)
 })
-watch(
-  [riskTrials, maxHoldDays, researchBoards, excludeSt, isBusy],
-  () => {
-    if (researchEstimateArmed.value) void refreshResearchEstimate()
-  },
-)
+
 const { activeSignalTarget, startSignalScan, startTask, pollJob, cancelCurrentJob, stopPolling } =
   useStrategyPoolTasks({
     objective, isBusy, refreshBothObjectives, activeJobId, activeIntent, activeJob,
@@ -893,7 +615,6 @@ const { activeSignalTarget, startSignalScan, startTask, pollJob, cancelCurrentJo
   })
 
 onUnmounted(() => {
-  if (estimateDayTimer !== null) window.clearInterval(estimateDayTimer)
   stopPolling()
   if (elapsedTimer !== null) window.clearInterval(elapsedTimer)
 })
