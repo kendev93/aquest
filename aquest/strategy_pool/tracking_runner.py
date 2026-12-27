@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import logging
-import math
 import multiprocessing
 import time
 import zlib
@@ -25,7 +24,6 @@ from zoneinfo import ZoneInfo
 from aquest.concurrency import visible_cpu_count
 from aquest.indicators.cache import IndicatorCache
 from aquest.market_data.adapter import StoreMarketDataAdapter
-from aquest.market_data.risk_warning import is_risk_warning_name
 from aquest.market_data.store import MarketDataStore, MarketDataStoreError
 from aquest.portfolio_backtest.service import PortfolioBacktestService
 from aquest.screening.jobs import TaskCancelledError, TaskUserError
@@ -37,7 +35,6 @@ from .quality import (
     fresh_quality_inputs,
     research_end_from_entry,
     strategy_is_weak,
-    weak_strategy_reasons,
 )
 from .resources import (
     PoolConcurrencyRamp,
@@ -50,6 +47,8 @@ from .resources import (
 from .signal_session import execution_cutoff
 from .store import StrategyPoolStore
 from .tracking import account_summary, replay_account
+from .tracking_plan import plan_tracking_batches, select_tracking_versions
+from .tracking_projection import project_tracking_result
 from .tracking_store import ENGINE_VERSION, OBJECTIVES, PoolTrackingStore, encode_snapshot
 
 _WORKER_SERVICE: PortfolioBacktestService | None = None
@@ -258,32 +257,6 @@ def _replay_batch(
     return outcomes
 
 
-def _snapshot_reusable(version: Mapping[str, Any], revision: str | None, target_date: str) -> bool:
-    """行情日、数据修订与回放引擎都没变时，上一份快照就是这一轮的结果。
-
-    只比日期不够：同一天的数据被修正（全量重刷）时修订号会变，必须重放。
-    旧快照没有修订号/引擎版本，第一次扫描重放一遍后写入摘要，之后才可复用。
-    """
-
-    if not target_date or not revision or str(version.get("status") or "") == "failed":
-        return False
-    summary = version.get("summary")
-    if not isinstance(summary, Mapping):
-        return False
-    if "holding" not in summary:
-        # 摘要不完整（旧版本只写了半份）就没法直接投影，照旧读检查点回放。
-        return False
-    if not isinstance(summary.get("full_period"), Mapping):
-        # 升级前的老快照没有「回放到最新收盘」的全区间指标：重放一次把它补上，
-        # 否则表格里的绩效会一直停在研究那一刻。
-        return False
-    return (
-        str(summary.get("engine_version") or "") == ENGINE_VERSION
-        and str(summary.get("data_revision") or "") == revision
-        and str(summary.get("as_of_date") or "") == target_date
-    )
-
-
 class PoolTrackingRunner:
     def __init__(
         self,
@@ -436,11 +409,6 @@ class PoolTrackingRunner:
         selected_goal = str(payload.get("objective") or "annual_return")
         # False = 只刷当前目标（默认的手动刷新）；None/True 兼容旧任务，双目标都刷。
         single_objective = payload.get("dual_objectives") is False
-        versions = (
-            [v for v in all_versions if str(v["objective"]) == selected_goal]
-            if single_objective
-            else all_versions
-        )
         names = _read_with_retry(lambda: self._instrument_names(all_versions))
         settings = _read_with_retry(StrategyPoolStore(self.store).read_research_settings)
         exclude_st = (settings or {}).get("exclude_st") is True
@@ -486,72 +454,22 @@ class PoolTrackingRunner:
             current = applied.get((v["market"], v["code"], v["objective"]), {})
             return bool(current.get("version_id") == v["version_id"])
 
-        groups: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
-        selected_ids = payload.get("version_ids")
-        if historical and payload.get("market") and payload.get("code"):
-            selected_ids = {
-                v["version_id"]
-                for v in versions
-                if v["market"] == payload["market"] and v["code"] == payload["code"]
-            }
-        if selected_ids is None and single_objective:
-            # 单目标全市场扫描也走「只处理选中版本」的路径：另一目标由下面的
-            # 缓存摘要补全，不重放、不覆盖它的信号归档。
-            selected_ids = {v["version_id"] for v in versions}
-        selected_versions = [
-            v for v in versions if selected_ids is None or v["version_id"] in selected_ids
-        ]
+        selected_ids, selected_versions = select_tracking_versions(
+            all_versions,
+            payload,
+            historical=historical,
+            selected_goal=selected_goal,
+            single_objective=single_objective,
+        )
         selected_objectives = {str(v["objective"]) for v in selected_versions}
         total = len(selected_versions)
         target_data_date = str(payload.get("as_of_date") or "")
         revisions = self._data_revisions(
             {(str(v["market"]), str(v["code"])) for v in selected_versions}
         )
-        for v in selected_versions:
-            key = (
-                v["market"],
-                v["code"],
-                v["signature"],
-                v["summary"].get("checkpoint_hash"),
-                bool(v["summary"]),
-            )
-            groups.setdefault(key, []).append(v)
-        # 复用与否只看摘要，先整体判定一遍；后面按这个顺序消费，需要回放的那几只
-        # 检查点也按同样的顺序成批预取（一只检查点解压后接近 1 MB，不能一次全拿）。
-        work_items = list(groups.values())
-        reusable = [
-            all(
-                _snapshot_reusable(
-                    member,
-                    revisions.get((str(member["market"]), str(member["code"]))),
-                    target_data_date,
-                )
-                for member in group
-            )
-            for group in work_items
-        ]
-        # 回放任务按批提交：整批只开一次状态库连接读检查点，也不让单只慢票把整轮拖长。
-        # 复用组仍逐组内联处理（不提交任何任务），保持原来的「行情没变就秒过」。
-        tasks: list[tuple[list[list[dict[str, Any]]], bool]] = []
-        chunk: list[list[dict[str, Any]]] = []
-        for group, is_reusable in zip(work_items, reusable, strict=True):
-            if is_reusable:
-                if chunk:
-                    tasks.append((chunk, False))
-                    chunk = []
-                tasks.append(([group], True))
-            else:
-                chunk.append(group)
-                if len(chunk) >= REPLAY_CHUNK_SIZE:
-                    tasks.append((chunk, False))
-                    chunk = []
-        if chunk:
-            tasks.append((chunk, False))
-        replay_ids = [
-            group[0]["version_id"]
-            for group, is_reusable in zip(work_items, reusable, strict=True)
-            if not is_reusable
-        ]
+        tasks, replay_ids = plan_tracking_batches(
+            selected_versions, revisions, target_data_date, chunk_size=REPLAY_CHUNK_SIZE
+        )
         blob_window: dict[str, bytes | None] = {}
         blob_cursor = 0
 
@@ -617,7 +535,7 @@ class PoolTrackingRunner:
                     acks.append({"saved": False})
             return acks
 
-        if not groups:
+        if not tasks:
             progress(
                 0,
                 total,
@@ -646,111 +564,16 @@ class PoolTrackingRunner:
             project(v, dict(summary))
 
         def project(v: dict[str, Any], summary: dict[str, Any]) -> None:
-            result = results[v["objective"]]
-            result["as_of_date"] = payload.get("as_of_date") or summary["as_of_date"]
-            row = dict(
-                market=v["market"],
-                code=v["code"],
-                symbol=f"{v['market']}{v['code']}",
-                name=names.get((v["market"], v["code"]), ""),
-                candidate_id=v["candidate"].get("candidate_id"),
-                tracking_version_id=v["version_id"],
-                as_of_date=summary["as_of_date"],
-                status="held" if summary["holding"] else "flat",
-            )
-            fresh = not payload.get("as_of_date") or payload["as_of_date"] == summary["as_of_date"]
-            # 买入信号有四层含义，这里取它们的交集：
-            # 1. ``fresh``——快照停在最新交易日，不是停牌/失败留下的旧状态；
-            # 2. ``signal_buy``——买入规则当日成立（规则事实）；
-            # 3. 没有 ``buy_blocked_reason``——执行层没有否决它。风控冷却期内的标的
-            #    规则可以成立，但选股与买入两层都会跳过，注定不成交，展示成买入信号
-            #    会误导（2026-10-08 用户澄清）。已持仓标的没有阻断原因，因此「持仓中
-            #    继续触发买入」照常显示。
-            # 4. 策略质量过关（2026-10-09 用户决策）——全区间样本不足或跑输基准的
-            #    策略，三个信号列表都不展示，状态退回 held/flat。判定用该版本自带
-            #    候选指标（sync_entry 与条目保持同步）+ 条目级基准，与信号扫描路径
-            #    （service._scan_signals）共用 quality 模块，口径必须一致。
-            symbol_key = (str(v["market"]), str(v["code"]))
-            weak_metrics, weak_benchmark = fresh_quality_inputs(
+            project_tracking_result(
+                results[v["objective"]],
+                v,
                 summary,
-                v["candidate"] if isinstance(v["candidate"], Mapping) else None,
-                fallback_benchmark=benchmarks.get(symbol_key),
-                research_end=research_ends.get(symbol_key),
+                as_of_date=payload.get("as_of_date"),
+                names=names,
+                benchmarks=benchmarks,
+                research_ends=research_ends,
+                exclude_st=exclude_st,
             )
-            weak_reasons = weak_strategy_reasons(weak_metrics, weak_benchmark)
-            buy = (
-                fresh
-                and summary["signal_buy"]
-                and not summary.get("buy_blocked_reason")
-                and not weak_reasons
-                and not (exclude_st and is_risk_warning_name(row["name"]))
-            )
-            sell = fresh and summary["signal_sell"] and not weak_reasons
-            # 状态列同样只认可执行的买入：被冷却期挡掉的行退回 held/flat，不再标 buy。
-            # 持仓事实由另外两层表达：今日持仓中面板、条目表的「持仓中」徽章
-            # （entryIsHeld，来自回放的日终持仓）；买入面板的行自带「当前持仓收益」，
-            # 持仓上下文在信号行内即可见。状态列按规则事实取优先级，held/flat 只在
-            # 没有规则触发时兜底。
-            row["status"] = (
-                "buy_sell" if buy and sell else "buy" if buy else "sell" if sell else row["status"]
-            )
-            result["states"].append(row)
-            if buy:
-                # 信号榜按全区间指标排序，与上线后收益榜的窗口不同。
-                full_period = summary.get("full_period")
-                if not isinstance(full_period, Mapping):
-                    metrics = v["candidate"].get("metrics") or {}
-                    full_period = metrics.get("full_period") or {}
-                post_return = summary.get("post_launch_return")
-                if summary.get("has_post_launch_data") is False:
-                    post_return = None
-                benchmark = summary.get("post_launch_benchmark_return")
-                held: Mapping[str, Any] = next(iter(summary["holding"]), {})
-                result["buy_signals"].append(
-                    {
-                        **row,
-                        "signal_type": "buy",
-                        "postLaunchReturn": post_return,
-                        "benchmark": benchmark,
-                        "excess": post_return - benchmark
-                        if isinstance(post_return, (int, float))
-                        and isinstance(benchmark, (int, float))
-                        else None,
-                        "holdingReturn": held.get("unrealized_pnl_pct"),
-                        "createdReturn": summary.get("created_return"),
-                        "days": summary.get("post_launch_days"),
-                        **{
-                            key: full_period.get(key)
-                            for key in ("annual_return", "sharpe", "win_rate", "payoff_ratio")
-                        },
-                    }
-                )
-            if sell:
-                result["sell_signals"].append({**row, "signal_type": "sell"})
-            for h in summary["holding"]:
-                if weak_reasons:
-                    # 弱策略的持仓行同样隐藏（三个列表口径一致，2026-10-09 用户决策）。
-                    continue
-                holding = {**h, "status": "held"}
-                # 没参与本批回放的版本，快照可能停在更早的交易日（停牌、数据延迟、
-                # 当日失败）。直接丢弃会让模型组合在增量作业里几乎变空，所以保留但
-                # 标出来：前端不该把「昨天已平仓」当成当日持仓。风险退出信号走的是
-                # 另一条路（下面 ``if fresh``），两处口径至此一致。
-                if not fresh:
-                    holding["status"] = "held_stale"
-                    holding["as_of_date"] = summary["as_of_date"]
-                # account_summary 已补算 unrealized_pnl_pct，这里映射为前端读取的
-                # holding_return_pct（与信号扫描路径 service._scan_signals 口径一致）
-                pnl = h.get("unrealized_pnl_pct")
-                if isinstance(pnl, (int, float)) and math.isfinite(pnl):
-                    holding["holding_return_pct"] = float(pnl)
-                result["model_portfolio"]["holdings"].append(holding)
-            if fresh:
-                result["model_portfolio"]["risk_exit_signals"].extend(
-                    t
-                    for t in summary.get("risk_exits", [])
-                    if t["date"] == summary["as_of_date"] and t.get("risk_trigger")
-                )
 
         # 只跟踪某一个目标时，另一目标的榜单用各自当前版本的缓存摘要补全（结果始终
         # 带两套面板）；同一个目标内不再投影未选中的标的——单只任务的结果保持

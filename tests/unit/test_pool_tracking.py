@@ -561,7 +561,7 @@ def test_save_snapshots_batches_with_the_same_guards_as_single_writes(tmp_path):
 def test_snapshot_reuse_requires_same_date_revision_and_engine() -> None:
     """跳过回放的三个前提缺一不可：同一行情日、同一份数据、同一版回放引擎。"""
 
-    from aquest.strategy_pool.tracking_runner import _snapshot_reusable
+    from aquest.strategy_pool.tracking_plan import _snapshot_reusable
 
     version = {
         "status": "ready",
@@ -625,3 +625,42 @@ def test_versions_before_uses_old_strategy_when_replaced_at_cutoff(tmp_path):
     assert [row["version_id"] for row in PoolTrackingStore(store).versions_before(cutoff)] == [
         "old"
     ]
+
+
+def test_tracking_plan_keeps_target_order_and_checkpoint_groups() -> None:
+    from aquest.strategy_pool.tracking_plan import plan_tracking_batches, select_tracking_versions
+    from aquest.strategy_pool.tracking_store import ENGINE_VERSION
+
+    def version(identity, code, objective, summary):
+        return {
+            "version_id": identity,
+            "market": "SH",
+            "code": code,
+            "objective": objective,
+            "signature": "same",
+            "summary": summary,
+        }
+
+    warm = {
+        "holding": [],
+        "full_period": {},
+        "engine_version": ENGINE_VERSION,
+        "data_revision": "rev",
+        "as_of_date": "2026-10-19",
+    }
+    a = version("a", "600000", "annual_return", {})
+    b = version("b", "600001", "annual_return", warm)
+    c = version("c", "600002", "annual_return", {})
+    twin = version("twin", "600000", "sharpe", {})
+    revisions = {("SH", "600001"): "rev"}
+    ids, selected = select_tracking_versions(
+        [a, b, c, twin], {}, historical=False, selected_goal="annual_return", single_objective=True
+    )
+    assert ids == {"a", "b", "c"}
+    assert selected == [a, b, c]
+
+    tasks, replay_ids = plan_tracking_batches(
+        [a, b, c, twin], revisions, "2026-10-19", chunk_size=2
+    )
+    assert tasks == [([[a, twin]], False), ([[b]], True), ([[c]], False)]
+    assert replay_ids == ["a", "c"]
