@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import cast
+from typing import Any, cast
 
 import pandas as pd
 
@@ -12,6 +12,163 @@ from .models import InstrumentBoard, InstrumentType
 from .postgres_state import PostgresStateSession
 from .store_bars_common import _BarsStoreBase
 from .store_base import _BAR_COLUMNS, _FRAME_COLUMNS, _clean_name
+
+_ELIGIBLE_COUNT_SQL = """
+    SELECT COUNT(*)
+    FROM _incoming_online_bars AS incoming
+    WHERE NOT EXISTS (
+        SELECT 1 FROM daily_bars AS local
+        WHERE local.market = incoming.market
+          AND local.code = incoming.code
+          AND local.trade_date = incoming.trade_date
+          AND local.price_basis = incoming.price_basis
+          AND local.source = 'local'
+    )
+      -- 被 completed/provisional 保护跳过的行不会真正写入，不能计进
+      -- written_bars，否则重放历史日线时报表虚高。
+      AND NOT EXISTS (
+        SELECT 1 FROM daily_bars AS existing
+        WHERE existing.market = incoming.market
+          AND existing.code = incoming.code
+          AND existing.trade_date = incoming.trade_date
+          AND existing.price_basis = incoming.price_basis
+          AND existing.source = 'online'
+          AND existing.bar_status = 'completed'
+          AND incoming.bar_status = 'provisional'
+    )
+    """
+
+_EXISTING_ONLINE_COUNT_SQL = """
+    SELECT COUNT(*)
+    FROM _incoming_online_bars AS incoming
+    INNER JOIN daily_bars AS existing
+      ON existing.market = incoming.market
+     AND existing.code = incoming.code
+     AND existing.trade_date = incoming.trade_date
+     AND existing.price_basis = incoming.price_basis
+     AND existing.source = 'online'
+    """
+
+_BATCH_ELIGIBLE_ROWS_SQL = """
+    SELECT incoming.market, incoming.code, incoming.trade_date,
+        incoming.price_basis,
+        SUM(CASE WHEN NOT EXISTS (
+                SELECT 1 FROM daily_bars AS local
+                WHERE local.market = incoming.market
+                  AND local.code = incoming.code
+                  AND local.trade_date = incoming.trade_date
+                  AND local.price_basis = incoming.price_basis
+                  AND local.source = 'local')
+            AND NOT EXISTS (
+                SELECT 1 FROM daily_bars AS existing
+                WHERE existing.market = incoming.market
+                  AND existing.code = incoming.code
+                  AND existing.trade_date = incoming.trade_date
+                  AND existing.price_basis = incoming.price_basis
+                  AND existing.source = 'online'
+                  AND existing.bar_status = 'completed'
+                  AND incoming.bar_status = 'provisional')
+            THEN 1 ELSE 0 END)
+    FROM _incoming_online_bars AS incoming
+    GROUP BY incoming.market, incoming.code, incoming.trade_date,
+             incoming.price_basis
+    """
+
+_BATCH_EXISTING_ROWS_SQL = """
+    SELECT incoming.market, incoming.code, incoming.trade_date,
+        incoming.price_basis, COUNT(*)
+    FROM _incoming_online_bars AS incoming
+    INNER JOIN daily_bars AS existing
+      ON existing.market = incoming.market
+     AND existing.code = incoming.code
+     AND existing.trade_date = incoming.trade_date
+     AND existing.price_basis = incoming.price_basis
+     AND existing.source = 'online'
+    GROUP BY incoming.market, incoming.code, incoming.trade_date,
+             incoming.price_basis
+    """
+
+_CHANGED_KEYS_SQL = """
+    SELECT DISTINCT incoming.market, incoming.code
+    FROM _incoming_online_bars AS incoming
+    LEFT JOIN daily_bars AS existing
+      ON existing.market = incoming.market
+     AND existing.code = incoming.code
+     AND existing.trade_date = incoming.trade_date
+     AND existing.price_basis = incoming.price_basis
+     AND existing.source = 'online'
+    WHERE NOT EXISTS (
+        SELECT 1 FROM daily_bars AS local
+        WHERE local.market = incoming.market
+          AND local.code = incoming.code
+          AND local.trade_date = incoming.trade_date
+          AND local.price_basis = incoming.price_basis
+          AND local.source = 'local'
+    )
+      AND (
+          existing.market IS NULL
+          OR existing.instrument_type IS DISTINCT FROM incoming.instrument_type
+          OR existing.board IS DISTINCT FROM incoming.board
+          OR existing.open IS DISTINCT FROM incoming.open
+          OR existing.high IS DISTINCT FROM incoming.high
+          OR existing.low IS DISTINCT FROM incoming.low
+          OR existing.close IS DISTINCT FROM incoming.close
+          OR existing.volume IS DISTINCT FROM incoming.volume
+          OR existing.amount IS DISTINCT FROM incoming.amount
+          OR existing.provider IS DISTINCT FROM incoming.provider
+          OR existing.bar_status IS DISTINCT FROM incoming.bar_status
+      )
+      -- completed → provisional 是下面刻意拒绝写入的差异：行情一个字节
+      -- 都没变，不该 bump updated_at（那会作废该标的的全部指标缓存）。
+      AND (
+          existing.market IS NULL
+          OR NOT (
+              existing.bar_status = 'completed'
+              AND incoming.bar_status = 'provisional'
+          )
+      )
+    """
+
+_DELETE_ONLINE_SQL = """
+    DELETE FROM daily_bars AS existing
+    USING _incoming_online_bars AS incoming
+    WHERE existing.market = incoming.market
+      AND existing.code = incoming.code
+      AND existing.trade_date = incoming.trade_date
+      AND existing.price_basis = incoming.price_basis
+      AND existing.source = 'online'
+      -- 盘中重放（重试 / --as-of / 定时任务）不该把已收盘的行降级成
+      -- provisional：所有读路径都只认 completed，覆盖之后这一天会对
+      -- 选股、回测、画图整体消失。
+      AND NOT (
+        existing.bar_status = 'completed'
+        AND incoming.bar_status = 'provisional'
+      )
+    """
+
+_INSERT_ONLINE_SQL = f"""
+    INSERT INTO daily_bars ({", ".join(_BAR_COLUMNS)})
+    SELECT {", ".join(f"incoming.{column}" for column in _BAR_COLUMNS)}
+    FROM _incoming_online_bars AS incoming
+    WHERE NOT EXISTS (
+        SELECT 1 FROM daily_bars AS local
+        WHERE local.market = incoming.market
+          AND local.code = incoming.code
+          AND local.trade_date = incoming.trade_date
+          AND local.price_basis = incoming.price_basis
+          AND local.source = 'local'
+    )
+    AND NOT EXISTS (
+        SELECT 1 FROM daily_bars AS existing
+        WHERE existing.market = incoming.market
+          AND existing.code = incoming.code
+          AND existing.trade_date = incoming.trade_date
+          AND existing.price_basis = incoming.price_basis
+          AND existing.source = 'online'
+          AND existing.bar_status = 'completed'
+          AND incoming.bar_status = 'provisional'
+    )
+    """
 
 
 class _BarsOnlineWriteMixin(_BarsStoreBase):
@@ -90,6 +247,20 @@ class _BarsOnlineWriteMixin(_BarsStoreBase):
         ).reset_index(drop=True)
         return incoming, names_by_key
 
+    @staticmethod
+    def _changed_online_keys(connection: PostgresStateSession) -> set[tuple[str, str]]:
+        """返回本批实际发生变化的 (市场, 代码) 集合，用于决定是否刷新 updated_at。"""
+
+        rows = connection.execute(_CHANGED_KEYS_SQL).fetchall()
+        return {(str(market).strip().upper(), str(code).strip()) for market, code in rows}
+
+    @staticmethod
+    def _apply_incoming_online_bars(connection: PostgresStateSession) -> None:
+        """按本地行保护与 completed 保护规则替换在线日线。"""
+
+        connection.execute(_DELETE_ONLINE_SQL)
+        connection.execute(_INSERT_ONLINE_SQL)
+
     def _upsert_online_frame(
         self,
         connection: PostgresStateSession,
@@ -104,134 +275,28 @@ class _BarsOnlineWriteMixin(_BarsStoreBase):
         的一块固定开销）。
         """
         connection.register("_incoming_online_bars", incoming)
-        eligible_row = connection.execute(
-            """
-            SELECT COUNT(*)
-            FROM _incoming_online_bars AS incoming
-            WHERE NOT EXISTS (
-                SELECT 1 FROM daily_bars AS local
-                WHERE local.market = incoming.market
-                  AND local.code = incoming.code
-                  AND local.trade_date = incoming.trade_date
-                  AND local.price_basis = incoming.price_basis
-                  AND local.source = 'local'
-            )
-              -- 被 completed/provisional 保护跳过的行不会真正写入，不能计进
-              -- written_bars，否则重放历史日线时报表虚高。
-              AND NOT EXISTS (
-                SELECT 1 FROM daily_bars AS existing
-                WHERE existing.market = incoming.market
-                  AND existing.code = incoming.code
-                  AND existing.trade_date = incoming.trade_date
-                  AND existing.price_basis = incoming.price_basis
-                  AND existing.source = 'online'
-                  AND existing.bar_status = 'completed'
-                  AND incoming.bar_status = 'provisional'
-            )
-            """
-        ).fetchone()
-        existing_online_row = connection.execute(
-            """
-            SELECT COUNT(*)
-            FROM _incoming_online_bars AS incoming
-            INNER JOIN daily_bars AS existing
-              ON existing.market = incoming.market
-             AND existing.code = incoming.code
-             AND existing.trade_date = incoming.trade_date
-             AND existing.price_basis = incoming.price_basis
-             AND existing.source = 'online'
-            """
-        ).fetchone()
+        eligible_row = connection.execute(_ELIGIBLE_COUNT_SQL).fetchone()
+        existing_online_row = connection.execute(_EXISTING_ONLINE_COUNT_SQL).fetchone()
         eligible_count = int(eligible_row[0] if eligible_row else 0)
         existing_online_count = int(existing_online_row[0] if existing_online_row else 0)
-        changed_key_rows = connection.execute(
-            """
-            SELECT DISTINCT incoming.market, incoming.code
-            FROM _incoming_online_bars AS incoming
-            LEFT JOIN daily_bars AS existing
-              ON existing.market = incoming.market
-             AND existing.code = incoming.code
-             AND existing.trade_date = incoming.trade_date
-             AND existing.price_basis = incoming.price_basis
-             AND existing.source = 'online'
-            WHERE NOT EXISTS (
-                SELECT 1 FROM daily_bars AS local
-                WHERE local.market = incoming.market
-                  AND local.code = incoming.code
-                  AND local.trade_date = incoming.trade_date
-                  AND local.price_basis = incoming.price_basis
-                  AND local.source = 'local'
-            )
-              AND (
-                  existing.market IS NULL
-                  OR existing.instrument_type IS DISTINCT FROM incoming.instrument_type
-                  OR existing.board IS DISTINCT FROM incoming.board
-                  OR existing.open IS DISTINCT FROM incoming.open
-                  OR existing.high IS DISTINCT FROM incoming.high
-                  OR existing.low IS DISTINCT FROM incoming.low
-                  OR existing.close IS DISTINCT FROM incoming.close
-                  OR existing.volume IS DISTINCT FROM incoming.volume
-                  OR existing.amount IS DISTINCT FROM incoming.amount
-                  OR existing.provider IS DISTINCT FROM incoming.provider
-                  OR existing.bar_status IS DISTINCT FROM incoming.bar_status
-              )
-              -- completed → provisional 是下面刻意拒绝写入的差异：行情一个字节
-              -- 都没变，不该 bump updated_at（那会作废该标的的全部指标缓存）。
-              AND (
-                  existing.market IS NULL
-                  OR NOT (
-                      existing.bar_status = 'completed'
-                      AND incoming.bar_status = 'provisional'
-                  )
-              )
-            """
-        ).fetchall()
-        changed_keys = {
-            (str(market).strip().upper(), str(code).strip()) for market, code in changed_key_rows
-        }
-        connection.execute(
-            """
-            DELETE FROM daily_bars AS existing
-            USING _incoming_online_bars AS incoming
-            WHERE existing.market = incoming.market
-              AND existing.code = incoming.code
-              AND existing.trade_date = incoming.trade_date
-              AND existing.price_basis = incoming.price_basis
-              AND existing.source = 'online'
-              -- 盘中重放（重试 / --as-of / 定时任务）不该把已收盘的行降级成
-              -- provisional：所有读路径都只认 completed，覆盖之后这一天会对
-              -- 选股、回测、画图整体消失。
-              AND NOT (
-                existing.bar_status = 'completed'
-                AND incoming.bar_status = 'provisional'
-              )
-            """
+        changed_keys = self._changed_online_keys(connection)
+        self._apply_incoming_online_bars(connection)
+        self._refresh_single_instrument_rows(
+            connection, incoming, provider, names_by_key, changed_keys
         )
-        connection.execute(
-            f"""
-            INSERT INTO daily_bars ({", ".join(_BAR_COLUMNS)})
-            SELECT {", ".join(f"incoming.{column}" for column in _BAR_COLUMNS)}
-            FROM _incoming_online_bars AS incoming
-            WHERE NOT EXISTS (
-                SELECT 1 FROM daily_bars AS local
-                WHERE local.market = incoming.market
-                  AND local.code = incoming.code
-                  AND local.trade_date = incoming.trade_date
-                  AND local.price_basis = incoming.price_basis
-                  AND local.source = 'local'
-            )
-            AND NOT EXISTS (
-                SELECT 1 FROM daily_bars AS existing
-                WHERE existing.market = incoming.market
-                  AND existing.code = incoming.code
-                  AND existing.trade_date = incoming.trade_date
-                  AND existing.price_basis = incoming.price_basis
-                  AND existing.source = 'online'
-                  AND existing.bar_status = 'completed'
-                  AND incoming.bar_status = 'provisional'
-            )
-            """
-        )
+        connection.unregister("_incoming_online_bars")
+        return (eligible_count, existing_online_count)
+
+    def _refresh_single_instrument_rows(
+        self,
+        connection: PostgresStateSession,
+        incoming: pd.DataFrame,
+        provider: str,
+        names_by_key: dict[tuple[str, str], str | None],
+        changed_keys: set[tuple[str, str]],
+    ) -> None:
+        """逐标的刷新覆盖区间，provider 多来源时合并为 mixed。"""
+
         provenance_by_key: dict[tuple[str, str], set[str]] = {}
         for row in incoming[["market", "code", "provider"]].itertuples(index=False, name=None):
             provenance_by_key.setdefault((str(row[0]), str(row[1])), set()).add(str(row[2]))
@@ -255,8 +320,6 @@ class _BarsOnlineWriteMixin(_BarsStoreBase):
                 provider=instrument_provider,
                 force_updated_at=key in changed_keys,
             )
-        connection.unregister("_incoming_online_bars")
-        return (eligible_count, existing_online_count)
 
     def upsert_online_bars(
         self,
@@ -304,162 +367,62 @@ class _BarsOnlineWriteMixin(_BarsStoreBase):
         with self._store.locked_write_transaction() as connection:
             connection.register("_incoming_online_bars", incoming)
             try:
-                eligible_rows = connection.execute(
-                    """
-                    SELECT incoming.market, incoming.code, incoming.trade_date,
-                        incoming.price_basis,
-                        SUM(CASE WHEN NOT EXISTS (
-                                SELECT 1 FROM daily_bars AS local
-                                WHERE local.market = incoming.market
-                                  AND local.code = incoming.code
-                                  AND local.trade_date = incoming.trade_date
-                                  AND local.price_basis = incoming.price_basis
-                                  AND local.source = 'local')
-                            AND NOT EXISTS (
-                                SELECT 1 FROM daily_bars AS existing
-                                WHERE existing.market = incoming.market
-                                  AND existing.code = incoming.code
-                                  AND existing.trade_date = incoming.trade_date
-                                  AND existing.price_basis = incoming.price_basis
-                                  AND existing.source = 'online'
-                                  AND existing.bar_status = 'completed'
-                                  AND incoming.bar_status = 'provisional')
-                            THEN 1 ELSE 0 END)
-                    FROM _incoming_online_bars AS incoming
-                    GROUP BY incoming.market, incoming.code, incoming.trade_date,
-                             incoming.price_basis
-                    """
-                ).fetchall()
-                existing_rows = connection.execute(
-                    """
-                    SELECT incoming.market, incoming.code, incoming.trade_date,
-                        incoming.price_basis, COUNT(*)
-                    FROM _incoming_online_bars AS incoming
-                    INNER JOIN daily_bars AS existing
-                      ON existing.market = incoming.market
-                     AND existing.code = incoming.code
-                     AND existing.trade_date = incoming.trade_date
-                     AND existing.price_basis = incoming.price_basis
-                     AND existing.source = 'online'
-                    GROUP BY incoming.market, incoming.code, incoming.trade_date,
-                             incoming.price_basis
-                    """
-                ).fetchall()
-                changed_rows = connection.execute(
-                    """
-                    SELECT DISTINCT incoming.market, incoming.code
-                    FROM _incoming_online_bars AS incoming
-                    LEFT JOIN daily_bars AS existing
-                      ON existing.market = incoming.market
-                     AND existing.code = incoming.code
-                     AND existing.trade_date = incoming.trade_date
-                     AND existing.price_basis = incoming.price_basis
-                     AND existing.source = 'online'
-                    WHERE NOT EXISTS (
-                        SELECT 1 FROM daily_bars AS local
-                        WHERE local.market = incoming.market
-                          AND local.code = incoming.code
-                          AND local.trade_date = incoming.trade_date
-                          AND local.price_basis = incoming.price_basis
-                          AND local.source = 'local'
-                    )
-                      AND (
-                          existing.market IS NULL
-                          OR existing.instrument_type IS DISTINCT FROM incoming.instrument_type
-                          OR existing.board IS DISTINCT FROM incoming.board
-                          OR existing.open IS DISTINCT FROM incoming.open
-                          OR existing.high IS DISTINCT FROM incoming.high
-                          OR existing.low IS DISTINCT FROM incoming.low
-                          OR existing.close IS DISTINCT FROM incoming.close
-                          OR existing.volume IS DISTINCT FROM incoming.volume
-                          OR existing.amount IS DISTINCT FROM incoming.amount
-                          OR existing.provider IS DISTINCT FROM incoming.provider
-                          OR existing.bar_status IS DISTINCT FROM incoming.bar_status
-                      )
-                      AND (
-                          existing.market IS NULL
-                          OR NOT (
-                              existing.bar_status = 'completed'
-                              AND incoming.bar_status = 'provisional'
-                          )
-                      )
-                    """
-                ).fetchall()
-                changed_keys = {
-                    (str(market).strip().upper(), str(code).strip())
-                    for market, code in changed_rows
-                }
-                connection.execute(
-                    """
-                    DELETE FROM daily_bars AS existing
-                    USING _incoming_online_bars AS incoming
-                    WHERE existing.market = incoming.market
-                      AND existing.code = incoming.code
-                      AND existing.trade_date = incoming.trade_date
-                      AND existing.price_basis = incoming.price_basis
-                      AND existing.source = 'online'
-                      AND NOT (
-                        existing.bar_status = 'completed'
-                        AND incoming.bar_status = 'provisional'
-                      )
-                    """
-                )
-                connection.execute(
-                    f"""
-                    INSERT INTO daily_bars ({", ".join(_BAR_COLUMNS)})
-                    SELECT {", ".join(f"incoming.{column}" for column in _BAR_COLUMNS)}
-                    FROM _incoming_online_bars AS incoming
-                    WHERE NOT EXISTS (
-                        SELECT 1 FROM daily_bars AS local
-                        WHERE local.market = incoming.market
-                          AND local.code = incoming.code
-                          AND local.trade_date = incoming.trade_date
-                          AND local.price_basis = incoming.price_basis
-                          AND local.source = 'local'
-                    )
-                    AND NOT EXISTS (
-                        SELECT 1 FROM daily_bars AS existing
-                        WHERE existing.market = incoming.market
-                          AND existing.code = incoming.code
-                          AND existing.trade_date = incoming.trade_date
-                          AND existing.price_basis = incoming.price_basis
-                          AND existing.source = 'online'
-                          AND existing.bar_status = 'completed'
-                          AND incoming.bar_status = 'provisional'
-                    )
-                    """
-                )
-                meta_rows = connection.execute(
-                    "SELECT market, code, ANY_VALUE(instrument_type), ANY_VALUE(board) "
-                    "FROM _incoming_online_bars GROUP BY market, code"
-                ).fetchall()
-                provenance: dict[tuple[str, str], set[str]] = {}
-                for market, code, row_provider in connection.execute(
-                    "SELECT market, code, provider FROM _incoming_online_bars GROUP BY 1, 2, 3"
-                ).fetchall():
-                    provenance.setdefault(
-                        (str(market).strip().upper(), str(code).strip()), set()
-                    ).add(str(row_provider))
-                entries = []
-                for market, code, instrument_type, board in meta_rows:
-                    key = (str(market).strip().upper(), str(code).strip())
-                    providers = provenance.get(key, {provider})
-                    entries.append(
-                        (
-                            market,
-                            code,
-                            instrument_type,
-                            board,
-                            names_by_key.get(key),
-                            next(iter(providers)) if len(providers) == 1 else "mixed",
-                            None,
-                            "active",
-                            key in changed_keys,
-                        )
-                    )
-                self._store._refresh_instruments_batch(connection, entries)
+                eligible_rows = connection.execute(_BATCH_ELIGIBLE_ROWS_SQL).fetchall()
+                existing_rows = connection.execute(_BATCH_EXISTING_ROWS_SQL).fetchall()
+                changed_keys = self._changed_online_keys(connection)
+                self._apply_incoming_online_bars(connection)
+                self._refresh_batch_instruments(connection, names_by_key, provider, changed_keys)
             finally:
                 connection.unregister("_incoming_online_bars")
+        return self._fill_batch_results(results, active, eligible_rows, existing_rows)
+
+    def _refresh_batch_instruments(
+        self,
+        connection: PostgresStateSession,
+        names_by_key: dict[tuple[str, str], str | None],
+        provider: str,
+        changed_keys: set[tuple[str, str]],
+    ) -> None:
+        """批量刷新覆盖区间：一次查询取标的元信息与 provider 来源。"""
+
+        meta_rows = connection.execute(
+            "SELECT market, code, ANY_VALUE(instrument_type), ANY_VALUE(board) "
+            "FROM _incoming_online_bars GROUP BY market, code"
+        ).fetchall()
+        provenance: dict[tuple[str, str], set[str]] = {}
+        for market, code, row_provider in connection.execute(
+            "SELECT market, code, provider FROM _incoming_online_bars GROUP BY 1, 2, 3"
+        ).fetchall():
+            provenance.setdefault((str(market).strip().upper(), str(code).strip()), set()).add(
+                str(row_provider)
+            )
+        entries = []
+        for market, code, instrument_type, board in meta_rows:
+            key = (str(market).strip().upper(), str(code).strip())
+            providers = provenance.get(key, {provider})
+            entries.append(
+                (
+                    market,
+                    code,
+                    instrument_type,
+                    board,
+                    names_by_key.get(key),
+                    next(iter(providers)) if len(providers) == 1 else "mixed",
+                    None,
+                    "active",
+                    key in changed_keys,
+                )
+            )
+        self._store._refresh_instruments_batch(connection, entries)
+
+    @staticmethod
+    def _fill_batch_results(
+        results: list[tuple[int, int]],
+        active: Sequence[tuple[int, tuple[pd.DataFrame, dict[tuple[str, str], str | None]]]],
+        eligible_rows: Sequence[tuple[Any, ...]],
+        existing_rows: Sequence[tuple[Any, ...]],
+    ) -> list[tuple[int, int]]:
+        """按每只标的自己的行键回填（新写入, 已有在线行）计数。"""
 
         # 计数按 (市场, 代码, 交易日, 口径) 分组，按每个帧自己的行回填——同一只票的不同
         # 日期可能分属两个帧（例如一条历史行加一条盘中行），按代码汇总会把它们混在一起。
