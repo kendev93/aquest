@@ -18,7 +18,7 @@ from aquest.market_data.staging import (
 from aquest.market_data.sync_session import latest_completed_session, range_display_bound
 
 from .market_sync import AbortCheck, MarketSyncConfig
-from .online_market_base import _OnlineMarketSyncBase
+from .online_market_bars import _OnlineMarketSyncBase
 from .online_market_selection import (
     _ExistingBars,
     _frame_date_range,

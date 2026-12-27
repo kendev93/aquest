@@ -22,7 +22,7 @@ from .replacement import (
     _candidate_replay_windows,
     _replacement_composite_score,
 )
-from .research_base import _ResearchBase
+from .research_queue import _ResearchBase
 
 logger = logging.getLogger(__name__)
 

@@ -17,7 +17,7 @@ from aquest.portfolio_backtest.benchmark import curve_return
 from aquest.portfolio_backtest.report import _holding_day_stats, _payoff_ratio
 from aquest.strategy_pool.tracking_store import PoolTrackingStore
 
-from .strategy_pool_shared import (
+from .strategy_pool_common import (
     CodePath,
     MarketPath,
     VersionIdPath,

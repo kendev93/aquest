@@ -5,12 +5,16 @@ from __future__ import annotations
 import logging
 import uuid
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import date, datetime
-from typing import cast
+from pathlib import Path
+from typing import Protocol, TypeVar, cast
 
+from aquest.backtest.service import BacktestService
 from aquest.formulas.custom import custom_output_id, parse_formula
-from aquest.market_data.models import StockRef
+from aquest.formulas.registry import FormulaRegistry
+from aquest.market_data.models import InstrumentBoard, InstrumentType, StockRef
+from aquest.market_data.store import MarketDataStore
 from aquest.strategy_discovery.catalog import default_indicator_catalog
 
 from .models import ConditionResearchConfig
@@ -27,10 +31,10 @@ from .reporting import (
 from .resources import (
     ResearchResourceBudgetError,
     ResearchResourceEstimate,
+    ResearchWorkerPlan,
     estimate_research_resources,
 )
 from .samples import MiningSamples
-from .service_base import _ConditionServiceBase
 from .time_split import ResearchSplits
 from .trial_ledger import (
     TrialRecord,
@@ -38,6 +42,40 @@ from .trial_ledger import (
     effective_trial_count,
 )
 from .worker_tasks import _candidates_per_stock, _estimated_bars_per_stock
+
+ProgressCallback = Callable[[int, int], None]
+CancelCheck = Callable[[], bool]
+
+
+class _KeyedOutcome(Protocol):
+    @property
+    def key(self) -> str: ...
+
+
+OutcomeT = TypeVar("OutcomeT", bound=_KeyedOutcome)
+
+
+class ResearchMarketDataAdapter(Protocol):
+    def list_stock_refs(
+        self,
+        vipdoc_path: str | Path,
+        universe: str,
+        universe_file: str | Path | None = None,
+        instrument_types: tuple[InstrumentType, ...] | None = None,
+        boards: tuple[InstrumentBoard, ...] | None = None,
+    ) -> list[StockRef]: ...
+
+
+class _ConditionServiceBase:
+    """Shared attributes for the condition research service mixins."""
+
+    _store: MarketDataStore | None
+    _adapter: ResearchMarketDataAdapter
+    _registry: FormulaRegistry
+    _backtest_service: BacktestService
+    _worker_plan: ResearchWorkerPlan
+    _memory_budget_bytes: int | None
+
 
 logger = logging.getLogger(__name__)
 

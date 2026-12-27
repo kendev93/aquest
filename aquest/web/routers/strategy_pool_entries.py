@@ -15,16 +15,14 @@ from aquest.strategy_pool.service import MarketStrategyPoolService
 from aquest.strategy_pool.tracking_store import PoolTrackingStore
 
 from ._errors import store_guard
-from .strategy_pool_models import (
+from .strategy_pool_common import (
     DEFAULT_RESEARCH_BOARDS,
     VALID_RESEARCH_BOARDS,
+    CodePath,
+    MarketPath,
     PoolCandidateRequest,
     PoolJobRequest,
     ResearchSettingsRequest,
-)
-from .strategy_pool_shared import (
-    CodePath,
-    MarketPath,
     _entry_or_404,
     _market_store,
     _objective,

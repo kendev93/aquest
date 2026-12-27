@@ -5,12 +5,14 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException, Request
 
 from ._errors import store_guard
-from .strategy_pool_models import (
+from .strategy_pool_common import (
+    CodePath,
     FocusGroupMembershipRequest,
     FocusGroupNameRequest,
     FocusMemberRequest,
+    MarketPath,
+    _pool_store,
 )
-from .strategy_pool_shared import CodePath, MarketPath, _pool_store
 
 router = APIRouter()
 

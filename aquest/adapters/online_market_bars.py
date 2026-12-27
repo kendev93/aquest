@@ -12,13 +12,13 @@ import pandas as pd
 from aquest.market_data.benchmark import BENCHMARK_FETCH_TIMEOUT_SECONDS, BENCHMARK_SYMBOL
 from aquest.market_data.models import InstrumentBoard, InstrumentType, MarketCode
 from aquest.market_data.staging import is_throttling_error
+from aquest.market_data.store import MarketDataStore
 
 from .market_sync import (
     AbortCheck,
     MarketDataCancelledError,
     MarketSyncConfig,
 )
-from .online_market_base import _OnlineMarketSyncBase
 from .online_market_selection import (
     _clip_to_range,
     _combine_history_sources,
@@ -26,6 +26,7 @@ from .online_market_selection import (
     _normalize_online_frame,
     _requested_ranges,
     _sync_end_date,
+    _TargetSelection,
 )
 from .online_provider import (
     _EMPTY_COLUMNS,
@@ -33,11 +34,15 @@ from .online_provider import (
     _RETRY_BASE_SECONDS,
     OnlineDataError,
     OnlineModule,
+    OnlineModuleFactory,
     OnlineProviderError,
     OnlineProviderUnavailable,
+    OnlineTarget,
+    SleepFunction,
     _as_shanghai,
     _is_valid_no_data,
     _market_for_stock_code,
+    _RateLimiter,
     _valid_empty_frame,
 )
 
@@ -47,6 +52,51 @@ class _FetchedTarget:
     frame: pd.DataFrame
     retries: int
     history_source: str
+
+
+class _OnlineMarketSyncBase:
+    """Shared instance attributes and cross-mixin method contracts."""
+
+    _store: MarketDataStore
+    _module_factory: OnlineModuleFactory
+    _clock: Callable[[], datetime]
+    _sleep: SleepFunction
+    _rate_limiter: _RateLimiter
+    _catalog_sources: tuple[str, ...]
+
+    def provider_version(self) -> str | None:
+        raise NotImplementedError
+
+    def _prepare_targets(
+        self,
+        config: MarketSyncConfig,
+        *,
+        abort_check: AbortCheck | None = None,
+    ) -> tuple[_TargetSelection, int, int]:
+        raise NotImplementedError
+
+    def _latest_existing_bars(
+        self,
+        targets: list[OnlineTarget],
+    ) -> dict[tuple[str, str], _ExistingBars]:
+        raise NotImplementedError
+
+    def _fetch_target(
+        self,
+        module: Any,
+        market: MarketCode,
+        code: str,
+        instrument_type: InstrumentType,
+        board: InstrumentBoard,
+        name: str | None,
+        config: MarketSyncConfig,
+        *,
+        existing: _ExistingBars,
+        requested_ranges: Sequence[tuple[date, date]] | None = None,
+        abort_check: AbortCheck | None = None,
+        rate_gate: Any | None = None,
+    ) -> _FetchedTarget:
+        raise NotImplementedError
 
 
 class _OnlineBarsMixin(_OnlineMarketSyncBase):

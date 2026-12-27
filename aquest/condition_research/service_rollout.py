@@ -23,7 +23,7 @@ from .reporting import (
     _top_n_context,
 )
 from .samples import MiningSamples
-from .service_base import (
+from .service_reporting import (
     CancelCheck,
     OutcomeT,
     ProgressCallback,

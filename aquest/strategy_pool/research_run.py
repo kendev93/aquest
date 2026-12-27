@@ -45,7 +45,7 @@ from .replacement import (
     _research_change,
     _same_candidate,
 )
-from .research_base import _ResearchBase as _ResearchBase
+from .research_queue import _ResearchBase as _ResearchBase
 from .research_queue import _ResearchQueueMixin
 from .research_queue import _ResearchQueuePlan as _ResearchQueuePlan
 from .research_replacement import _ResearchReplacementMixin

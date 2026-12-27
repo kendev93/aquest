@@ -18,9 +18,9 @@ from aquest.strategy_pool.tracking_scheduler import TRACKING_OPERATION
 from aquest.strategy_pool.tracking_store import PoolTrackingStore
 
 from ._errors import store_guard
-from .strategy_pool_models import PoolJobRequest
-from .strategy_pool_shared import (
+from .strategy_pool_common import (
     JOB_DESCRIPTION,
+    PoolJobRequest,
     _job_backend,
     _job_store,
     _market_store,

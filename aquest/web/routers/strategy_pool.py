@@ -4,36 +4,36 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
+from .strategy_pool_common import (
+    DEFAULT_RESEARCH_BOARDS as DEFAULT_RESEARCH_BOARDS,
+)
+from .strategy_pool_common import (
+    MAX_CANDIDATE_BYTES as MAX_CANDIDATE_BYTES,
+)
+from .strategy_pool_common import (
+    VALID_RESEARCH_BOARDS as VALID_RESEARCH_BOARDS,
+)
+from .strategy_pool_common import (
+    FocusGroupMembershipRequest as FocusGroupMembershipRequest,
+)
+from .strategy_pool_common import (
+    FocusGroupNameRequest as FocusGroupNameRequest,
+)
+from .strategy_pool_common import (
+    FocusMemberRequest as FocusMemberRequest,
+)
+from .strategy_pool_common import (
+    PoolCandidateRequest as PoolCandidateRequest,
+)
+from .strategy_pool_common import (
+    PoolJobRequest as PoolJobRequest,
+)
+from .strategy_pool_common import (
+    ResearchSettingsRequest as ResearchSettingsRequest,
+)
 from .strategy_pool_entries import router as entries_router
 from .strategy_pool_focus import router as focus_router
 from .strategy_pool_jobs import router as jobs_router
-from .strategy_pool_models import (
-    DEFAULT_RESEARCH_BOARDS as DEFAULT_RESEARCH_BOARDS,
-)
-from .strategy_pool_models import (
-    MAX_CANDIDATE_BYTES as MAX_CANDIDATE_BYTES,
-)
-from .strategy_pool_models import (
-    VALID_RESEARCH_BOARDS as VALID_RESEARCH_BOARDS,
-)
-from .strategy_pool_models import (
-    FocusGroupMembershipRequest as FocusGroupMembershipRequest,
-)
-from .strategy_pool_models import (
-    FocusGroupNameRequest as FocusGroupNameRequest,
-)
-from .strategy_pool_models import (
-    FocusMemberRequest as FocusMemberRequest,
-)
-from .strategy_pool_models import (
-    PoolCandidateRequest as PoolCandidateRequest,
-)
-from .strategy_pool_models import (
-    PoolJobRequest as PoolJobRequest,
-)
-from .strategy_pool_models import (
-    ResearchSettingsRequest as ResearchSettingsRequest,
-)
 from .strategy_pool_versions import (
     POOL_CURVE_RANGE_LABELS as POOL_CURVE_RANGE_LABELS,
 )

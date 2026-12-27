@@ -7,7 +7,7 @@ from datetime import date
 from typing import cast
 
 from .store_base import MarketDataStoreError, _now, _timestamp_text
-from .store_indicator_cache_common import (
+from .store_indicator_cache_read import (
     _CHUNK_FINGERPRINT_MARKER,
     _IndicatorCacheStoreBase,
 )
