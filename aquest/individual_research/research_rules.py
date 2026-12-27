@@ -129,6 +129,54 @@ def _single_component_id(candidate: Mapping[str, object]) -> str | None:
     return f"value:{condition.left_value}"
 
 
+def _ranked_combo_components(
+    candidates: Sequence[dict[str, object]],
+    masks: Sequence[np.ndarray],
+    *,
+    candidate_limit: int,
+) -> list[tuple[dict[str, object], np.ndarray, str]]:
+    """按提升度排序并截取参与两两组合的组件列表。"""
+
+    component_limit = min(MAX_COMBINATION_COMPONENTS, max(2, candidate_limit * 2))
+    ranked_components = sorted(
+        zip(candidates, masks, strict=True),
+        key=lambda pair: (
+            -(_number(pair[0].get("lift")) or 0.0),
+            -_integer(pair[0].get("support_count")),
+            str(pair[0].get("display") or ""),
+        ),
+    )
+    components: list[tuple[dict[str, object], np.ndarray, str]] = []
+    per_component_count: dict[str, int] = {}
+    for candidate, mask in ranked_components:
+        component_id = _single_component_id(candidate)
+        if component_id is None:
+            continue
+        if per_component_count.get(component_id, 0) >= MAX_CANDIDATES_PER_COMPONENT:
+            continue
+        components.append((candidate, np.asarray(mask, dtype=bool), component_id))
+        per_component_count[component_id] = per_component_count.get(component_id, 0) + 1
+        if len(components) >= component_limit:
+            break
+    return components
+
+
+def _combo_matched_rows(
+    left_mask: np.ndarray,
+    right_mask: np.ndarray,
+    combine_mode: str,
+    group_codes: np.ndarray,
+) -> np.ndarray:
+    """返回组合命中行（每个分组只保留首个匹配样本）。"""
+
+    matched_mask = left_mask & right_mask if combine_mode == "all" else left_mask | right_mask
+    if not matched_mask.any():
+        return np.array([], dtype=np.int64)
+    matching_rows = np.flatnonzero(matched_mask)
+    _, first_positions = np.unique(group_codes[matching_rows], return_index=True)
+    return np.sort(matching_rows[first_positions])
+
+
 def _combine_condition_candidates(
     side: str,
     candidates: Sequence[dict[str, object]],
@@ -152,28 +200,7 @@ def _combine_condition_candidates(
     if not 0.0 < baseline_rate < 1.0:
         return []
 
-    component_limit = min(MAX_COMBINATION_COMPONENTS, max(2, candidate_limit * 2))
-    ranked_components = sorted(
-        zip(candidates, masks, strict=True),
-        key=lambda pair: (
-            -(_number(pair[0].get("lift")) or 0.0),
-            -_integer(pair[0].get("support_count")),
-            str(pair[0].get("display") or ""),
-        ),
-    )
-    components: list[tuple[dict[str, object], np.ndarray, str]] = []
-    per_component_count: dict[str, int] = {}
-    for candidate, mask in ranked_components:
-        component_id = _single_component_id(candidate)
-        if component_id is None:
-            continue
-        if per_component_count.get(component_id, 0) >= MAX_CANDIDATES_PER_COMPONENT:
-            continue
-        components.append((candidate, np.asarray(mask, dtype=bool), component_id))
-        per_component_count[component_id] = per_component_count.get(component_id, 0) + 1
-        if len(components) >= component_limit:
-            break
-
+    components = _ranked_combo_components(candidates, masks, candidate_limit=candidate_limit)
     combined: list[dict[str, object]] = []
     seen_signatures: set[str] = set()
     for (left, left_mask, left_component), (right, right_mask, right_component) in combinations(
@@ -186,14 +213,7 @@ def _combine_condition_candidates(
         if not isinstance(left_rule, RuleGroup) or not isinstance(right_rule, RuleGroup):
             continue
         for combine_mode in ("all", "any"):
-            matched_mask = (
-                left_mask & right_mask if combine_mode == "all" else left_mask | right_mask
-            )
-            if not matched_mask.any():
-                continue
-            matching_rows = np.flatnonzero(matched_mask)
-            _, first_positions = np.unique(group_codes[matching_rows], return_index=True)
-            matched_rows = np.sort(matching_rows[first_positions])
+            matched_rows = _combo_matched_rows(left_mask, right_mask, combine_mode, group_codes)
             support_count = int(matched_rows.size)
             if support_count < 5 or support_count >= int(nonempty_groups.sum()):
                 continue

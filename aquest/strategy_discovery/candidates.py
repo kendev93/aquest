@@ -302,6 +302,57 @@ def _build_random_risk_candidate(
     )
 
 
+def _random_rebalance_frequency(
+    generator: object,
+    base_config: Mapping[str, object],
+) -> _RebalanceFrequency:
+    """随机选取再平衡频率并归一化为合法枚举。"""
+
+    frequency_value = str(
+        _choice(
+            generator,
+            ("daily", "weekly", "monthly"),
+            base_config.get("rebalance_frequency", "daily"),
+        )
+    )
+    return cast(
+        _RebalanceFrequency,
+        frequency_value if frequency_value in {"daily", "weekly", "monthly"} else "daily",
+    )
+
+
+def _random_rank_order(generator: object) -> _RankOrder:
+    """随机选取排序方向并归一化为合法枚举。"""
+
+    rank_order_value = str(_choice(generator, ("asc", "desc"), "desc"))
+    return cast(
+        _RankOrder,
+        rank_order_value if rank_order_value in {"asc", "desc"} else "desc",
+    )
+
+
+def _random_candidate_complexity(
+    buy_rule: RuleGroup,
+    sell_rule: RuleGroup,
+    risk: Mapping[str, tuple[RiskMode, float | None, float | None, int]],
+) -> int:
+    """统计随机候选的信号、条件与风控参数复杂度。"""
+
+    return (
+        len(buy_rule.signals)
+        + len(buy_rule.conditions)
+        + len(buy_rule.required_conditions)
+        + len(sell_rule.signals)
+        + len(sell_rule.conditions)
+        + len(sell_rule.required_conditions)
+        + sum(
+            1
+            for prefix in ("take_profit", "stop_loss", "trailing_stop")
+            if risk[prefix][1] is not None or risk[prefix][2] is not None
+        )
+    )
+
+
 def build_random_candidate(
     request: DiscoveryRequest, rng: object | None = None
 ) -> StrategyCandidate:
@@ -318,17 +369,7 @@ def build_random_candidate(
     signals = request.signal_ids or catalog.signal_ids
     base_config = dict(request.base_config)
     max_positions = _as_int(base_config.get("max_positions", 5), 5)
-    frequency_value = str(
-        _choice(
-            generator,
-            ("daily", "weekly", "monthly"),
-            base_config.get("rebalance_frequency", "daily"),
-        )
-    )
-    rebalance_frequency = cast(
-        _RebalanceFrequency,
-        frequency_value if frequency_value in {"daily", "weekly", "monthly"} else "daily",
-    )
+    rebalance_frequency = _random_rebalance_frequency(generator, base_config)
     risk: dict[str, tuple[RiskMode, float | None, float | None, int]] = {}
     for prefix in ("take_profit", "stop_loss", "trailing_stop"):
         risk[prefix] = _risk_values(generator)
@@ -350,11 +391,7 @@ def build_random_candidate(
     stop_loss_mode, stop_loss_pct, stop_loss_atr, stop_loss_cooldown = risk["stop_loss"]
     trailing_mode, trailing_pct, trailing_atr, trailing_cooldown = risk["trailing_stop"]
     base_config["max_hold_days"] = _resolve_max_hold_days(base_config)
-    rank_order_value = str(_choice(generator, ("asc", "desc"), "desc"))
-    rank_order = cast(
-        _RankOrder,
-        rank_order_value if rank_order_value in {"asc", "desc"} else "desc",
-    )
+    rank_order = _random_rank_order(generator)
     # 排序值只能取可排序的那些。请求自带的 indicator_ids 常常连货币计价的输出一起
     # 送来，拿它们排序就等于按股价排序；指标也算在同一份复权序列上，高分红标的被
     # 整体抬高几十倍后，排出来的先后其实比的是累计分红，与强弱无关。
@@ -382,18 +419,6 @@ def build_random_candidate(
         trailing_stop_cooldown_days=trailing_cooldown,
         atr_period=_as_int(base_config.get("atr_period"), 14),
         base_config=base_config,
-        complexity=(
-            len(buy_rule.signals)
-            + len(buy_rule.conditions)
-            + len(buy_rule.required_conditions)
-            + len(sell_rule.signals)
-            + len(sell_rule.conditions)
-            + len(sell_rule.required_conditions)
-            + sum(
-                1
-                for prefix in ("take_profit", "stop_loss", "trailing_stop")
-                if risk[prefix][1] is not None or risk[prefix][2] is not None
-            )
-        ),
+        complexity=_random_candidate_complexity(buy_rule, sell_rule, risk),
     )
     return candidate

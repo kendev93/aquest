@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Any
@@ -45,6 +45,45 @@ from .online_provider import (
     _RateLimiter,
     _valid_empty_frame,
 )
+
+
+def _source_requests(
+    market: MarketCode,
+    code: str,
+    date_start: str,
+    date_end: str,
+    timeout: float,
+) -> tuple[tuple[str, str, dict[str, object]], ...]:
+    """构造按优先级排列的数据源请求参数。"""
+
+    # Tencent leads: East Money's day-kline endpoint is only intermittently
+    # reachable (measured 2026-09-20, see docs/archive/datasource-survey-2026-09-20.md
+    # section II) while Tencent's stayed up across every probe and carries
+    # `amount` plus full ETF history.  East Money stays as the fallback so a
+    # Tencent outage does not take the channel down entirely.
+    return (
+        (
+            "tencent",
+            "fetch_tencent_daily_history",
+            {
+                "market": market,
+                "code": code,
+                "start_date": date_start,
+                "end_date": date_end,
+                "timeout": timeout,
+            },
+        ),
+        (
+            "eastmoney",
+            "fetch_daily_history",
+            {
+                "symbol": code,
+                "start_date": date_start,
+                "end_date": date_end,
+                "timeout": timeout,
+            },
+        ),
+    )
 
 
 @dataclass(frozen=True)
@@ -280,6 +319,63 @@ class _OnlineBarsMixin(_OnlineMarketSyncBase):
             _combine_history_sources(history_sources),
         )
 
+    def _fetch_source_with_retries(
+        self,
+        module: OnlineModule,
+        source_name: str,
+        method_name: str,
+        kwargs: Mapping[str, object],
+        *,
+        abort_check: AbortCheck | None,
+        rate_gate: Any | None,
+    ) -> tuple[pd.DataFrame | None, int, list[str], bool, bool]:
+        """按重试策略请求单个数据源，返回（帧, 重试数, 错误, 无数据标记, 是否可用）。"""
+
+        method = getattr(module, method_name, None)
+        if not callable(method):
+            return None, 0, [], False, False
+        retries = 0
+        for attempt in range(_MAX_RETRIES + 1):
+            if abort_check is not None and abort_check():
+                raise MarketDataCancelledError("行情同步已取消")
+            if rate_gate is None:
+                self._rate_limiter.wait()
+            else:
+                rate_gate.wait(source_name)
+            try:
+                frame = method(**kwargs)
+                if not isinstance(frame, pd.DataFrame):
+                    raise OnlineDataError(f"{source_name} 响应不是 DataFrame")
+                if rate_gate is not None:
+                    rate_gate.report(success=True, provider=source_name)
+                if frame.empty:
+                    if _is_valid_no_data(frame):
+                        return None, retries, [], True, True
+                    return (
+                        None,
+                        retries,
+                        [f"{source_name}: 空日线响应没有明确的无数据标记"],
+                        False,
+                        True,
+                    )
+                return frame, retries, [], False, True
+            except OnlineDataError as exc:
+                if rate_gate is not None:
+                    rate_gate.report(success=False, provider=source_name)
+                return None, retries, [f"{source_name}: {exc}"], False, True
+            except Exception as exc:  # noqa: BLE001 - upstream errors are retriable
+                if rate_gate is not None:
+                    rate_gate.report(
+                        success=False,
+                        throttled=is_throttling_error(exc),
+                        provider=source_name,
+                    )
+                if attempt == _MAX_RETRIES:
+                    return None, retries, [f"{source_name}: {exc}"], False, True
+                retries += 1
+                self._sleep(_RETRY_BASE_SECONDS * (2**attempt))
+        return None, retries, [f"{source_name}: 重试耗尽"], False, True
+
     def _fetch_with_retries(
         self,
         module: OnlineModule,
@@ -294,80 +390,31 @@ class _OnlineBarsMixin(_OnlineMarketSyncBase):
     ) -> tuple[pd.DataFrame, int, str]:
         date_start = start_date.strftime("%Y%m%d")
         date_end = end_date.strftime("%Y%m%d")
-        # Tencent leads: East Money's day-kline endpoint is only intermittently
-        # reachable (measured 2026-09-20, see docs/archive/datasource-survey-2026-09-20.md
-        # section II) while Tencent's stayed up across every probe and carries
-        # `amount` plus full ETF history.  East Money stays as the fallback so a
-        # Tencent outage does not take the channel down entirely.
-        source_requests: tuple[tuple[str, str, dict[str, object]], ...] = (
-            (
-                "tencent",
-                "fetch_tencent_daily_history",
-                {
-                    "market": market,
-                    "code": code,
-                    "start_date": date_start,
-                    "end_date": date_end,
-                    "timeout": timeout,
-                },
-            ),
-            (
-                "eastmoney",
-                "fetch_daily_history",
-                {
-                    "symbol": code,
-                    "start_date": date_start,
-                    "end_date": date_end,
-                    "timeout": timeout,
-                },
-            ),
-        )
+        source_requests = _source_requests(market, code, date_start, date_end, timeout)
         errors: list[str] = []
         no_data_sources: list[str] = []
         available = False
         retries = 0
         for source_name, method_name, kwargs in source_requests:
-            method = getattr(module, method_name, None)
-            if not callable(method):
+            frame, source_retries, source_errors, no_data, source_available = (
+                self._fetch_source_with_retries(
+                    module,
+                    source_name,
+                    method_name,
+                    kwargs,
+                    abort_check=abort_check,
+                    rate_gate=rate_gate,
+                )
+            )
+            retries += source_retries
+            if not source_available:
                 continue
             available = True
-            for attempt in range(_MAX_RETRIES + 1):
-                if abort_check is not None and abort_check():
-                    raise MarketDataCancelledError("行情同步已取消")
-                if rate_gate is None:
-                    self._rate_limiter.wait()
-                else:
-                    rate_gate.wait(source_name)
-                try:
-                    frame = method(**kwargs)
-                    if not isinstance(frame, pd.DataFrame):
-                        raise OnlineDataError(f"{source_name} 响应不是 DataFrame")
-                    if rate_gate is not None:
-                        rate_gate.report(success=True, provider=source_name)
-                    if frame.empty:
-                        if _is_valid_no_data(frame):
-                            no_data_sources.append(source_name)
-                        else:
-                            errors.append(f"{source_name}: 空日线响应没有明确的无数据标记")
-                        break
-                    return frame, retries, source_name
-                except OnlineDataError as exc:
-                    if rate_gate is not None:
-                        rate_gate.report(success=False, provider=source_name)
-                    errors.append(f"{source_name}: {exc}")
-                    break
-                except Exception as exc:  # noqa: BLE001 - upstream errors are retriable
-                    if rate_gate is not None:
-                        rate_gate.report(
-                            success=False,
-                            throttled=is_throttling_error(exc),
-                            provider=source_name,
-                        )
-                    errors.append(f"{source_name}: {exc}")
-                    if attempt == _MAX_RETRIES:
-                        break
-                    retries += 1
-                    self._sleep(_RETRY_BASE_SECONDS * (2**attempt))
+            errors.extend(source_errors)
+            if frame is not None:
+                return frame, retries, source_name
+            if no_data:
+                no_data_sources.append(source_name)
         if not available:
             raise OnlineProviderError("在线行情未提供可用的股票日线接口")
         if errors:
