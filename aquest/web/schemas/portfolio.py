@@ -102,6 +102,14 @@ class PortfolioBacktestRequest(PortfolioRiskParameters):
     @model_validator(mode="after")
     def validate_portfolio_backtest(self) -> PortfolioBacktestRequest:
         validate_date_range_request(self.date_mode, self.start_date, self.end_date)
+        self._validate_signal_ids()
+        self._validate_single_security()
+        self._validate_condition_rules()
+        self._validate_scope_and_sizing()
+        self._validate_exit_rules()
+        return self
+
+    def _validate_signal_ids(self) -> None:
         signal_ids = list(self.selected_signals)
         if self.sell_signal is not None:
             signal_ids.append(self.sell_signal)
@@ -111,6 +119,8 @@ class PortfolioBacktestRequest(PortfolioRiskParameters):
             signal_ids.extend(self.sell_rule.signals)
         validate_formula_signals(self.formula_text, signal_ids, self.formula_parameters)
         validate_instrument_scope(self.universe, self.instrument_types, self.boards)
+
+    def _validate_single_security(self) -> None:
         if self.single_security_mode:
             if self.universe != "codes" or self.codes is None or len(self.codes) != 1:
                 raise ValueError("单股模式只能指定一只股票")
@@ -119,6 +129,8 @@ class PortfolioBacktestRequest(PortfolioRiskParameters):
             self.max_positions = 1
         elif self.ranking_value is None or not self.ranking_value.strip():
             raise ValueError("排序指标不能为空")
+
+    def _validate_condition_rules(self) -> None:
         conditions = [
             *(self.buy_rule.required_conditions if self.buy_rule is not None else []),
             *(self.buy_rule.conditions if self.buy_rule is not None else []),
@@ -153,6 +165,8 @@ class PortfolioBacktestRequest(PortfolioRiskParameters):
                 raise ValueError("minimum_matches 不能大于已选择条件数量")
         elif self.buy_rule is None and self.minimum_matches is not None:
             raise ValueError("all/any 模式不应设置 minimum_matches")
+
+    def _validate_scope_and_sizing(self) -> None:
         if self.universe == "custom" and not self.universe_file:
             raise ValueError("自定义股票范围必须设置 universe_file")
         if self.universe == "codes":
@@ -176,6 +190,8 @@ class PortfolioBacktestRequest(PortfolioRiskParameters):
         if self.start_date is not None and self.end_date is not None:
             if self.start_date > self.end_date:
                 raise ValueError("回测开始日期不能晚于结束日期")
+
+    def _validate_exit_rules(self) -> None:
         for prefix in ("take_profit", "stop_loss", "trailing_stop"):
             mode = getattr(self, f"{prefix}_mode")
             multiplier = getattr(self, f"{prefix}_atr_multiplier")
@@ -215,7 +231,6 @@ class PortfolioBacktestRequest(PortfolioRiskParameters):
             and self.compare_left_value is None
         ):
             raise ValueError("至少需要设置一个卖出规则")
-        return self
 
     def to_config(self) -> PortfolioBacktestConfig:
         return PortfolioBacktestConfig(

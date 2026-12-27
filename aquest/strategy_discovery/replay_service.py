@@ -110,22 +110,8 @@ class StrategyReplayService:
             for name in ("read_many_stocks", "count_many_stocks")
         )
 
-    def run(
-        self,
-        experiment: Mapping[str, object],
-        leaderboard: ReplayLeaderboard,
-        *,
-        progress_callback: ReplayProgressCallback | None = None,
-        abort_check: Callable[[], bool] | None = None,
-    ) -> dict[str, object]:
-        if leaderboard not in {"sharpe", "return"}:
-            raise ValueError("策略复核榜单类型无效")
-        experiment_id = str(experiment.get("history_id") or experiment.get("experiment_id") or "")
-        if not experiment_id:
-            raise ValueError("策略复核缺少实验 ID")
-        source_candidates = _leaderboard_candidates(experiment, leaderboard)
-        if not source_candidates:
-            raise ValueError("该榜单没有可用于全量复核的策略候选")
+    def _replay_window_bounds(self, experiment: Mapping[str, object]) -> tuple[date, date]:
+        """解析复核区间：优先用实验起始日，缺失时回退到本地行情首日。"""
 
         status_reader = getattr(self._market_data_adapter, "status", None)
         store_status = status_reader() if callable(status_reader) else self._store.status()
@@ -137,62 +123,70 @@ class StrategyReplayService:
             raise ValueError("本地行情数据库没有可用于全量复核的已完成日线")
         if data_start > data_end:
             raise ValueError("全量复核开始日期晚于本地最新行情日")
+        return data_start, data_end
 
-        full_configs = tuple(
-            _full_candidate_config(candidate, data_start, data_end)
-            for candidate in source_candidates
-        )
-        total_work = len(full_configs) + 1
-        replay_request = _replay_discovery_request(experiment, data_start, data_end)
-        raw_results: list[Mapping[str, object]]
-        if self._parallel_enabled:
-            raw_results = self._run_parallel(
-                full_configs,
-                replay_request,
+    def _run_sequential(
+        self,
+        full_configs: Sequence[dict[str, object]],
+        total_work: int,
+        *,
+        progress_callback: ReplayProgressCallback | None,
+        abort_check: Callable[[], bool] | None,
+    ) -> list[Mapping[str, object]]:
+        """串行逐个复核候选并上报进度。"""
+
+        if progress_callback is not None:
+            progress_callback(
+                1,
                 total_work,
-                progress_callback=progress_callback,
-                abort_check=abort_check,
+                "snapshot_ready",
+                {
+                    "overall_progress": 1 / total_work,
+                    "phase_current": 0,
+                    "phase_total": len(full_configs),
+                    "phase_label": "开始全量复核",
+                },
             )
-        else:
+        raw_results: list[Mapping[str, object]] = []
+        for index, config_payload in enumerate(full_configs, start=1):
+            if abort_check is not None and abort_check():
+                raise RuntimeError("策略复核已取消")
+            try:
+                config = PortfolioBacktestRequest.model_validate(config_payload).to_config()
+                raw_report = self._portfolio_service.run(config)
+                report = (
+                    raw_report.to_dict()
+                    if isinstance(raw_report, PortfolioBacktestReport)
+                    else dict(raw_report)
+                )
+            except Exception as exc:  # noqa: BLE001 - isolate one candidate
+                report = _error_report(str(exc))
+            raw_results.append(report)
             if progress_callback is not None:
                 progress_callback(
-                    1,
+                    index + 1,
                     total_work,
-                    "snapshot_ready",
+                    "replaying",
                     {
-                        "overall_progress": 1 / total_work,
-                        "phase_current": 0,
+                        "overall_progress": (index + 1) / total_work,
+                        "phase_current": index,
                         "phase_total": len(full_configs),
-                        "phase_label": "开始全量复核",
+                        "phase_label": f"全量复核 {index}/{len(full_configs)}",
                     },
                 )
-            raw_results = []
-            for index, config_payload in enumerate(full_configs, start=1):
-                if abort_check is not None and abort_check():
-                    raise RuntimeError("策略复核已取消")
-                try:
-                    config = PortfolioBacktestRequest.model_validate(config_payload).to_config()
-                    raw_report = self._portfolio_service.run(config)
-                    report = (
-                        raw_report.to_dict()
-                        if isinstance(raw_report, PortfolioBacktestReport)
-                        else dict(raw_report)
-                    )
-                except Exception as exc:  # noqa: BLE001 - isolate one candidate
-                    report = _error_report(str(exc))
-                raw_results.append(report)
-                if progress_callback is not None:
-                    progress_callback(
-                        index + 1,
-                        total_work,
-                        "replaying",
-                        {
-                            "overall_progress": (index + 1) / total_work,
-                            "phase_current": index,
-                            "phase_total": len(full_configs),
-                            "phase_label": f"全量复核 {index}/{len(full_configs)}",
-                        },
-                    )
+        return raw_results
+
+    @staticmethod
+    def _assemble_replay_result(
+        experiment: Mapping[str, object],
+        leaderboard: ReplayLeaderboard,
+        experiment_id: str,
+        source_candidates: Sequence[Mapping[str, object]],
+        raw_results: Sequence[Mapping[str, object]],
+        data_start: date,
+        data_end: date,
+    ) -> dict[str, object]:
+        """汇总候选复核结果并组装最终返回结构。"""
 
         candidates: list[StrategyReplayCandidate] = []
         diagnostics: dict[str, str] = {}
@@ -227,6 +221,55 @@ class StrategyReplayService:
             diagnostics=diagnostics,
         )
         return result.to_dict()
+
+    def run(
+        self,
+        experiment: Mapping[str, object],
+        leaderboard: ReplayLeaderboard,
+        *,
+        progress_callback: ReplayProgressCallback | None = None,
+        abort_check: Callable[[], bool] | None = None,
+    ) -> dict[str, object]:
+        if leaderboard not in {"sharpe", "return"}:
+            raise ValueError("策略复核榜单类型无效")
+        experiment_id = str(experiment.get("history_id") or experiment.get("experiment_id") or "")
+        if not experiment_id:
+            raise ValueError("策略复核缺少实验 ID")
+        source_candidates = _leaderboard_candidates(experiment, leaderboard)
+        if not source_candidates:
+            raise ValueError("该榜单没有可用于全量复核的策略候选")
+        data_start, data_end = self._replay_window_bounds(experiment)
+        full_configs = tuple(
+            _full_candidate_config(candidate, data_start, data_end)
+            for candidate in source_candidates
+        )
+        total_work = len(full_configs) + 1
+        replay_request = _replay_discovery_request(experiment, data_start, data_end)
+        raw_results: list[Mapping[str, object]]
+        if self._parallel_enabled:
+            raw_results = self._run_parallel(
+                full_configs,
+                replay_request,
+                total_work,
+                progress_callback=progress_callback,
+                abort_check=abort_check,
+            )
+        else:
+            raw_results = self._run_sequential(
+                full_configs,
+                total_work,
+                progress_callback=progress_callback,
+                abort_check=abort_check,
+            )
+        return self._assemble_replay_result(
+            experiment,
+            leaderboard,
+            experiment_id,
+            source_candidates,
+            raw_results,
+            data_start,
+            data_end,
+        )
 
     def _run_parallel(
         self,

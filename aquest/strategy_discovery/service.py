@@ -251,6 +251,144 @@ class StrategyDiscoveryService(_DiscoveryEvaluationMixin):
             abort_check=abort_check,
         )
 
+    def _snapshot_progress_reporter(
+        self,
+        progress_callback: ProgressCallback | None,
+        request: DiscoveryRequest,
+        started: float,
+    ) -> Callable[[int, int], None] | None:
+        """构造快照准备阶段的进度回调。"""
+
+        if progress_callback is None:
+            return None
+        estimated_total = _progress_plan(request)[2]
+
+        def report_snapshot_progress(current: int, total: int) -> None:
+            progress_callback(
+                current,
+                total,
+                "preparing_snapshot",
+                {
+                    "overall_progress": 0.0,
+                    "phase_current": current,
+                    "phase_total": total,
+                    "phase_label": "准备行情和指标快照",
+                    "estimated_total_evaluations": estimated_total,
+                    "completed_work_units": 0.0,
+                    "elapsed_seconds": max(0.0, time.monotonic() - started),
+                    "throughput_per_second": 0.0,
+                    "estimated_seconds_remaining": None,
+                },
+            )
+
+        report_snapshot_progress(0, 1)
+        return report_snapshot_progress
+
+    def _report_snapshot_ready(
+        self,
+        progress_callback: ProgressCallback | None,
+        request: DiscoveryRequest,
+        *,
+        started: float,
+        snapshot_build_seconds: float,
+        snapshot_metadata: Mapping[str, object],
+    ) -> None:
+        """快照准备完成后上报一次就绪进度。"""
+
+        if progress_callback is None:
+            return
+        progress_callback(
+            1,
+            1,
+            "snapshot_ready",
+            {
+                "overall_progress": 0.0,
+                "phase_current": 1,
+                "phase_total": 1,
+                "phase_label": (
+                    "快照已准备，等待可用计算资源"
+                    if self._evaluation_worker_budget is not None
+                    else "快照已准备，开始寻优"
+                ),
+                "estimated_total_evaluations": _progress_plan(request)[2],
+                "completed_work_units": 0.0,
+                "elapsed_seconds": max(0.0, time.monotonic() - started),
+                "throughput_per_second": 0.0,
+                "estimated_seconds_remaining": None,
+                "snapshot_build_seconds": snapshot_build_seconds,
+                "snapshot_cache_hit": snapshot_metadata.get("snapshot_cache_hit", False),
+            },
+        )
+
+    def _run_with_snapshot(
+        self,
+        request: DiscoveryRequest,
+        *,
+        progress_callback: ProgressCallback | None,
+        abort_check: Callable[[], bool] | None,
+        started: float,
+        pool: _RiskEvaluationPool | None,
+        candidate_builder: Callable[[DiscoveryRequest, object], StrategyCandidate],
+        result_metadata: Mapping[str, object] | None,
+        expected_data_fingerprint: str | None,
+    ) -> dict[str, object]:
+        """并行模式下构建行情快照并在快照内执行搜索。"""
+
+        report_snapshot_progress = self._snapshot_progress_reporter(
+            progress_callback, request, started
+        )
+        snapshot_started = time.monotonic()
+        with build_discovery_snapshot(
+            self._store,
+            request,
+            adapter=self._market_data_adapter,
+            progress_callback=report_snapshot_progress,
+            abort_check=abort_check,
+            persist_indicator_cache=self._persist_indicator_cache,
+            cache=self._discovery_snapshot_cache,
+            before_snapshot_replace=pool.close if pool is not None else None,
+        ) as snapshot:
+            snapshot_build_seconds = max(0.0, time.monotonic() - snapshot_started)
+            snapshot_metadata = dict(snapshot.build_metadata)
+            self._report_snapshot_ready(
+                progress_callback,
+                request,
+                started=started,
+                snapshot_build_seconds=snapshot_build_seconds,
+                snapshot_metadata=snapshot_metadata,
+            )
+            with self._snapshot_evaluation_executor(
+                str(snapshot.root), pool, abort_check=abort_check
+            ) as evaluation_executor:
+                return self._run_impl(
+                    request,
+                    progress_callback=progress_callback,
+                    abort_check=abort_check,
+                    evaluation_executor=evaluation_executor,
+                    started=started,
+                    snapshot_build_seconds=snapshot_build_seconds,
+                    snapshot_metadata=snapshot_metadata,
+                    candidate_builder=candidate_builder,
+                    result_metadata=result_metadata,
+                    expected_data_fingerprint=expected_data_fingerprint,
+                )
+
+    @staticmethod
+    def _apply_risk_only_metadata(result: dict[str, object], request: DiscoveryRequest) -> None:
+        """风控寻优结果补充模式标记、配置指纹与训练指标。"""
+
+        result["mode"] = "risk_optimization"
+        result["configuration_fingerprint"] = hashlib.sha256(
+            json.dumps(
+                dict(request.base_config),
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+                default=str,
+            ).encode("utf-8")
+        ).hexdigest()
+        _expose_training_metrics(result)
+
     def run(
         self,
         request: DiscoveryRequest,
@@ -268,82 +406,16 @@ class StrategyDiscoveryService(_DiscoveryEvaluationMixin):
         pool = self._risk_evaluation_pool.get() if request.candidate_mode == "risk_only" else None
         if self._parallel_enabled:
             self._assert_local_data(request)
-            report_snapshot_progress: Callable[[int, int], None] | None = None
-            if progress_callback is not None:
-                estimated_total = _progress_plan(request)[2]
-
-                def report_snapshot_progress(current: int, total: int) -> None:
-                    progress_callback(
-                        current,
-                        total,
-                        "preparing_snapshot",
-                        {
-                            "overall_progress": 0.0,
-                            "phase_current": current,
-                            "phase_total": total,
-                            "phase_label": "准备行情和指标快照",
-                            "estimated_total_evaluations": estimated_total,
-                            "completed_work_units": 0.0,
-                            "elapsed_seconds": max(0.0, time.monotonic() - started),
-                            "throughput_per_second": 0.0,
-                            "estimated_seconds_remaining": None,
-                        },
-                    )
-
-                report_snapshot_progress(0, 1)
-            snapshot_started = time.monotonic()
-            with build_discovery_snapshot(
-                self._store,
+            result = self._run_with_snapshot(
                 request,
-                adapter=self._market_data_adapter,
-                progress_callback=report_snapshot_progress,
+                progress_callback=progress_callback,
                 abort_check=abort_check,
-                persist_indicator_cache=self._persist_indicator_cache,
-                cache=self._discovery_snapshot_cache,
-                before_snapshot_replace=pool.close if pool is not None else None,
-            ) as snapshot:
-                snapshot_build_seconds = max(0.0, time.monotonic() - snapshot_started)
-                snapshot_metadata = dict(snapshot.build_metadata)
-                if progress_callback is not None:
-                    progress_callback(
-                        1,
-                        1,
-                        "snapshot_ready",
-                        {
-                            "overall_progress": 0.0,
-                            "phase_current": 1,
-                            "phase_total": 1,
-                            "phase_label": (
-                                "快照已准备，等待可用计算资源"
-                                if self._evaluation_worker_budget is not None
-                                else "快照已准备，开始寻优"
-                            ),
-                            "estimated_total_evaluations": _progress_plan(request)[2],
-                            "completed_work_units": 0.0,
-                            "elapsed_seconds": max(0.0, time.monotonic() - started),
-                            "throughput_per_second": 0.0,
-                            "estimated_seconds_remaining": None,
-                            "snapshot_build_seconds": snapshot_build_seconds,
-                            "snapshot_cache_hit": snapshot_metadata.get(
-                                "snapshot_cache_hit", False
-                            ),
-                        },
-                    )
-                with self._snapshot_evaluation_executor(
-                    str(snapshot.root), pool, abort_check=abort_check
-                ) as evaluation_executor:
-                    result = self._run_impl(
-                        request,
-                        progress_callback=progress_callback,
-                        abort_check=abort_check,
-                        evaluation_executor=evaluation_executor,
-                        started=started,
-                        snapshot_build_seconds=snapshot_build_seconds,
-                        snapshot_metadata=snapshot_metadata,
-                        candidate_builder=candidate_builder,
-                        result_metadata=result_metadata,
-                        expected_data_fingerprint=expected_data_fingerprint,
-                    )
+                started=started,
+                pool=pool,
+                candidate_builder=candidate_builder,
+                result_metadata=result_metadata,
+                expected_data_fingerprint=expected_data_fingerprint,
+            )
         else:
             with self._evaluation_executor() as evaluation_executor:
                 result = self._run_impl(
@@ -358,17 +430,7 @@ class StrategyDiscoveryService(_DiscoveryEvaluationMixin):
                     expected_data_fingerprint=expected_data_fingerprint,
                 )
         if request.candidate_mode == "risk_only":
-            result["mode"] = "risk_optimization"
-            result["configuration_fingerprint"] = hashlib.sha256(
-                json.dumps(
-                    dict(request.base_config),
-                    ensure_ascii=False,
-                    sort_keys=True,
-                    separators=(",", ":"),
-                    default=str,
-                ).encode("utf-8")
-            ).hexdigest()
-            _expose_training_metrics(result)
+            self._apply_risk_only_metadata(result, request)
         return result
 
     def refine(
