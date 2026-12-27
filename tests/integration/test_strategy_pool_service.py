@@ -1269,7 +1269,7 @@ def test_full_reselection_skips_fresh_no_strategy_and_reruns_stale_ones(
     assert pool_store.get("SH", "600000")["status"] == "no_strategy"
 
     # 重查窗口归零（模拟时间流逝到下一个周期）：同一只票重新进入队列。
-    monkeypatch.setattr("aquest.strategy_pool.service.no_strategy_recheck_days", lambda: 0)
+    monkeypatch.setattr("aquest.strategy_pool.research_run.no_strategy_recheck_days", lambda: 0)
     third = service.run(
         {"mode": "full", "risk_trials": 1_000, "horizon": 5},
         job_id="no-strategy-third",
@@ -1488,7 +1488,7 @@ def test_full_pool_research_runs_tickers_concurrently_when_memory_allows(
     store.replace_local_bars("SZ", "000001", "stock", _bars("2020-01-11", 50))
     adapter = StoreMarketDataAdapter(store)
     barrier = Barrier(2, timeout=5)
-    monkeypatch.setattr("aquest.strategy_pool.service.POOL_RAMP_INTERVAL_SECONDS", 0.0)
+    monkeypatch.setattr("aquest.strategy_pool.research_run.POOL_RAMP_INTERVAL_SECONDS", 0.0)
 
     class ConcurrentFake:
         def run(self, config, progress_callback=None, abort_check=None):
@@ -1514,11 +1514,11 @@ def test_full_pool_research_runs_tickers_concurrently_when_memory_allows(
             }
 
     monkeypatch.setattr(
-        "aquest.strategy_pool.service.memory_status",
+        "aquest.strategy_pool.research_run.memory_status",
         lambda: MemoryStatus(total_bytes=8 * GiB, available_bytes=8 * GiB, source="test"),
     )
-    monkeypatch.setattr("aquest.strategy_pool.service.visible_cpu_count", lambda: 4)
-    monkeypatch.setattr("aquest.strategy_pool.service.get_cpu_load_average_1m", lambda: 0.0)
+    monkeypatch.setattr("aquest.strategy_pool.research_run.visible_cpu_count", lambda: 4)
+    monkeypatch.setattr("aquest.strategy_pool.research_run.get_cpu_load_average_1m", lambda: 0.0)
     saved: list[dict[str, object]] = []
     service = MarketStrategyPoolService(
         store=store,
@@ -1631,7 +1631,7 @@ def test_pool_research_retries_a_symbol_while_the_market_db_is_busy(tmp_path, mo
         pool_store=pool_store,
     )
     pauses: list[float] = []
-    monkeypatch.setattr(pool_service.time, "sleep", pauses.append)
+    monkeypatch.setattr("aquest.strategy_pool.research_run.time.sleep", pauses.append)
 
     result = service.run(
         {"mode": "full", "risk_trials": 3_000, "horizon": 5},
@@ -1661,7 +1661,7 @@ def test_pool_research_reports_contention_after_exhausting_retries(tmp_path, mon
         pool_store=pool_store,
     )
     pauses: list[float] = []
-    monkeypatch.setattr(pool_service.time, "sleep", pauses.append)
+    monkeypatch.setattr("aquest.strategy_pool.research_run.time.sleep", pauses.append)
 
     result = service.run(
         {"mode": "full", "risk_trials": 3_000, "horizon": 5},

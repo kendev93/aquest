@@ -14,8 +14,8 @@ def test_pool_progress_coalesces_updates_to_reduce_job_store_writes(monkeypatch)
         ),
         maximum_workers=4,
     )
-    monkeypatch.setattr("aquest.strategy_pool.service.time.monotonic", lambda: timestamp)
-    monkeypatch.setattr("aquest.strategy_pool.service.time.time", lambda: 1_790_000_000.0)
+    monkeypatch.setattr("aquest.strategy_pool.progress.time.monotonic", lambda: timestamp)
+    monkeypatch.setattr("aquest.strategy_pool.progress.time.time", lambda: 1_790_000_000.0)
 
     coordinator.ticker_progress(1, "SH:600000", 0.2, "search", "first", name="浦发银行")
     timestamp = 11.0
@@ -43,7 +43,7 @@ def test_ticker_start_time_is_preserved_across_research_phases(monkeypatch) -> N
 
     now = 1_790_000_000.0
     emitted = []
-    monkeypatch.setattr("aquest.strategy_pool.service.time.time", lambda: now)
+    monkeypatch.setattr("aquest.strategy_pool.progress.time.time", lambda: now)
     progress = _TickerProgress(
         index=1,
         total=1,
@@ -65,7 +65,7 @@ def test_ticker_start_time_is_preserved_across_research_phases(monkeypatch) -> N
 def test_concurrent_stocks_report_independent_start_times(monkeypatch) -> None:
     emitted = []
     monotonic = 10.0
-    monkeypatch.setattr("aquest.strategy_pool.service.time.monotonic", lambda: monotonic)
+    monkeypatch.setattr("aquest.strategy_pool.progress.time.monotonic", lambda: monotonic)
     coordinator = _PoolProgressCoordinator(
         total_symbols=2,
         total_work=2,
