@@ -3,45 +3,90 @@
 from __future__ import annotations
 
 import hashlib
-import importlib.metadata
 import importlib.util
 import json
-import math
 import multiprocessing
-import os
-import pickle
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
-from dataclasses import dataclass, field, replace
-from datetime import date, timedelta
-from typing import Protocol, cast
+from dataclasses import replace
+from typing import cast
 
 from aquest.indicators.cache import IndicatorCache
-from aquest.individual_research.search_policy import FULL_LIMIT, MEDIUM_LIMIT
 from aquest.market_data.adapter import MarketDataAdapter, StoreMarketDataAdapter
 from aquest.market_data.models import InstrumentBoard, InstrumentType
 from aquest.market_data.store import MarketDataStore
-from aquest.portfolio_backtest.models import (
-    PortfolioBacktestConfig,
-    PortfolioBacktestReport,
-)
-from aquest.portfolio_backtest.service import (
-    PortfolioBacktestService,
-    SimulationCheckpoint,
-)
+from aquest.portfolio_backtest.models import PortfolioBacktestConfig
+from aquest.portfolio_backtest.service import PortfolioBacktestService
 from aquest.screening.jobs import TaskCancelledError
-from aquest.web.schemas import PortfolioBacktestRequest
-from aquest.web.schemas.portfolio import PortfolioRiskParameters
 
 from .candidates import build_random_candidate
 from .catalog import default_indicator_catalog
+from .discovery_evaluation import (
+    _RISK_PARAMETER_FIELDS as _RISK_PARAMETER_FIELDS,
+)
+from .discovery_evaluation import (
+    PortfolioServiceLike as PortfolioServiceLike,
+)
+from .discovery_evaluation import (
+    _DiscoveryEvaluationMixin,
+)
+from .discovery_support import (
+    _executed_orders as _executed_orders,
+)
+from .discovery_support import (
+    _expose_training_metrics as _expose_training_metrics,
+)
+from .discovery_support import (
+    _fallback_enabled as _fallback_enabled,
+)
+from .discovery_support import (
+    _fidelity_end as _fidelity_end,
+)
+from .discovery_support import (
+    _find_parent_candidate as _find_parent_candidate,
+)
+from .discovery_support import (
+    _number as _number,
+)
+from .discovery_support import (
+    _package_version as _package_version,
+)
+from .discovery_support import (
+    _partial_candidates as _partial_candidates,
+)
+from .discovery_support import (
+    _progress_metadata as _progress_metadata,
+)
+from .discovery_support import (
+    _progress_plan as _progress_plan,
+)
+from .discovery_support import (
+    _stage_duration as _stage_duration,
+)
+from .discovery_support import (
+    _string_tuple as _string_tuple,
+)
+from .discovery_support import (
+    _turnover as _turnover,
+)
+from .discovery_support import (
+    _validate_expected_fingerprint as _validate_expected_fingerprint,
+)
+from .discovery_worker import (
+    _evaluate_candidate_process as _evaluate_candidate_process,
+)
+from .discovery_worker import (
+    _init_discovery_worker as _init_discovery_worker,
+)
+from .discovery_worker import (
+    _RiskEvaluationPool as _RiskEvaluationPool,
+)
 from .evaluation import run_validation_pipeline
 from .evaluation_budget import EvaluationWorkerBudget
-from .fingerprints import trade_fingerprint
 from .models import DiscoveryRequest, StrategyCandidate
 from .refinement import (
     RefinementRadius,
@@ -63,87 +108,10 @@ from .snapshot import (
     build_discovery_snapshot,
 )
 
-_RISK_PARAMETER_FIELDS = frozenset(PortfolioRiskParameters.model_fields)
-
 ProgressCallback = Callable[[int, int, str, Mapping[str, object]], None]
 
-_WORKER_DISCOVERY_SERVICE: StrategyDiscoveryService | None = None
 
-
-def _init_discovery_worker(
-    database_path: str,
-    snapshot_path: str | None = None,
-) -> None:
-    global _WORKER_DISCOVERY_SERVICE
-    # 这里为每个 worker 独立创建只读存储会话，避免与主进程写事务互相等待，而
-    # backend 的池表读写只能以读写模式打开（同锁语义实验见
-    # docs/research-performance-log.md）。逐候选的查询已经由「公司行动按批次刷新」
-    # 消掉，剩下的是每批一次开合，让出的窗口正是 backend 写进度用的。
-    worker_store = MarketDataStore(database_path, read_only=True)
-    market_adapter = StoreMarketDataAdapter(worker_store)
-    worker_portfolio = PortfolioBacktestService(
-        adapter=market_adapter,
-        indicator_cache=IndicatorCache(),
-    )
-    _WORKER_DISCOVERY_SERVICE = StrategyDiscoveryService(
-        portfolio_service=worker_portfolio,
-        store=worker_store,
-        market_data_adapter=market_adapter,
-        discovery_snapshot=(DiscoverySnapshot(snapshot_path) if snapshot_path else None),
-    )
-
-
-def _evaluate_candidate_process(
-    job: tuple[object, ...],
-) -> Mapping[str, object]:
-    # 旧版本在 database_path 之后还带一个外部共享行情库路径。那一整套共享
-    # 行情集成已经移除，这里容忍历史元组形状并丢掉多余的字段。
-    if len(job) == 7:
-        job = (*job[:5], job[6])
-    candidate, request, stage, fidelity, database_path, checkpoint = cast(
-        tuple[
-            StrategyCandidate,
-            DiscoveryRequest,
-            str,
-            str | None,
-            str,
-            Mapping[str, object] | None,
-        ],
-        job,
-    )
-    if _WORKER_DISCOVERY_SERVICE is None:
-        _init_discovery_worker(database_path)
-    assert _WORKER_DISCOVERY_SERVICE is not None
-    split = "search" if stage in {"coarse", "medium", "full"} else stage
-    return _WORKER_DISCOVERY_SERVICE._evaluate_candidate(
-        candidate,
-        request,
-        split,
-        fidelity=fidelity,
-        checkpoint=checkpoint,
-    )
-
-
-class PortfolioServiceLike(Protocol):
-    def run(
-        self, config: PortfolioBacktestConfig
-    ) -> PortfolioBacktestReport | dict[str, object]: ...
-
-
-@dataclass
-class _RiskEvaluationPool:
-    requested_workers: int
-    resources: ExitStack = field(default_factory=ExitStack)
-    snapshot_path: str | None = None
-    executor: ProcessPoolExecutor | None = None
-
-    def close(self) -> None:
-        self.executor = None
-        self.snapshot_path = None
-        self.resources.close()
-
-
-class StrategyDiscoveryService:
+class StrategyDiscoveryService(_DiscoveryEvaluationMixin):
     """Run bounded strategy discovery against local market data."""
 
     def __init__(
@@ -895,408 +863,3 @@ class StrategyDiscoveryService:
             result.update(dict(result_metadata))
         result["duration_seconds"] = max(0.0, time.monotonic() - started)
         return result
-
-    def _candidate_config(
-        self, payload: dict[str, object], *, reuse_risk_template: bool
-    ) -> PortfolioBacktestConfig:
-        if not reuse_risk_template:
-            return PortfolioBacktestRequest.model_validate(payload).to_config()
-
-        try:
-            # Preserve input types in the key rather than letting JSON coerce mapping keys.
-            fixed_key = pickle.dumps(
-                {k: v for k, v in payload.items() if k not in _RISK_PARAMETER_FIELDS},
-                protocol=pickle.HIGHEST_PROTOCOL,
-            )
-        except (pickle.PickleError, TypeError, ValueError):
-            return PortfolioBacktestRequest.model_validate(payload).to_config()
-
-        template = self._risk_config_template
-        if template is not None and template[0] == fixed_key:
-            try:
-                risk = PortfolioRiskParameters.model_validate(
-                    {k: v for k, v in payload.items() if k in _RISK_PARAMETER_FIELDS}
-                )
-                # The dataclass still enforces the relationships between risk fields.
-                return replace(template[1], **risk.model_dump())
-            except ValueError:
-                # Preserve the full request's validation and error contract.
-                pass
-
-        config = PortfolioBacktestRequest.model_validate(payload).to_config()
-        # With an independent sell rule, changing risk cannot remove the last exit.
-        if config.sell_rule is not None:
-            self._risk_config_template = fixed_key, config
-        return config
-
-    def _evaluate_candidate(
-        self,
-        candidate: StrategyCandidate,
-        request: DiscoveryRequest,
-        split: str,
-        *,
-        fidelity: str | None = None,
-        checkpoint: Mapping[str, object] | SimulationCheckpoint | None = None,
-        data_fingerprint_holder: list[str] | None = None,
-    ) -> Mapping[str, object]:
-        split_config = request.splits.get(split)
-        if not split_config:
-            return {"error": f"缺少 {split} 时间区间", "annual_return": float("nan")}
-        start_text = str(split_config.get("start_date") or "")
-        end_text = str(split_config.get("end_date") or "")
-        if split == "search" and fidelity in {"coarse", "medium"}:
-            end_text = _fidelity_end(start_text, end_text, fidelity)
-        payload = candidate.to_config()
-        payload["start_date"] = start_text
-        payload["end_date"] = end_text
-        checkpoint_value: SimulationCheckpoint | None = None
-        checkpoint_resume_attempted = checkpoint is not None
-        checkpoint_fallback = False
-        try:
-            if isinstance(checkpoint, Mapping):
-                checkpoint_value = SimulationCheckpoint.from_dict(checkpoint)
-            elif isinstance(checkpoint, SimulationCheckpoint):
-                checkpoint_value = checkpoint
-        except Exception:
-            checkpoint_fallback = checkpoint_resume_attempted
-        captured_checkpoint: SimulationCheckpoint | None = None
-        try:
-            config = self._candidate_config(
-                payload,
-                reuse_risk_template=(
-                    request.candidate_mode == "risk_only" and candidate.preserve_base_config
-                ),
-            )
-            report: PortfolioBacktestReport | dict[str, object]
-            if self._discovery_snapshot is not None and isinstance(
-                self._portfolio_service, PortfolioBacktestService
-            ):
-                reuse_candidate_contexts = request.candidate_mode == "risk_only"
-                contexts = self._discovery_snapshot.contexts_for_config(
-                    config,
-                    reuse_candidate_contexts=reuse_candidate_contexts,
-                )
-
-                def capture_checkpoint(value: SimulationCheckpoint) -> None:
-                    nonlocal captured_checkpoint
-                    captured_checkpoint = value
-
-                try:
-                    report = self._portfolio_service.run_prepared_metrics(
-                        config,
-                        contexts,
-                        total_candidates=self._discovery_snapshot.total_candidates,
-                        checkpoint=checkpoint_value,
-                        precompute_ranked_candidates=reuse_candidate_contexts,
-                        checkpoint_callback=(
-                            capture_checkpoint if fidelity in {"coarse", "medium", "full"} else None
-                        ),
-                    )
-                except Exception:
-                    if checkpoint_value is None:
-                        raise
-                    checkpoint_fallback = True
-                    captured_checkpoint = None
-                    report = self._portfolio_service.run_prepared_metrics(
-                        config,
-                        contexts,
-                        total_candidates=self._discovery_snapshot.total_candidates,
-                        checkpoint=None,
-                        precompute_ranked_candidates=reuse_candidate_contexts,
-                        checkpoint_callback=(
-                            capture_checkpoint if fidelity in {"coarse", "medium", "full"} else None
-                        ),
-                    )
-            else:
-                report = self._portfolio_service.run(config)
-        except Exception as exc:  # noqa: BLE001 - isolate one candidate
-            return {
-                "error": str(exc),
-                "annual_return": float("nan"),
-                "total_return": float("nan"),
-                "sharpe": float("nan"),
-                "total_trades": 0,
-            }
-        if isinstance(report, dict):
-            performance_value = report.get("performance")
-            performance: Mapping[str, object] = (
-                performance_value if isinstance(performance_value, Mapping) else report
-            )
-            data_fingerprint = str(report.get("data_fingerprint") or "")
-        elif isinstance(report, PortfolioBacktestReport):
-            performance = report.performance
-            data_fingerprint = report.data_fingerprint
-        else:
-            return {"error": "组合回测返回结果无效", "annual_return": float("nan")}
-        if data_fingerprint and data_fingerprint_holder is not None:
-            data_fingerprint_holder[0] = data_fingerprint
-        metrics: dict[str, object] = {
-            key: performance.get(key)
-            for key in (
-                "total_return",
-                "annual_return",
-                "sharpe",
-                "sortino",
-                "calmar",
-                "max_drawdown",
-                "max_dd_duration",
-                "total_trades",
-                "win_rate",
-                "win_trades",
-                "lose_trades",
-                "rejected_trades",
-                "payoff_ratio",
-                "profit_factor",
-                "avg_win",
-                "avg_loss",
-                "max_win",
-                "max_loss",
-                "avg_holding_days",
-                "volatility",
-                "executed_buy_orders",
-                "executed_sell_orders",
-                "rejected_buy_orders",
-                "rejected_sell_orders",
-                "buy_turnover",
-                "sell_turnover",
-                "buy_transaction_costs",
-                "sell_transaction_costs",
-            )
-        }
-        metrics["turnover"] = (
-            _turnover(report, config.initial_cash)
-            if isinstance(report, PortfolioBacktestReport)
-            else _number(report.get("turnover"))
-        )
-        trades = (
-            report.trades if isinstance(report, PortfolioBacktestReport) else report.get("trades")
-        )
-        diagnostic = (
-            report.diagnostic
-            if isinstance(report, PortfolioBacktestReport)
-            else report.get("diagnostic")
-        )
-        metrics["trade_fingerprint"] = trade_fingerprint(trades)
-        metrics["preflight_skipped"] = diagnostic == "预检无可交易候选"
-        if captured_checkpoint is not None:
-            metrics["_simulation_checkpoint"] = captured_checkpoint.to_dict()
-        if checkpoint_resume_attempted:
-            metrics["_checkpoint_resume_attempted"] = True
-        if checkpoint_fallback:
-            metrics["_checkpoint_fallback"] = True
-        metrics["data_fingerprint"] = data_fingerprint
-        return metrics
-
-
-def _string_tuple(value: object) -> tuple[str, ...] | None:
-    if not isinstance(value, (list, tuple)):
-        return None
-    result = tuple(str(item).strip() for item in value if str(item).strip())
-    return result or None
-
-
-def _expose_training_metrics(result: dict[str, object]) -> None:
-    """Publish each risk candidate's highest-fidelity search metrics as train."""
-
-    for board_key in ("results_by_sharpe", "results_by_return"):
-        raw_candidates = result.get(board_key)
-        if not isinstance(raw_candidates, list):
-            continue
-        for candidate in raw_candidates:
-            if not isinstance(candidate, dict):
-                continue
-            raw_metrics = candidate.get("metrics")
-            if not isinstance(raw_metrics, dict):
-                continue
-            training = next(
-                (
-                    raw_metrics[key]
-                    for key in ("full", "medium", "search")
-                    if isinstance(raw_metrics.get(key), Mapping)
-                ),
-                None,
-            )
-            if isinstance(training, Mapping):
-                raw_metrics["train"] = dict(training)
-
-
-def _progress_plan(request: DiscoveryRequest) -> tuple[tuple[str, ...], dict[str, int], int]:
-    units = {
-        "search": max(1, request.max_trials),
-        # Validation is evaluated independently for the Sharpe and return
-        # shortlists.  The union can therefore be up to twice the per-board
-        # budget when the two leaderboards contain different candidates.
-        "validation": max(1, request.validation_candidates * 2),
-        "holdout": max(1, request.holdout_candidates),
-    }
-    stages = ["search", "validation", "holdout"]
-    if request.multifidelity_enabled:
-        units["refining_medium"] = max(1, math.ceil(request.max_trials * 0.35))
-        units["refining_full"] = max(1, math.ceil(request.max_trials * 0.15))
-        if request.research_search_policy == "adaptive-v1":
-            units["refining_medium"] = min(units["refining_medium"], MEDIUM_LIMIT)
-            units["refining_full"] = min(units["refining_full"], FULL_LIMIT)
-        stages = ["search", "refining_medium", "refining_full", "validation", "holdout"]
-    return tuple(stages), units, sum(units.values())
-
-
-def _progress_metadata(
-    current: int,
-    total: int,
-    stage: str,
-    plan: tuple[tuple[str, ...], dict[str, int], int],
-    started: float,
-) -> dict[str, object]:
-    stages, units, estimated_total = plan
-    stage_key = {
-        "searching": "search",
-        "refining_medium": "refining_medium",
-        "refining_full": "refining_full",
-    }.get(stage, stage)
-    if stage_key == "completed":
-        overall = 1.0
-        offset = estimated_total
-        stage_units = 0
-    else:
-        if stage_key not in units:
-            stage_key = "search"
-        stage_index = stages.index(stage_key)
-        offset = sum(units[name] for name in stages[:stage_index])
-        stage_units = units[stage_key]
-        phase_ratio = current / total if total > 0 else 0.0
-        phase_ratio = min(1.0, max(0.0, phase_ratio))
-        overall = (offset + phase_ratio * stage_units) / estimated_total
-    elapsed = max(0.0, time.monotonic() - started)
-    completed_units = overall * estimated_total
-    throughput = completed_units / elapsed if elapsed > 0 and completed_units > 0 else 0.0
-    remaining = max(0.0, estimated_total - completed_units) / throughput if throughput > 0 else None
-    phase_labels = {
-        "search": "寻优候选",
-        "refining_medium": "中等精度筛选",
-        "refining_full": "完整精度筛选",
-        "validation": "验证区间",
-        "holdout": "最终留出",
-    }
-    return {
-        "overall_progress": min(1.0, max(0.0, overall)),
-        "phase_current": current,
-        "phase_total": total,
-        "phase_label": phase_labels.get(stage_key, stage),
-        "estimated_total_evaluations": estimated_total,
-        "completed_work_units": completed_units,
-        "elapsed_seconds": elapsed,
-        "throughput_per_second": throughput,
-        "estimated_seconds_remaining": remaining,
-    }
-
-
-def _partial_candidates(
-    candidates: Sequence[StrategyCandidate],
-) -> list[dict[str, object]]:
-    """Serialize timeout previews with their achieved fidelity and no qualification."""
-
-    result: list[dict[str, object]] = []
-    for candidate in candidates:
-        metrics = candidate.metrics
-        achieved = next(
-            (stage for stage in ("full", "medium", "coarse", "search") if stage in metrics),
-            "search",
-        )
-        result.append(
-            {
-                **candidate.to_dict(),
-                "achieved_fidelity": achieved,
-                "qualified": False,
-            }
-        )
-    return result
-
-
-def _fidelity_end(start_text: str, end_text: str, fidelity: str) -> str:
-    try:
-        start = date.fromisoformat(start_text)
-        end = date.fromisoformat(end_text)
-    except ValueError:
-        return end_text
-    fraction = {"coarse": 0.25, "medium": 0.5}.get(fidelity, 1.0)
-    total_days = max(1, (end - start).days + 1)
-    return (start + timedelta(days=max(1, int(total_days * fraction)) - 1)).isoformat()
-
-
-def _turnover(report: PortfolioBacktestReport, initial_cash: float) -> float:
-    if initial_cash <= 0:
-        return 0.0
-    total_notional = sum(
-        _number(trade.get("size")) * _number(trade.get("price")) for trade in report.trades
-    )
-    return total_notional / initial_cash
-
-
-def _executed_orders(metrics: Mapping[str, object]) -> float | None:
-    """本笔候选成交了多少单（买 + 卖）。任一侧取不到有效数就按「无法判定」返回 None，
-    免得把缺字段显示成「0 笔成交」。"""
-
-    total = 0.0
-    for key in ("executed_buy_orders", "executed_sell_orders"):
-        value = metrics.get(key)
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            return None
-        number = float(value)
-        if not math.isfinite(number):
-            return None
-        total += number
-    return total
-
-
-def _number(value: object) -> float:
-    if isinstance(value, (int, float)):
-        return float(value)
-    try:
-        return float(str(value or 0.0))
-    except (TypeError, ValueError):
-        return 0.0
-
-
-def _stage_duration(metadata: object, stage: str) -> float:
-    if not isinstance(metadata, Mapping):
-        return 0.0
-    durations = metadata.get("stage_durations_seconds")
-    if not isinstance(durations, Mapping):
-        return 0.0
-    return max(0.0, _number(durations.get(stage)))
-
-
-def _find_parent_candidate(
-    experiment: Mapping[str, object], candidate_hash: str
-) -> Mapping[str, object]:
-    for key in ("results_by_sharpe", "results_by_return"):
-        candidates = experiment.get(key)
-        if not isinstance(candidates, (list, tuple)):
-            continue
-        for candidate in candidates:
-            if (
-                isinstance(candidate, Mapping)
-                and str(candidate.get("candidate_hash")) == candidate_hash
-            ):
-                return candidate
-    raise ValueError("父实验中不存在指定候选")
-
-
-def _validate_expected_fingerprint(metrics: Mapping[str, object], expected: str | None) -> None:
-    if not expected:
-        return
-    actual = metrics.get("data_fingerprint")
-    if isinstance(actual, str) and actual and actual != expected:
-        raise ValueError("本地行情已变化，无法基于旧候选执行二次优化，请重新运行策略实验")
-
-
-def _package_version(name: str) -> str | None:
-    try:
-        return importlib.metadata.version(name)
-    except importlib.metadata.PackageNotFoundError:
-        return None
-
-
-def _fallback_enabled() -> bool:
-    value = os.getenv("AQUEST_DISCOVERY_ALLOW_FALLBACK", "0")
-    return value.strip().lower() in {"1", "true", "yes", "on"}
