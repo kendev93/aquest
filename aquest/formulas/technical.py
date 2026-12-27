@@ -167,19 +167,14 @@ def _rolling_standard_score(values: pd.Series, window: int) -> pd.Series:
     return (values - mean) / deviation.replace(0, np.nan)
 
 
-def calculate_technical_indicators(frame: pd.DataFrame) -> FormulaResult:
-    close = pd.Series(numeric_column(frame, "close"), index=frame.index)
-    open_ = pd.Series(numeric_column(frame, "open"), index=frame.index)
-    high = pd.Series(numeric_column(frame, "high"), index=frame.index)
-    low = pd.Series(numeric_column(frame, "low"), index=frame.index)
-    volume = pd.Series(numeric_column(frame, "volume"), index=frame.index)
-    amount = pd.Series(numeric_column(frame, "amount"), index=frame.index)
-    close_values = close.to_numpy()
-    values: dict[str, object] = {
+def _ma_values(close: pd.Series) -> dict[str, np.ndarray]:
+    return {
         f"ma{window}": close.rolling(window, min_periods=window).mean().to_numpy()
         for window in (5, 10, 20, 60)
     }
 
+
+def _rsi_value(close: pd.Series) -> np.ndarray:
     delta = close.diff()
     gains = delta.clip(lower=0).ewm(alpha=1 / 14, adjust=False, min_periods=14).mean()
     losses = (-delta.clip(upper=0)).ewm(alpha=1 / 14, adjust=False, min_periods=14).mean()
@@ -187,21 +182,27 @@ def calculate_technical_indicators(frame: pd.DataFrame) -> FormulaResult:
     rsi = 100 - (100 / (1 + relative_strength))
     rsi = rsi.mask(losses.eq(0) & gains.gt(0), 100)
     rsi = rsi.mask(losses.eq(0) & gains.eq(0), 50)
-    values["rsi14"] = rsi.to_numpy()
+    return np.asarray(rsi.to_numpy(), dtype=float)
 
+
+def _macd_values(close: pd.Series) -> dict[str, np.ndarray]:
     ema12 = close.ewm(span=12, adjust=False, min_periods=12).mean()
     ema26 = close.ewm(span=26, adjust=False, min_periods=26).mean()
     macd = ema12 - ema26
     macd_signal = macd.ewm(span=9, adjust=False, min_periods=9).mean()
-    values["macd"] = macd.to_numpy()
-    values["macd_signal"] = macd_signal.to_numpy()
-    values["macd_histogram"] = (macd - macd_signal).to_numpy()
+    return {
+        "macd": macd.to_numpy(),
+        "macd_signal": macd_signal.to_numpy(),
+        "macd_histogram": (macd - macd_signal).to_numpy(),
+    }
 
-    # Dimensionless derivatives below. They are the cross-stock comparable
-    # counterparts of the price-scale outputs above: MA/MACD inherit the share
-    # price (a 200 CNY stock always outranks a 3 CNY one), while these are
-    # ratios or percentages and stay comparable across any universe that mixes
-    # stocks with ETFs.
+
+def _atr_pct_value(
+    close: pd.Series,
+    high: pd.Series,
+    low: pd.Series,
+    close_values: np.ndarray,
+) -> np.ndarray:
     previous_close = close.shift(1)
     true_range = pd.concat(
         [high - low, (high - previous_close).abs(), (low - previous_close).abs()],
@@ -209,22 +210,27 @@ def calculate_technical_indicators(frame: pd.DataFrame) -> FormulaResult:
     ).max(axis=1)
     atr14 = true_range.ewm(alpha=1 / 14, adjust=False, min_periods=14).mean()
     # ATR is an absolute price span; only ATR/close survives a mixed universe.
-    values["atr_pct"] = safe_divide(atr14.to_numpy(), close_values) * 100
+    return safe_divide(atr14.to_numpy(), close_values) * 100
 
+
+def _volume_ratio_value(volume: pd.Series) -> np.ndarray:
     # The average deliberately excludes the current bar (shift(1)) so a stock
     # cannot inflate its own ratio with the very volume being measured.
     average_volume = volume.shift(1).rolling(5, min_periods=5).mean()
-    values["volume_ratio5"] = safe_divide(volume.to_numpy(), average_volume.to_numpy())
+    return safe_divide(volume.to_numpy(), average_volume.to_numpy())
 
-    ma20 = values["ma20"]
-    values["bias20"] = safe_divide(close_values - ma20, ma20) * 100
-    values["return20"] = (safe_divide(close_values, close.shift(20).to_numpy()) - 1) * 100
 
+def _position20_value(
+    close: pd.Series,
+    high: pd.Series,
+    low: pd.Series,
+    close_values: np.ndarray,
+) -> np.ndarray:
     # Where the close sits inside the 20-bar range, 0 = at the low, 100 = at
     # the high. Bounded, so it is the friendliest target for mined thresholds.
     range_low = low.rolling(20, min_periods=20).min()
     range_high = high.rolling(20, min_periods=20).max()
-    values["position20"] = (
+    return (
         safe_divide(
             close_values - range_low.to_numpy(),
             range_high.to_numpy() - range_low.to_numpy(),
@@ -232,6 +238,14 @@ def calculate_technical_indicators(frame: pd.DataFrame) -> FormulaResult:
         * 100
     )
 
+
+def _kdj_values(
+    close: pd.Series,
+    high: pd.Series,
+    low: pd.Series,
+    close_values: np.ndarray,
+    index: pd.Index,
+) -> dict[str, np.ndarray]:
     # KDJ (9, 3, 3), ported from the reference implementation's ``kdj``. RSV is
     # already a 0-100 position inside the 9-bar range, so K/D inherit that
     # scale and stay comparable across stocks. J = 3K - 2D is not bounded but
@@ -248,15 +262,17 @@ def calculate_technical_indicators(frame: pd.DataFrame) -> FormulaResult:
     # A flat window (一字板/停牌) makes RSV NaN; EWM skips NaN rather than
     # propagating inf, so the rest of the series stays usable.
     k_line = (
-        pd.Series(raw_stochastic, index=frame.index)
-        .ewm(alpha=1 / _KDJ_SMOOTHING, adjust=False)
-        .mean()
+        pd.Series(raw_stochastic, index=index).ewm(alpha=1 / _KDJ_SMOOTHING, adjust=False).mean()
     )
     d_line = k_line.ewm(alpha=1 / _KDJ_SMOOTHING, adjust=False).mean()
-    values["kdj_k"] = k_line.to_numpy()
-    values["kdj_d"] = d_line.to_numpy()
-    values["kdj_j"] = (3 * k_line - 2 * d_line).to_numpy()
+    return {
+        "kdj_k": k_line.to_numpy(),
+        "kdj_d": d_line.to_numpy(),
+        "kdj_j": (3 * k_line - 2 * d_line).to_numpy(),
+    }
 
+
+def _boll_values(close: pd.Series, close_values: np.ndarray) -> dict[str, np.ndarray]:
     # Bollinger (20, 2). Only the two dimensionless derivatives are exposed:
     # the bands themselves are prices, and a condition on them is exactly
     # equivalent to a condition on %B (%B > 100 means the close is above the
@@ -267,35 +283,48 @@ def calculate_technical_indicators(frame: pd.DataFrame) -> FormulaResult:
     boll_upper = boll_middle + (_BOLL_STD * boll_deviation)
     boll_lower = boll_middle - (_BOLL_STD * boll_deviation)
     boll_width = (boll_upper - boll_lower).to_numpy()
-    values["boll_percent_b"] = safe_divide(close_values - boll_lower.to_numpy(), boll_width) * 100
-    # Band width over the middle band: a volatility level in percent, so a
-    # squeeze is comparable between a 3 CNY stock and a 300 CNY one.
-    values["boll_bandwidth"] = safe_divide(boll_width, boll_middle.to_numpy()) * 100
+    return {
+        "boll_percent_b": safe_divide(close_values - boll_lower.to_numpy(), boll_width) * 100,
+        # Band width over the middle band: a volatility level in percent, so a
+        # squeeze is comparable between a 3 CNY stock and a 300 CNY one.
+        "boll_bandwidth": safe_divide(boll_width, boll_middle.to_numpy()) * 100,
+    }
 
+
+def _wr14_value(close_values: np.ndarray, high: pd.Series, low: pd.Series) -> np.ndarray:
     # Williams %R (14). Mirrored relative to the usual -100..0 convention:
     # The reference implementation returns (Hn - C) / (Hn - Ln) * 100, so
     # 0 = at the window high and 100 = at the window low. Kept as-is to stay
     # comparable with it.
     wr_low = low.rolling(_WR_PERIOD, min_periods=_WR_PERIOD).min()
     wr_high = high.rolling(_WR_PERIOD, min_periods=_WR_PERIOD).max()
-    values["wr14"] = (
+    return (
         safe_divide(wr_high.to_numpy() - close_values, wr_high.to_numpy() - wr_low.to_numpy()) * 100
     )
 
+
+def _cci14_value(
+    close: pd.Series,
+    high: pd.Series,
+    low: pd.Series,
+    index: pd.Index,
+) -> np.ndarray:
     # CCI (14) on the typical price. It is dimensionless because both the
     # numerator and the denominator scale with the price, and it straddles
     # zero, so it is one of the few outputs that suits a ``> 0`` / ``< 0``
     # default condition pair.
     typical_price = ((high + low + close) / 3).to_numpy()
     typical_mean = (
-        pd.Series(typical_price, index=frame.index)
+        pd.Series(typical_price, index=index)
         .rolling(_CCI_PERIOD, min_periods=_CCI_PERIOD)
         .mean()
         .to_numpy()
     )
     mean_deviation = _rolling_mean_abs_deviation(typical_price, _CCI_PERIOD)
-    values["cci14"] = safe_divide(typical_price - typical_mean, _CCI_SCALE * mean_deviation)
+    return safe_divide(typical_price - typical_mean, _CCI_SCALE * mean_deviation)
 
+
+def _volume_pressure_values(close: pd.Series, volume: pd.Series) -> dict[str, np.ndarray]:
     # --- Volume pressure: VR (24) and the dimensionless OBV derivative ---
     # VR is already a ratio of up-volume to down-volume, so it transfers
     # across stocks unchanged.
@@ -306,14 +335,13 @@ def calculate_technical_indicators(frame: pd.DataFrame) -> FormulaResult:
     up_sum = up_volume.rolling(_VR_PERIOD, min_periods=_VR_PERIOD).sum()
     down_sum = down_volume.rolling(_VR_PERIOD, min_periods=_VR_PERIOD).sum()
     flat_sum = flat_volume.rolling(_VR_PERIOD, min_periods=_VR_PERIOD).sum()
-    values["vr24"] = (
+    vr24 = (
         safe_divide(
             (up_sum + 0.5 * flat_sum).to_numpy(),
             (down_sum + 0.5 * flat_sum).to_numpy(),
         )
         * 100
     )
-
     # Raw OBV is a *cumulative* volume total, so its level tracks the size of
     # the float and the reference implementation lists it as non-comparable
     # across symbols for exactly that reason. What is comparable is the share of the window's
@@ -323,14 +351,17 @@ def calculate_technical_indicators(frame: pd.DataFrame) -> FormulaResult:
     direction = np.sign(change.fillna(0.0))
     signed_volume = (direction * volume).rolling(_OBV_PERIOD, min_periods=_OBV_PERIOD).sum()
     window_volume = volume.rolling(_OBV_PERIOD, min_periods=_OBV_PERIOD).sum()
-    values["obv_flow20"] = safe_divide(signed_volume.to_numpy(), window_volume.to_numpy()) * 100
+    return {
+        "vr24": vr24,
+        "obv_flow20": safe_divide(signed_volume.to_numpy(), window_volume.to_numpy()) * 100,
+    }
 
+
+def _trend_values(close: pd.Series, close_values: np.ndarray) -> dict[str, np.ndarray]:
     # --- Trend quality: log-price regression, then three scores built on it ---
     with np.errstate(divide="ignore", invalid="ignore"):
         log_close = np.log(close_values)
     trend_slope, trend_r2 = _rolling_regression(log_close, _TREND_PERIOD)
-    values["r2_24"] = trend_r2
-
     # Annualised exponential trend times its own fit quality: how fast the
     # stock has been compounding, discounted by how noisy the path was.
     #
@@ -348,8 +379,6 @@ def calculate_technical_indicators(frame: pd.DataFrame) -> FormulaResult:
             - 1
         )
     annual_trend = annualised * trend_r2
-    values["annual_trend24"] = np.where(np.isfinite(annual_trend), annual_trend, np.nan)
-
     # The reference trend_quality_momentum: 24-day return × R² / annualised
     # 60-day volatility. Same ingredients, but risk-adjusted, so a volatile
     # stock has to trend that much harder to score well.
@@ -362,8 +391,14 @@ def calculate_technical_indicators(frame: pd.DataFrame) -> FormulaResult:
         .std()
         * np.sqrt(_ANNUALISATION)
     ).to_numpy()
-    values["trend_quality"] = safe_divide((momentum * trend_r2).to_numpy(), volatility)
+    return {
+        "r2_24": trend_r2,
+        "annual_trend24": np.where(np.isfinite(annual_trend), annual_trend, np.nan),
+        "trend_quality": safe_divide((momentum * trend_r2).to_numpy(), volatility),
+    }
 
+
+def _rsrs_values(high: pd.Series, low: pd.Series) -> dict[str, np.ndarray]:
     # --- RSRS: regress the high on the low, then standardise the slope ---
     # beta = dHigh/dLoy measures how much of a day's range is kept as support
     # rises; it is dimensionless because both axes are prices. Its level is
@@ -373,33 +408,82 @@ def calculate_technical_indicators(frame: pd.DataFrame) -> FormulaResult:
         high.rolling(_RSRS_PERIOD, min_periods=_RSRS_PERIOD).std()
         / low.rolling(_RSRS_PERIOD, min_periods=_RSRS_PERIOD).std().replace(0, np.nan)
     )
-    values["rsrs_slope"] = beta.to_numpy()
-    values["rsrs_zscore"] = _rolling_standard_score(beta, _RSRS_ZSCORE_PERIOD).to_numpy()
+    return {
+        "rsrs_slope": beta.to_numpy(),
+        "rsrs_zscore": _rolling_standard_score(beta, _RSRS_ZSCORE_PERIOD).to_numpy(),
+    }
 
+
+def _longer_momentum_values(
+    close: pd.Series,
+    close_values: np.ndarray,
+    ma60: object,
+) -> dict[str, np.ndarray]:
     # Longer momentum and trend location complement the existing 20-day views.
     # Keep them as percentages so thresholds remain comparable across symbols.
-    values["return60"] = (safe_divide(close_values, close.shift(60).to_numpy()) - 1) * 100
-    values["return120"] = (safe_divide(close_values, close.shift(120).to_numpy()) - 1) * 100
-    ma60 = values["ma60"]
     ma120 = close.rolling(120, min_periods=120).mean().to_numpy()
-    values["bias60"] = safe_divide(close_values - ma60, ma60) * 100
-    values["bias120"] = safe_divide(close_values - ma120, ma120) * 100
+    return {
+        "return60": (safe_divide(close_values, close.shift(60).to_numpy()) - 1) * 100,
+        "return120": (safe_divide(close_values, close.shift(120).to_numpy()) - 1) * 100,
+        "bias60": safe_divide(close_values - ma60, ma60) * 100,
+        "bias120": safe_divide(close_values - ma120, ma120) * 100,
+    }
 
+
+def _activity_values(
+    close: pd.Series,
+    open_: pd.Series,
+    amount: pd.Series,
+    close_values: np.ndarray,
+) -> dict[str, np.ndarray]:
     # Amount ratio normalises traded money for each symbol. As with
     # volume_ratio5, the reference average excludes today's amount.
     average_amount20 = amount.shift(1).rolling(20, min_periods=20).mean()
-    values["amount_ratio20"] = safe_divide(amount.to_numpy(), average_amount20.to_numpy())
-
     # A rising ratio signals volatility expansion; a falling ratio signals
     # contraction. The common annualisation factor cancels in this ratio.
     daily_returns = close.pct_change(fill_method=None)
     volatility20 = daily_returns.rolling(20, min_periods=20).std()
     volatility60 = daily_returns.rolling(60, min_periods=60).std()
-    values["volatility_ratio20_60"] = safe_divide(volatility20.to_numpy(), volatility60.to_numpy())
+    return {
+        "amount_ratio20": safe_divide(amount.to_numpy(), average_amount20.to_numpy()),
+        "volatility_ratio20_60": safe_divide(volatility20.to_numpy(), volatility60.to_numpy()),
+        # Opening gaps are relevant to next-open execution and are price-scale free.
+        "gap_pct": (safe_divide(open_.to_numpy(), close.shift(1).to_numpy()) - 1) * 100,
+    }
 
-    # Opening gaps are relevant to next-open execution and are price-scale free.
-    values["gap_pct"] = (safe_divide(open_.to_numpy(), close.shift(1).to_numpy()) - 1) * 100
 
+def calculate_technical_indicators(frame: pd.DataFrame) -> FormulaResult:
+    close = pd.Series(numeric_column(frame, "close"), index=frame.index)
+    open_ = pd.Series(numeric_column(frame, "open"), index=frame.index)
+    high = pd.Series(numeric_column(frame, "high"), index=frame.index)
+    low = pd.Series(numeric_column(frame, "low"), index=frame.index)
+    volume = pd.Series(numeric_column(frame, "volume"), index=frame.index)
+    amount = pd.Series(numeric_column(frame, "amount"), index=frame.index)
+    close_values = close.to_numpy()
+    values: dict[str, object] = {}
+    values.update(_ma_values(close))
+    values["rsi14"] = _rsi_value(close)
+    values.update(_macd_values(close))
+    # Dimensionless derivatives below. They are the cross-stock comparable
+    # counterparts of the price-scale outputs above: MA/MACD inherit the share
+    # price (a 200 CNY stock always outranks a 3 CNY one), while these are
+    # ratios or percentages and stay comparable across any universe that mixes
+    # stocks with ETFs.
+    values["atr_pct"] = _atr_pct_value(close, high, low, close_values)
+    values["volume_ratio5"] = _volume_ratio_value(volume)
+    ma20 = values["ma20"]
+    values["bias20"] = safe_divide(close_values - ma20, ma20) * 100
+    values["return20"] = (safe_divide(close_values, close.shift(20).to_numpy()) - 1) * 100
+    values["position20"] = _position20_value(close, high, low, close_values)
+    values.update(_kdj_values(close, high, low, close_values, frame.index))
+    values.update(_boll_values(close, close_values))
+    values["wr14"] = _wr14_value(close_values, high, low)
+    values["cci14"] = _cci14_value(close, high, low, frame.index)
+    values.update(_volume_pressure_values(close, volume))
+    values.update(_trend_values(close, close_values))
+    values.update(_rsrs_values(high, low))
+    values.update(_longer_momentum_values(close, close_values, values["ma60"]))
+    values.update(_activity_values(close, open_, amount, close_values))
     return build_formula_result(
         formula_id=FORMULA_ID,
         display_name=DISPLAY_NAME,

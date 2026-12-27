@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import date, datetime, time
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -44,6 +45,337 @@ def required_rank_version(ranking: str) -> int:
     return ARCHIVE_BASE
 
 
+@dataclass(frozen=True)
+class _ArchiveBoard:
+    """单个目标榜单归档所需的条目、卖出、版本与持仓快照。"""
+
+    entries: list[dict[str, object]]
+    exits: list[dict[str, object]]
+    archive_version: int
+    reconstructed: bool
+    snapshot: list[dict[str, object]] | None
+
+
+def _archive_rank_version(
+    result: Mapping[str, object],
+    boards: Mapping[object, object],
+    finished_at: datetime | None,
+) -> int | None:
+    """确定归档版本；旧结果无版本号时按是否带排名字段降级。"""
+
+    rank_version = result.get("simulation_rank_version")
+    if rank_version in (1, 2):
+        return rank_version
+    if finished_at is None:
+        return None
+    # 旧结果即使没有版本号，也可能已经带上排序字段；只有完全没有排序字段的
+    # 榜单才降级成基础归档，否则仍按旧版规则尝试补全四指标。
+    has_rank_fields = False
+    for board in boards.values():
+        if not isinstance(board, Mapping):
+            continue
+        rows = board.get("buy_signals")
+        if not isinstance(rows, list):
+            continue
+        if any(
+            isinstance(row, Mapping)
+            and any(key in row for key in (*RANK_FIELDS, *SIGNAL_METRICS, "days"))
+            for row in rows
+        ):
+            has_rank_fields = True
+            break
+    return ARCHIVE_RANK_FIELDS if has_rank_fields else ARCHIVE_BASE
+
+
+def _follow_keys(connection: PostgresStateSession) -> set[tuple[object, object]]:
+    return {
+        (market, code)
+        for market, code in connection.execute(
+            "SELECT market, code FROM strategy_pool_focus "
+            "UNION SELECT market, code FROM strategy_pool_focus_members"
+        ).fetchall()
+    }
+
+
+def _board_entries(
+    buys: list[object],
+    sells: list[object],
+    holdings: list[object],
+    as_of: str,
+) -> list[dict[str, object]]:
+    """从买入信号里挑出可归档条目（排除已卖出与待离场持仓）。"""
+
+    excluded = {(r.get("market"), r.get("code")) for r in sells if isinstance(r, Mapping)}
+    excluded.update(
+        (r.get("market"), r.get("code"))
+        for r in holdings
+        if isinstance(r, Mapping) and r.get("pending_exit_signal_date") == as_of
+    )
+    return [
+        {
+            key: row.get(key)
+            for key in (
+                "market",
+                "code",
+                "name",
+                "tracking_version_id",
+                "days",
+                *RANK_FIELDS,
+                *SIGNAL_METRICS,
+            )
+        }
+        for row in buys
+        if isinstance(row, Mapping)
+        and row.get("tracking_version_id")
+        and (row.get("market"), row.get("code")) not in excluded
+    ]
+
+
+def _board_exits(
+    sells: list[object],
+    holdings: list[object],
+    as_of: str,
+) -> list[dict[str, object]]:
+    """汇总卖出信号与当日待离场持仓，生成归档卖出列表。"""
+
+    exits = [
+        {
+            "market": row["market"],
+            "code": row["code"],
+            "tracking_version_id": row.get("tracking_version_id"),
+            "reason": row.get("reason") or "卖出条件",
+        }
+        for row in sells
+        if isinstance(row, Mapping) and "market" in row and "code" in row
+    ]
+    exits.extend(
+        {
+            "market": row.get("market"),
+            "code": row.get("code"),
+            "reason": row.get("pending_exit_reason"),
+        }
+        for row in holdings
+        if isinstance(row, Mapping) and row.get("pending_exit_signal_date") == as_of
+    )
+    return exits
+
+
+def _resolve_archive_version(
+    connection: PostgresStateSession,
+    entries: list[dict[str, object]],
+    *,
+    rank_version: int,
+    finished_at: datetime | None,
+    as_of: str,
+) -> tuple[int, bool] | None:
+    """确定归档版本与是否由跟踪摘要重建；无法归档时返回 None。"""
+
+    if rank_version == ARCHIVE_SIGNAL_METRICS:
+        return ARCHIVE_SIGNAL_METRICS, False
+    if finished_at is None:
+        return rank_version, False
+    # 只能用信号当日的跟踪指标，不能用后来算出的表现回填历史排名。
+    versions = [entry["tracking_version_id"] for entry in entries]
+    snapshots: dict[object, Any] = {}
+    if versions:
+        snapshots = dict(
+            connection.execute(
+                "SELECT version_id, summary_json FROM pool_tracking_versions "
+                "WHERE version_id = ANY(?::text[])",
+                [versions],
+            ).fetchall()
+        )
+    reconstructed = True
+    for entry in entries:
+        summary = json.loads(snapshots.get(entry["tracking_version_id"]) or "{}")
+        full = summary.get("full_period")
+        if summary.get("as_of_date") != as_of or not isinstance(full, Mapping):
+            reconstructed = False
+            break
+        entry.update({key: full.get(key) for key in SIGNAL_METRICS})
+    if reconstructed:
+        return ARCHIVE_SIGNAL_METRICS, True
+    if rank_version == ARCHIVE_BASE:
+        # 没有任何排名字段的旧榜单补不出同日指标，但原始顺序仍可回放。
+        return ARCHIVE_BASE, False
+    return None
+
+
+def _prepare_archive_board(
+    connection: PostgresStateSession,
+    board: Mapping[str, object],
+    *,
+    as_of: str,
+    finished_at: datetime | None,
+    rank_version: int,
+    follow_keys: set[tuple[object, object]],
+) -> _ArchiveBoard | None:
+    """准备单个目标榜单的归档内容；数据不完整时返回 None。"""
+
+    buys = board.get("buy_signals")
+    sells = board.get("sell_signals")
+    if not isinstance(buys, list) or not isinstance(sells, list):
+        return None
+    model = board.get("model_portfolio")
+    holdings = model.get("holdings", []) if isinstance(model, Mapping) else []
+    entries = _board_entries(buys, sells, holdings, as_of)
+    resolved = _resolve_archive_version(
+        connection,
+        entries,
+        rank_version=rank_version,
+        finished_at=finished_at,
+        as_of=as_of,
+    )
+    if resolved is None:
+        return None
+    archive_version, reconstructed = resolved
+    # 保留首份已发布的完整信号，重复扫描不能改写历史模拟成交的依据。
+    held_keys = {
+        (row.get("market"), row.get("code"))
+        for row in holdings
+        if isinstance(row, Mapping) and row.get("market") and row.get("code")
+    }
+    for entry in entries:
+        entry["followed"] = (entry["market"], entry["code"]) in follow_keys
+        # 池内已持仓的买入信号是「延续」不是新开仓机会；模拟盘补位会跳过。
+        entry["held"] = (entry["market"], entry["code"]) in held_keys
+    return _ArchiveBoard(
+        entries=entries,
+        exits=_board_exits(sells, holdings, as_of),
+        archive_version=archive_version,
+        reconstructed=reconstructed,
+        snapshot=_holding_snapshot(board),
+    )
+
+
+def _write_archive_row(
+    connection: PostgresStateSession,
+    *,
+    job_id: str,
+    day: date,
+    objective: str,
+    encoded: str,
+    archived_at: datetime,
+    as_of: str,
+    payload: Mapping[str, object],
+    result: Mapping[str, object],
+    snapshot: list[dict[str, object]] | None,
+    finished_at: datetime | None,
+    late_refresh: bool,
+) -> None:
+    """写入（或在允许时更新）当日信号归档行。"""
+
+    if (
+        finished_at is None
+        and not late_refresh
+        and snapshot is not None
+        and not result.get("skipped_symbols")
+        and not payload.get("replayed")
+    ):
+        # 只更新内容，不刷新 archived_at：首次归档时间才是这个信号「何时可供
+        # 交易」的凭据。后续重算把它改晚，模拟盘的时间闸就会把本来在窗口内
+        # 生成的信号误判成开盘后才出现（实测 12-04 的信号被 12-07 的重算
+        # 改坏了时间）。
+        connection.execute(
+            """
+            UPDATE pool_simulation_signals
+            SET source_job = ?, entries_json = ?
+            WHERE trade_date = ? AND objective = ? AND archived_at <= ?
+              AND NOT EXISTS (
+                  SELECT 1 FROM pool_simulation_signals AS later
+                  WHERE later.objective = ? AND later.trade_date > ?
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM pool_simulations
+                  WHERE json_extract_string(config_json, '$.objective') = ?
+                    AND json_extract_string(state_json, '$.cursor') >= ?
+              )
+            """,
+            [
+                job_id,
+                encoded,
+                day,
+                objective,
+                archived_at,
+                objective,
+                day,
+                objective,
+                as_of,
+            ],
+        )
+    connection.execute(
+        "INSERT INTO pool_simulation_signals VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
+        [day, objective, job_id, encoded, archived_at],
+    )
+
+
+def _archive_boards(
+    connection: PostgresStateSession,
+    boards: Mapping[object, object],
+    *,
+    job_id: str,
+    payload: Mapping[str, object],
+    result: Mapping[str, object],
+    as_of: str,
+    finished_at: datetime | None,
+    archived_at: datetime,
+    late_refresh: bool,
+    rank_version: int,
+    follow_keys: set[tuple[object, object]],
+    day: date,
+) -> None:
+    """逐个目标写入当日榜单归档。"""
+
+    # 单目标扫描只写当前目标：另一套榜单由缓存摘要补全给页面看，但不能拿它
+    # 覆盖上一次真实扫描的归档。
+    objectives: tuple[str, ...] = ("annual_return", "sharpe")
+    if payload.get("dual_objectives") is False:
+        objectives = (str(payload.get("objective") or "annual_return"),)
+    for objective in objectives:
+        board = boards.get(objective)
+        if not isinstance(board, Mapping):
+            continue
+        prepared = _prepare_archive_board(
+            connection,
+            board,
+            as_of=as_of,
+            finished_at=finished_at,
+            rank_version=rank_version,
+            follow_keys=follow_keys,
+        )
+        if prepared is None:
+            continue
+        entry_payload: dict[str, object] = {
+            "buys": prepared.entries,
+            "exits": prepared.exits,
+            "rank_version": prepared.archive_version,
+            "reconstructed": prepared.reconstructed,
+            "replayed": bool(payload.get("replayed")),
+            # 从历史任务补录的归档（启动恢复、旧任务回填）不是实时信号：它们的
+            # archived_at 是补录时间，晚于原执行窗口也不能当成「错过开盘」。
+            "backfilled": finished_at is not None,
+        }
+        # 当日收盘持仓快照：持仓等权基准从这里取锚点，模拟盘也据此判断策略池
+        # 是否已不再持有某只票（换策后新版本可能直接清仓，不再另发卖出信号）。
+        # 快照不完整（单只补跑、逐股回放有失败批次）时不写，避免误判全员清仓。
+        if prepared.snapshot is not None:
+            entry_payload["holdings"] = prepared.snapshot
+        _write_archive_row(
+            connection,
+            job_id=job_id,
+            day=day,
+            objective=objective,
+            encoded=dumps(entry_payload),
+            archived_at=archived_at,
+            as_of=as_of,
+            payload=payload,
+            result=result,
+            snapshot=prepared.snapshot,
+            finished_at=finished_at,
+            late_refresh=late_refresh,
+        )
+
+
 def archive_simulation_signals(
     connection: PostgresStateSession,
     job_id: str,
@@ -64,28 +396,8 @@ def archive_simulation_signals(
         return
     # 个股补跑不能代替当日完整榜单；没有排名字段的旧版结果只在启动补录时使用，
     # 作为基础归档保留当日原始榜单顺序。
-    rank_version = result.get("simulation_rank_version")
-    if rank_version not in (1, 2):
-        if finished_at is None:
-            return
-        # 旧结果即使没有版本号，也可能已经带上排序字段；只有完全没有排序字段的
-        # 榜单才降级成基础归档，否则仍按旧版规则尝试补全四指标。
-        has_rank_fields = False
-        for board in boards.values():
-            if not isinstance(board, Mapping):
-                continue
-            rows = board.get("buy_signals")
-            if not isinstance(rows, list):
-                continue
-            if any(
-                isinstance(row, Mapping)
-                and any(key in row for key in (*RANK_FIELDS, *SIGNAL_METRICS, "days"))
-                for row in rows
-            ):
-                has_rank_fields = True
-                break
-        rank_version = ARCHIVE_RANK_FIELDS if has_rank_fields else ARCHIVE_BASE
-    if result.get("failed_symbols"):
+    rank_version = _archive_rank_version(result, boards, finished_at)
+    if rank_version is None or result.get("failed_symbols"):
         return
     as_of = payload.get("as_of_date")
     if not isinstance(as_of, str):
@@ -105,175 +417,23 @@ def archive_simulation_signals(
     # 新策略结果伪装成可执行的历史信号。
     late_refresh = cutoff is not None and archived_at >= cutoff
     connection.execute(ARCHIVE_DDL)
-    follow_keys = set()
+    follow_keys: set[tuple[object, object]] = set()
     if rank_version == 2:
-        follow_keys = {
-            (market, code)
-            for market, code in connection.execute(
-                "SELECT market, code FROM strategy_pool_focus "
-                "UNION SELECT market, code FROM strategy_pool_focus_members"
-            ).fetchall()
-        }
-    # 单目标扫描只写当前目标：另一套榜单由缓存摘要补全给页面看，但不能拿它
-    # 覆盖上一次真实扫描的归档。
-    objectives: tuple[str, ...] = ("annual_return", "sharpe")
-    if payload.get("dual_objectives") is False:
-        objectives = (str(payload.get("objective") or "annual_return"),)
-    for objective in objectives:
-        board = boards.get(objective)
-        if not isinstance(board, Mapping):
-            continue
-        buys = board.get("buy_signals")
-        sells = board.get("sell_signals")
-        if not isinstance(buys, list) or not isinstance(sells, list):
-            continue
-        model = board.get("model_portfolio")
-        holdings = model.get("holdings", []) if isinstance(model, Mapping) else []
-        excluded = {(r.get("market"), r.get("code")) for r in sells if isinstance(r, Mapping)}
-        excluded.update(
-            (r.get("market"), r.get("code"))
-            for r in holdings
-            if isinstance(r, Mapping) and r.get("pending_exit_signal_date") == as_of
-        )
-        entries = [
-            {
-                key: row.get(key)
-                for key in (
-                    "market",
-                    "code",
-                    "name",
-                    "tracking_version_id",
-                    "days",
-                    *RANK_FIELDS,
-                    *SIGNAL_METRICS,
-                )
-            }
-            for row in buys
-            if isinstance(row, Mapping)
-            and row.get("tracking_version_id")
-            and (row.get("market"), row.get("code")) not in excluded
-        ]
-        reconstructed = False
-        if rank_version == ARCHIVE_SIGNAL_METRICS:
-            archive_version = ARCHIVE_SIGNAL_METRICS
-        elif finished_at is not None:
-            # 只能用信号当日的跟踪指标，不能用后来算出的表现回填历史排名。
-            versions = [entry["tracking_version_id"] for entry in entries]
-            snapshots = {}
-            if versions:
-                snapshots = dict(
-                    connection.execute(
-                        "SELECT version_id, summary_json FROM pool_tracking_versions "
-                        "WHERE version_id = ANY(?::text[])",
-                        [versions],
-                    ).fetchall()
-                )
-            reconstructed = True
-            for entry in entries:
-                summary = json.loads(snapshots.get(entry["tracking_version_id"]) or "{}")
-                full = summary.get("full_period")
-                if summary.get("as_of_date") != as_of or not isinstance(full, Mapping):
-                    reconstructed = False
-                    break
-                entry.update({key: full.get(key) for key in SIGNAL_METRICS})
-            if reconstructed:
-                archive_version = ARCHIVE_SIGNAL_METRICS
-            elif rank_version == ARCHIVE_BASE:
-                # 没有任何排名字段的旧榜单补不出同日指标，但原始顺序仍可回放。
-                archive_version = ARCHIVE_BASE
-            else:
-                continue
-        else:
-            archive_version = rank_version
-            reconstructed = False
-        # 保留首份已发布的完整信号，重复扫描不能改写历史模拟成交的依据。
-        held_keys = {
-            (row.get("market"), row.get("code"))
-            for row in holdings
-            if isinstance(row, Mapping) and row.get("market") and row.get("code")
-        }
-        for entry in entries:
-            entry["followed"] = (entry["market"], entry["code"]) in follow_keys
-            # 池内已持仓的买入信号是「延续」不是新开仓机会；模拟盘补位会跳过。
-            entry["held"] = (entry["market"], entry["code"]) in held_keys
-        exits = [
-            {
-                "market": row["market"],
-                "code": row["code"],
-                "tracking_version_id": row.get("tracking_version_id"),
-                "reason": row.get("reason") or "卖出条件",
-            }
-            for row in sells
-            if isinstance(row, Mapping) and "market" in row and "code" in row
-        ]
-        exits.extend(
-            {
-                "market": row.get("market"),
-                "code": row.get("code"),
-                "reason": row.get("pending_exit_reason"),
-            }
-            for row in holdings
-            if isinstance(row, Mapping) and row.get("pending_exit_signal_date") == as_of
-        )
-        entry_payload: dict[str, object] = {
-            "buys": entries,
-            "exits": exits,
-            "rank_version": archive_version,
-            "reconstructed": reconstructed,
-            "replayed": bool(payload.get("replayed")),
-            # 从历史任务补录的归档（启动恢复、旧任务回填）不是实时信号：它们的
-            # archived_at 是补录时间，晚于原执行窗口也不能当成「错过开盘」。
-            "backfilled": finished_at is not None,
-        }
-        # 当日收盘持仓快照：持仓等权基准从这里取锚点，模拟盘也据此判断策略池
-        # 是否已不再持有某只票（换策后新版本可能直接清仓，不再另发卖出信号）。
-        # 快照不完整（单只补跑、逐股回放有失败批次）时不写，避免误判全员清仓。
-        snapshot = _holding_snapshot(board)
-        if snapshot is not None:
-            entry_payload["holdings"] = snapshot
-        encoded = dumps(entry_payload)
-        if (
-            finished_at is None
-            and not late_refresh
-            and snapshot is not None
-            and not result.get("skipped_symbols")
-            and not payload.get("replayed")
-        ):
-            # 只更新内容，不刷新 archived_at：首次归档时间才是这个信号「何时可供
-            # 交易」的凭据。后续重算把它改晚，模拟盘的时间闸就会把本来在窗口内
-            # 生成的信号误判成开盘后才出现（实测 12-04 的信号被 12-07 的重算
-            # 改坏了时间）。
-            connection.execute(
-                """
-                UPDATE pool_simulation_signals
-                SET source_job = ?, entries_json = ?
-                WHERE trade_date = ? AND objective = ? AND archived_at <= ?
-                  AND NOT EXISTS (
-                      SELECT 1 FROM pool_simulation_signals AS later
-                      WHERE later.objective = ? AND later.trade_date > ?
-                  )
-                  AND NOT EXISTS (
-                      SELECT 1 FROM pool_simulations
-                      WHERE json_extract_string(config_json, '$.objective') = ?
-                        AND json_extract_string(state_json, '$.cursor') >= ?
-                  )
-                """,
-                [
-                    job_id,
-                    encoded,
-                    day,
-                    objective,
-                    archived_at,
-                    objective,
-                    day,
-                    objective,
-                    as_of,
-                ],
-            )
-        connection.execute(
-            "INSERT INTO pool_simulation_signals VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
-            [day, objective, job_id, encoded, archived_at],
-        )
+        follow_keys = _follow_keys(connection)
+    _archive_boards(
+        connection,
+        boards,
+        job_id=job_id,
+        payload=payload,
+        result=result,
+        as_of=as_of,
+        finished_at=finished_at,
+        archived_at=archived_at,
+        late_refresh=late_refresh,
+        rank_version=rank_version,
+        follow_keys=follow_keys,
+        day=day,
+    )
 
 
 def _holding_snapshot(board: Mapping[str, object]) -> list[dict[str, object]] | None:

@@ -125,6 +125,16 @@ class PortfolioBacktestConfig:
     exclude_st: bool = False
 
     def __post_init__(self) -> None:
+        self._validate_scope()
+        self._normalize_mappings()
+        explicit_buy_rule, explicit_sell_rule = self._validate_signals()
+        self._validate_limits()
+        self._validate_risk_settings()
+        self._build_default_rules(explicit_buy_rule, explicit_sell_rule)
+        self._validate_exit_presence()
+        self._normalize_derived_fields()
+
+    def _validate_scope(self) -> None:
         if self.universe not in {"all", "sh", "sz", "custom", "codes"}:
             raise ValueError("不支持的组合回测范围")
         if self.universe == "codes" and not self.codes:
@@ -143,6 +153,8 @@ class PortfolioBacktestConfig:
             or self.max_hold_days < 1
         ):
             raise ValueError("最长持有天数必须是大于 0 的整数")
+
+    def _normalize_mappings(self) -> None:
         scope = InstrumentScope.from_values(
             universe=self.universe,
             instrument_types=self.instrument_types,
@@ -163,6 +175,8 @@ class PortfolioBacktestConfig:
         object.__setattr__(
             self, "symbol_priority_scores", MappingProxyType(dict(self.symbol_priority_scores))
         )
+
+    def _validate_signals(self) -> tuple[bool, bool]:
         explicit_buy_rule = self.buy_rule is not None
         explicit_sell_rule = self.sell_rule is not None
         if not explicit_buy_rule and not self.selected_signals and not self.symbol_strategies:
@@ -187,6 +201,9 @@ class PortfolioBacktestConfig:
             object.__setattr__(self, "max_positions", 1)
         elif not self.ranking_value.strip():
             raise ValueError("排序指标不能为空")
+        return explicit_buy_rule, explicit_sell_rule
+
+    def _validate_limits(self) -> None:
         if not 1 <= self.max_positions <= 100:
             raise ValueError("持仓槽位数量必须在 1 到 100 之间")
         if self.rebalance_frequency not in {"daily", "weekly", "monthly"}:
@@ -206,6 +223,8 @@ class PortfolioBacktestConfig:
         if self.start_date is not None and self.end_date is not None:
             if self.start_date > self.end_date:
                 raise ValueError("回测开始日期不能晚于结束日期")
+
+    def _validate_risk_settings(self) -> None:
         _validate_non_negative("initial_cash", self.initial_cash, strictly_positive=True)
         for name, value in {
             "commission": self.commission,
@@ -258,6 +277,8 @@ class PortfolioBacktestConfig:
             value is not None for value in comparison
         ):
             raise ValueError("指标比较卖出规则需要左右指标和比较方式")
+
+    def _build_default_rules(self, explicit_buy_rule: bool, explicit_sell_rule: bool) -> None:
         if not explicit_buy_rule and not self.symbol_strategies:
             object.__setattr__(
                 self,
@@ -297,6 +318,8 @@ class PortfolioBacktestConfig:
                         combine_mode="any",
                     ),
                 )
+
+    def _validate_exit_presence(self) -> None:
         risk_enabled = any(
             value is not None
             for value in (
@@ -334,6 +357,8 @@ class PortfolioBacktestConfig:
             and self.max_hold_days is None
         ):
             raise ValueError("至少需要设置一个卖出规则")
+
+    def _normalize_derived_fields(self) -> None:
         object.__setattr__(self, "ranking_value", self.ranking_value.strip())
         object.__setattr__(
             self, "formula_text", self.formula_text.strip() if self.formula_text else None
