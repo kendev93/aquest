@@ -310,6 +310,153 @@ def _curve_window_performance(
     return performance
 
 
+def _curve_events(trades: Sequence[Mapping[str, Any]]) -> dict[str, list[dict[str, object]]]:
+    """按日期汇总曲线标记所需的成交摘要。"""
+
+    events: dict[str, list[dict[str, object]]] = {}
+    for trade in trades:
+        events.setdefault(trade["date"], []).append(
+            {
+                key: trade.get(key)
+                for key in ("date", "direction", "price", "size", "pnl", "reason", "signal_date")
+            }
+        )
+    return events
+
+
+def _sample_curve_points(
+    points: list[dict[str, Any]],
+    trades: list[dict[str, Any]],
+    launch_day: str,
+    baseline: float,
+) -> list[dict[str, Any]]:
+    """按成交日与上线日抽稀净值曲线并附带当日成交标记。"""
+
+    preserve = {0, len(points) - 1}
+    event_dates = {t["date"] for t in trades}
+    launch_index = next((j for j, p in enumerate(points) if p["date"] >= launch_day), len(points))
+    for i, point in enumerate(points):
+        if point["date"] in event_dates or abs(i - launch_index) <= 1:
+            preserve.add(i)
+    step = max(1, len(points) // 240)
+    # 曲线标记携带当天成交摘要，不依赖下方交易表的当前页。
+    events = _curve_events(trades)
+    return [
+        dict(
+            p,
+            return_pct=float(p["total"]) / baseline - 1,
+            trade_directions=[trade["direction"] for trade in events.get(p["date"], [])],
+            trade_events=events.get(p["date"], []),
+        )
+        for i, p in enumerate(points)
+        if i in preserve or i % step == 0
+    ]
+
+
+def _window_range_rows(
+    equity: list[dict[str, Any]],
+    *,
+    end_day: date,
+    baseline_date: str,
+    report: Mapping[str, Any],
+    summary: Mapping[str, Any],
+) -> list[dict[str, object]]:
+    """一次算全所有快捷区间的收益与最大回撤。"""
+
+    window_ranges: list[dict[str, object]] = []
+    for kind in POOL_CURVE_RANGES:
+        window_start = _range_start(kind, end_day, baseline_date)
+        window_points = [p for p in equity if p["date"] >= window_start]
+        total_return, drawdown = _window_stats(window_points)
+        if kind == "created":
+            total_return = summary["created_return"]
+        elif kind == "all":
+            total_return = report["performance"].get("total_return")
+        window_ranges.append(
+            {
+                "key": kind,
+                "label": POOL_CURVE_RANGE_LABELS[kind],
+                "start_date": window_points[0]["date"] if window_points else None,
+                "end_date": window_points[-1]["date"] if window_points else None,
+                "total_return": total_return,
+                "max_drawdown": drawdown,
+            }
+        )
+    return window_ranges
+
+
+def _curve_backtest_payload(
+    report: Mapping[str, Any],
+    *,
+    points: list[dict[str, Any]],
+    sampled: list[dict[str, Any]],
+    trades: list[dict[str, Any]],
+    performance: dict[str, Any],
+    benchmark_curve: object,
+    benchmark_return: float | None,
+    excess_return: float | None,
+    range_key: PoolCurveRange,
+    launch_day: str,
+    baseline_date: str,
+) -> dict[str, object]:
+    """组装曲线接口的 backtest 区块。"""
+
+    return {
+        **report,
+        "equity_curve": sampled,
+        "closed_trades": count_closed_trades(trades),
+        "start_date": points[0]["date"] if points else report["start_date"],
+        "end_date": points[-1]["date"] if points else report["end_date"],
+        # 子区间按窗口给交易日数；全部/成立以来沿用整段报告的根数。
+        "bars": len(points) if range_key not in {"all", "created"} else report.get("bars", 0),
+        "trades": [],
+        "performance": performance,
+        "benchmark": (
+            {**benchmark_curve, "total_return": benchmark_return}
+            if isinstance(benchmark_curve, Mapping)
+            else None
+        ),
+        "benchmark_return": benchmark_return,
+        "excess_return": excess_return,
+        "launch_date": launch_day,
+        "baseline_date": baseline_date,
+    }
+
+
+def _curve_window_metrics(
+    report: Mapping[str, Any],
+    *,
+    range_key: PoolCurveRange,
+    start: str,
+    points: list[dict[str, Any]],
+    trades: list[dict[str, Any]],
+    all_trades: list[dict[str, Any]],
+    strategy_return: float | None,
+    window_drawdown: float | None,
+) -> tuple[dict[str, Any], float | None, float | None]:
+    """计算同窗口基准收益、超额收益与窗口绩效。"""
+
+    # 基准按**同一窗口**重算：full 是整段研究，created 从账户基线日起算。直接取全段
+    # performance.total_return 会把基线日之前的涨跌算进「创建以来」，与策略收益口径不
+    # 一致；这两个值此前根本没进 payload，所以详情页的持有基准与超额收益一直是空的。
+    benchmark_curve = report.get("benchmark")
+    benchmark_return = curve_return(benchmark_curve, start)
+    excess_return = (
+        float(strategy_return) - benchmark_return
+        if isinstance(strategy_return, (int, float)) and benchmark_return is not None
+        else None
+    )
+    performance = (
+        dict(report["performance"])
+        if range_key == "all"
+        else _curve_window_performance(points, trades, all_trades, start)
+    )
+    performance["total_return"] = strategy_return
+    if range_key != "all":
+        performance["max_drawdown"] = window_drawdown
+    return performance, benchmark_return, excess_return
+
+
 @router.get("/entries/{market}/{code}/versions/{version_id}/curve")
 def pool_curve(
     market: MarketPath,
@@ -338,82 +485,36 @@ def pool_curve(
     )
     all_trades = cp["trades"]
     trades = [t for t in all_trades if t["date"] >= start]
-    preserve = {0, len(points) - 1}
-    event_dates = {t["date"] for t in trades}
     launch_day = (
         datetime.fromisoformat(version["created_at"])
         .astimezone(ZoneInfo("Asia/Shanghai"))
         .date()
         .isoformat()
     )
-    launch_index = next((j for j, p in enumerate(points) if p["date"] >= launch_day), len(points))
-    for i, point in enumerate(points):
-        if point["date"] in event_dates or abs(i - launch_index) <= 1:
-            preserve.add(i)
-    step = max(1, len(points) // 240)
-    # 曲线标记携带当天成交摘要，不依赖下方交易表的当前页。
-    events: dict[str, list[dict[str, object]]] = {}
-    for trade in trades:
-        events.setdefault(trade["date"], []).append(
-            {
-                key: trade.get(key)
-                for key in ("date", "direction", "price", "size", "pnl", "reason", "signal_date")
-            }
-        )
-    sampled = [
-        dict(
-            p,
-            return_pct=float(p["total"]) / baseline - 1,
-            trade_directions=[trade["direction"] for trade in events.get(p["date"], [])],
-            trade_events=events.get(p["date"], []),
-        )
-        for i, p in enumerate(points)
-        if i in preserve or i % step == 0
-    ]
-    report = snapshot["report"]
+    sampled = _sample_curve_points(points, trades, launch_day, baseline)
     strategy_return, window_drawdown = _window_stats(points)
     if range_key == "created":
         strategy_return = summary["created_return"]
     elif range_key == "all":
         strategy_return = report["performance"].get("total_return")
     # 六个快捷区间的收益与回撤一次算全：下面这张表要让用户一眼横向比较，点按钮时不再请求。
-    window_ranges: list[dict[str, object]] = []
-    for kind in POOL_CURVE_RANGES:
-        window_start = _range_start(kind, end_day, summary["baseline_date"])
-        window_points = [p for p in equity if p["date"] >= window_start]
-        total_return, drawdown = _window_stats(window_points)
-        if kind == "created":
-            total_return = summary["created_return"]
-        elif kind == "all":
-            total_return = report["performance"].get("total_return")
-        window_ranges.append(
-            {
-                "key": kind,
-                "label": POOL_CURVE_RANGE_LABELS[kind],
-                "start_date": window_points[0]["date"] if window_points else None,
-                "end_date": window_points[-1]["date"] if window_points else None,
-                "total_return": total_return,
-                "max_drawdown": drawdown,
-            }
-        )
-    # 基准按**同一窗口**重算：full 是整段研究，created 从账户基线日起算。直接取全段
-    # performance.total_return 会把基线日之前的涨跌算进「创建以来」，与策略收益口径不
-    # 一致；这两个值此前根本没进 payload，所以详情页的持有基准与超额收益一直是空的。
-    benchmark_curve = report.get("benchmark")
-    benchmark_return = curve_return(benchmark_curve, start)
-    excess_return = (
-        float(strategy_return) - benchmark_return
-        if isinstance(strategy_return, (int, float)) and benchmark_return is not None
-        else None
+    window_ranges = _window_range_rows(
+        equity,
+        end_day=end_day,
+        baseline_date=summary["baseline_date"],
+        report=report,
+        summary=summary,
     )
-    performance = (
-        dict(report["performance"])
-        if range_key == "all"
-        else _curve_window_performance(points, trades, all_trades, start)
+    performance, benchmark_return, excess_return = _curve_window_metrics(
+        report,
+        range_key=range_key,
+        start=start,
+        points=points,
+        trades=trades,
+        all_trades=all_trades,
+        strategy_return=strategy_return,
+        window_drawdown=window_drawdown,
     )
-    performance["total_return"] = strategy_return
-    if range_key != "all":
-        performance["max_drawdown"] = window_drawdown
     return {
         "data": {
             "version": version,
@@ -421,28 +522,19 @@ def pool_curve(
             "ranges": window_ranges,
             "exits": _exit_reasons(trades),
             "analysis": _window_analysis(points, trades),
-            "backtest": {
-                **report,
-                "equity_curve": sampled,
-                "closed_trades": count_closed_trades(trades),
-                "start_date": points[0]["date"] if points else report["start_date"],
-                "end_date": points[-1]["date"] if points else report["end_date"],
-                # 子区间按窗口给交易日数；全部/成立以来沿用整段报告的根数。
-                "bars": (
-                    len(points) if range_key not in {"all", "created"} else report.get("bars", 0)
-                ),
-                "trades": [],
-                "performance": performance,
-                "benchmark": (
-                    {**benchmark_curve, "total_return": benchmark_return}
-                    if isinstance(benchmark_curve, Mapping)
-                    else None
-                ),
-                "benchmark_return": benchmark_return,
-                "excess_return": excess_return,
-                "launch_date": launch_day,
-                "baseline_date": summary["baseline_date"],
-            },
+            "backtest": _curve_backtest_payload(
+                report,
+                points=points,
+                sampled=sampled,
+                trades=trades,
+                performance=performance,
+                benchmark_curve=report.get("benchmark"),
+                benchmark_return=benchmark_return,
+                excess_return=excess_return,
+                range_key=range_key,
+                launch_day=launch_day,
+                baseline_date=summary["baseline_date"],
+            ),
         }
     }
 

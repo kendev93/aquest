@@ -264,6 +264,135 @@ def _visible_indicator_values(
     return visible
 
 
+def _evaluate_condition_branch(
+    ref: StockRef,
+    frame: pd.DataFrame,
+    config: ScanConfig,
+    registry: FormulaRegistry,
+    parsed_formula: ParsedFormula | None,
+    indicator_cache: IndicatorCache | None,
+) -> tuple[Mapping[str, FormulaResult], tuple[str, ...], list[bool]] | ScanOutcome:
+    """评估条件组合分支，返回（公式结果, 命中编号, 逐条件命中）。"""
+
+    formula_results = _condition_formula_results(
+        frame,
+        config,
+        registry,
+        parsed_formula,
+        market=ref.market,
+        code=ref.code,
+        indicator_cache=indicator_cache,
+    )
+    required_formula_ids = {
+        value_id.partition(".")[0]
+        for condition in config.conditions
+        for value_id in (condition.left_value, condition.right_value)
+        if value_id is not None
+    }
+    if any(not formula_results[formula_id].sufficient_data for formula_id in required_formula_ids):
+        return ScanOutcome(skipped_reason="数据不足")
+    condition_masks = [
+        _condition_mask(condition, formula_results) for condition in config.conditions
+    ]
+    matched_ids = tuple(
+        f"condition_{index + 1}"
+        for index, mask in enumerate(condition_masks)
+        if len(mask) > 0 and bool(mask[-1])
+    )
+    matched_bools = [len(mask) > 0 and bool(mask[-1]) for mask in condition_masks]
+    return formula_results, matched_ids, matched_bools
+
+
+def _evaluate_custom_branch(
+    ref: StockRef,
+    frame: pd.DataFrame,
+    config: ScanConfig,
+    parsed_formula: ParsedFormula,
+    indicator_cache: IndicatorCache | None,
+) -> tuple[Mapping[str, FormulaResult], tuple[str, ...], list[bool]] | ScanOutcome:
+    """评估自定义公式分支。"""
+
+    formula_result = (
+        indicator_cache.get_or_compute_custom(
+            frame,
+            parsed_formula,
+            config.formula_parameters,
+            market=ref.market,
+            code=ref.code,
+        )["custom"]
+        if indicator_cache is not None
+        else evaluate_custom_formula(
+            parsed_formula,
+            frame.copy(deep=True),
+            config.formula_parameters,
+        )
+    )
+    if any(
+        signal_id not in formula_result.last_signal_state for signal_id in config.selected_signals
+    ):
+        raise ValueError("选择的自定义输出不属于当前公式")
+    if not formula_result.sufficient_data:
+        return ScanOutcome(skipped_reason="数据不足")
+    matched_ids = tuple(
+        signal_id
+        for signal_id in config.selected_signals
+        if formula_result.last_signal_state[signal_id]
+    )
+    return (
+        {"custom": formula_result},
+        matched_ids,
+        [signal_id in matched_ids for signal_id in config.selected_signals],
+    )
+
+
+def _evaluate_signal_branch(
+    ref: StockRef,
+    frame: pd.DataFrame,
+    config: ScanConfig,
+    registry: FormulaRegistry,
+    indicator_cache: IndicatorCache | None,
+) -> tuple[Mapping[str, FormulaResult], tuple[str, ...], list[bool]] | ScanOutcome:
+    """评估内置信号分支（可选附带排序指标公式）。"""
+
+    definitions_by_id = {
+        definition.id: definition
+        for definition in registry.formulas_for_signals(config.selected_signals)
+    }
+    if config.ranking_value is not None:
+        definitions_by_id.update(
+            {
+                definition.id: definition
+                for definition in registry.formulas_for_values((config.ranking_value,))
+            }
+        )
+    definitions = tuple(definitions_by_id.values())
+    results = (
+        indicator_cache.get_or_compute(
+            frame,
+            (definition.id for definition in definitions),
+            market=ref.market,
+            code=ref.code,
+        )
+        if indicator_cache is not None
+        else {
+            definition.id: definition.calculate(frame.copy(deep=True)) for definition in definitions
+        }
+    )
+    signal_formula_ids = {
+        registry.signal(signal_id).formula_id for signal_id in config.selected_signals
+    }
+    if any(not results[formula_id].sufficient_data for formula_id in signal_formula_ids):
+        return ScanOutcome(skipped_reason="数据不足")
+    matched_ids = tuple(
+        signal_id
+        for signal_id in config.selected_signals
+        if results[registry.signal(signal_id).formula_id].last_signal_state[
+            signal_id.split(".", 1)[1]
+        ]
+    )
+    return results, matched_ids, [signal_id in matched_ids for signal_id in config.selected_signals]
+
+
 def _evaluate_frame(
     ref: StockRef,
     frame: pd.DataFrame,
@@ -275,109 +404,19 @@ def _evaluate_frame(
     if frame.empty:
         return ScanOutcome(skipped_reason="数据为空")
     validate_market_data(frame)
-
     if config.conditions:
-        formula_results = _condition_formula_results(
-            frame,
-            config,
-            registry,
-            parsed_formula,
-            market=ref.market,
-            code=ref.code,
-            indicator_cache=indicator_cache,
+        outcome = _evaluate_condition_branch(
+            ref, frame, config, registry, parsed_formula, indicator_cache
         )
-        required_formula_ids = {
-            value_id.partition(".")[0]
-            for condition in config.conditions
-            for value_id in (condition.left_value, condition.right_value)
-            if value_id is not None
-        }
-        if any(
-            not formula_results[formula_id].sufficient_data for formula_id in required_formula_ids
-        ):
-            return ScanOutcome(skipped_reason="数据不足")
-        condition_masks = [
-            _condition_mask(condition, formula_results) for condition in config.conditions
-        ]
-        matched_ids = tuple(
-            f"condition_{index + 1}"
-            for index, mask in enumerate(condition_masks)
-            if len(mask) > 0 and bool(mask[-1])
-        )
-        matched_bools = [len(mask) > 0 and bool(mask[-1]) for mask in condition_masks]
     elif parsed_formula is not None:
-        formula_result = (
-            indicator_cache.get_or_compute_custom(
-                frame,
-                parsed_formula,
-                config.formula_parameters,
-                market=ref.market,
-                code=ref.code,
-            )["custom"]
-            if indicator_cache is not None
-            else evaluate_custom_formula(
-                parsed_formula,
-                frame.copy(deep=True),
-                config.formula_parameters,
-            )
-        )
-        if any(
-            signal_id not in formula_result.last_signal_state
-            for signal_id in config.selected_signals
-        ):
-            raise ValueError("选择的自定义输出不属于当前公式")
-        if not formula_result.sufficient_data:
-            return ScanOutcome(skipped_reason="数据不足")
-        matched_ids = tuple(
-            signal_id
-            for signal_id in config.selected_signals
-            if formula_result.last_signal_state[signal_id]
-        )
-        formula_results = {"custom": formula_result}
-        matched_bools = [signal_id in matched_ids for signal_id in config.selected_signals]
+        outcome = _evaluate_custom_branch(ref, frame, config, parsed_formula, indicator_cache)
     else:
-        definitions_by_id = {
-            definition.id: definition
-            for definition in registry.formulas_for_signals(config.selected_signals)
-        }
-        if config.ranking_value is not None:
-            definitions_by_id.update(
-                {
-                    definition.id: definition
-                    for definition in registry.formulas_for_values((config.ranking_value,))
-                }
-            )
-        definitions = tuple(definitions_by_id.values())
-        results = (
-            indicator_cache.get_or_compute(
-                frame,
-                (definition.id for definition in definitions),
-                market=ref.market,
-                code=ref.code,
-            )
-            if indicator_cache is not None
-            else {
-                definition.id: definition.calculate(frame.copy(deep=True))
-                for definition in definitions
-            }
-        )
-        signal_formula_ids = {
-            registry.signal(signal_id).formula_id for signal_id in config.selected_signals
-        }
-        if any(not results[formula_id].sufficient_data for formula_id in signal_formula_ids):
-            return ScanOutcome(skipped_reason="数据不足")
-        matched_ids = tuple(
-            signal_id
-            for signal_id in config.selected_signals
-            if results[registry.signal(signal_id).formula_id].last_signal_state[
-                signal_id.split(".", 1)[1]
-            ]
-        )
-        formula_results = results
-        matched_bools = [signal_id in matched_ids for signal_id in config.selected_signals]
+        outcome = _evaluate_signal_branch(ref, frame, config, registry, indicator_cache)
+    if isinstance(outcome, ScanOutcome):
+        return outcome
+    formula_results, matched_ids, matched_bools = outcome
     if not combine_matches(matched_bools, config.combine_mode, config.minimum_matches):
         return ScanOutcome()
-
     indicator_values = _visible_indicator_values(formula_results, registry)
     if config.ranking_value is not None:
         indicator_values.setdefault(config.ranking_value, None)

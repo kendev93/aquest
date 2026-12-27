@@ -140,27 +140,13 @@ class PortfolioReportMixin(_PortfolioServiceState):
             "diagnostic": report.diagnostic,
         }
 
-    def _build_report(
-        self,
-        config: PortfolioBacktestConfig,
-        dates: list[int],
-        total_candidates: int,
-        processed: int,
-        skipped: int,
-        failure_reasons: Mapping[str, int],
-        simulation: Mapping[str, object],
-        data_fingerprint: str = "",
-        resolved: _ResolvedRefs | None = None,
-        benchmark_contexts: Sequence[_StockSeries] | None = None,
-        *,
-        include_history: bool = True,
-    ) -> PortfolioBacktestReport:
-        equity = cast(list[dict[str, PortfolioJsonValue]], simulation["equity"])
-        trades = cast(list[dict[str, PortfolioJsonValue]], simulation["trades"])
-        states = cast(list[dict[str, PortfolioJsonValue]], simulation["states"])
-        ranking_events = cast(list[dict[str, PortfolioJsonValue]], simulation["ranking_events"])
-        equity_frame = pd.DataFrame(equity)
-        trade_frame = pd.DataFrame(
+    @staticmethod
+    def _report_trade_frame(
+        trades: list[dict[str, PortfolioJsonValue]],
+    ) -> pd.DataFrame:
+        """把模拟成交记录转换为绩效分析用 DataFrame。"""
+
+        return pd.DataFrame(
             [
                 {
                     "datetime": _date_int(cast(str, trade["date"])),
@@ -192,43 +178,84 @@ class PortfolioReportMixin(_PortfolioServiceState):
                 "rejected",
             ],
         )
-        diagnostic: str | None
+
+    @staticmethod
+    def _report_performance(
+        equity_frame: pd.DataFrame,
+        trade_frame: pd.DataFrame,
+        trades: list[dict[str, PortfolioJsonValue]],
+        simulation: Mapping[str, object],
+        config: PortfolioBacktestConfig,
+    ) -> tuple[dict[str, float | None], str | None]:
+        """计算绩效指标与诊断文案。"""
+
         if equity_frame.empty:
-            performance: dict[str, float | None] = {}
-            diagnostic = "没有可用于回测的组合净值数据"
-        else:
-            analyzer = PerformanceAnalyzer(equity_frame, trade_frame)
-            performance = {
-                name: _finite_number(value) for name, value in analyzer.compute().items()
+            return {}, "没有可用于回测的组合净值数据"
+        analyzer = PerformanceAnalyzer(equity_frame, trade_frame)
+        performance = {name: _finite_number(value) for name, value in analyzer.compute().items()}
+        performance["payoff_ratio"] = _payoff_ratio(performance)
+        performance.update(_holding_day_stats(trades))
+        performance["turnover"] = _portfolio_turnover(trades, config.initial_cash)
+        performance.update(_trade_activity_metrics(trades, config.initial_cash))
+        simulation_diagnostic = simulation.get("diagnostic")
+        diagnostic = (
+            str(simulation_diagnostic)
+            if isinstance(simulation_diagnostic, str) and simulation_diagnostic
+            else analyzer.diagnostic
+        )
+        return performance, diagnostic
+
+    @staticmethod
+    def _serialize_equity(
+        equity: list[dict[str, PortfolioJsonValue]],
+        equity_frame: pd.DataFrame,
+    ) -> tuple[Mapping[str, PortfolioJsonValue], ...]:
+        """给净值序列补充回撤列并转为不可变元组。"""
+
+        peak = equity_frame["total"].cummax()
+        equity_frame["drawdown"] = peak - equity_frame["total"]
+        equity_frame["drawdown_pct"] = np.divide(
+            equity_frame["drawdown"],
+            peak,
+            out=np.zeros(len(equity_frame), dtype=float),
+            where=peak.to_numpy() != 0,
+        )
+        return tuple(
+            {
+                **record,
+                "drawdown": float(equity_frame.iloc[index]["drawdown"]),
+                "drawdown_pct": float(equity_frame.iloc[index]["drawdown_pct"]),
             }
-            performance["payoff_ratio"] = _payoff_ratio(performance)
-            performance.update(_holding_day_stats(trades))
-            performance["turnover"] = _portfolio_turnover(trades, config.initial_cash)
-            performance.update(_trade_activity_metrics(trades, config.initial_cash))
-            simulation_diagnostic = simulation.get("diagnostic")
-            diagnostic = (
-                str(simulation_diagnostic)
-                if isinstance(simulation_diagnostic, str) and simulation_diagnostic
-                else analyzer.diagnostic
-            )
+            for index, record in enumerate(equity)
+        )
+
+    def _build_report(
+        self,
+        config: PortfolioBacktestConfig,
+        dates: list[int],
+        total_candidates: int,
+        processed: int,
+        skipped: int,
+        failure_reasons: Mapping[str, int],
+        simulation: Mapping[str, object],
+        data_fingerprint: str = "",
+        resolved: _ResolvedRefs | None = None,
+        benchmark_contexts: Sequence[_StockSeries] | None = None,
+        *,
+        include_history: bool = True,
+    ) -> PortfolioBacktestReport:
+        equity = cast(list[dict[str, PortfolioJsonValue]], simulation["equity"])
+        trades = cast(list[dict[str, PortfolioJsonValue]], simulation["trades"])
+        states = cast(list[dict[str, PortfolioJsonValue]], simulation["states"])
+        ranking_events = cast(list[dict[str, PortfolioJsonValue]], simulation["ranking_events"])
+        equity_frame = pd.DataFrame(equity)
+        trade_frame = self._report_trade_frame(trades)
+        performance, diagnostic = self._report_performance(
+            equity_frame, trade_frame, trades, simulation, config
+        )
         serialized_equity: tuple[Mapping[str, PortfolioJsonValue], ...] = ()
         if include_history and equity:
-            peak = equity_frame["total"].cummax()
-            equity_frame["drawdown"] = peak - equity_frame["total"]
-            equity_frame["drawdown_pct"] = np.divide(
-                equity_frame["drawdown"],
-                peak,
-                out=np.zeros(len(equity_frame), dtype=float),
-                where=peak.to_numpy() != 0,
-            )
-            serialized_equity = tuple(
-                {
-                    **record,
-                    "drawdown": float(equity_frame.iloc[index]["drawdown"]),
-                    "drawdown_pct": float(equity_frame.iloc[index]["drawdown_pct"]),
-                }
-                for index, record in enumerate(equity)
-            )
+            serialized_equity = self._serialize_equity(equity, equity_frame)
         return PortfolioBacktestReport(
             universe=config.universe,
             total_candidates=total_candidates,
