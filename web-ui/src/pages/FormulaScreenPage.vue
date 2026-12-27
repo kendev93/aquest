@@ -1,16 +1,15 @@
 <script setup lang="ts">
 import PageIntro from '../components/PageIntro.vue'
-import { computed, onActivated, onDeactivated, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 
-import { fetchLocalChart } from '../api/marketData'
-import { adoptActiveJob, useActiveJobResume } from '../composables/useActiveJobResume'
 import MarketCandlestickChart from '../components/MarketCandlestickChart.vue'
 import TermHint from '../components/TermHint.vue'
-import { createJob, createSyncJob, fetchMetadata, fetchScreenHistory, getJob, getResults, getScreenHistory, getSyncJob, parseFormula } from '../api/formulaScreen'
-import { ApiError, describeError } from '../api/client'
-import { INTERACTIVE_JOB_TIMEOUT_MS, PollTimeoutError, pollUntil } from '../composables/usePolling'
+import { fetchMetadata, parseFormula } from '../api/formulaScreen'
+import { describeError } from '../api/client'
 import { useFormulaScreenStockGroups } from '../composables/useFormulaScreenStockGroups'
-import type { CombineMode, ConditionOperator, CustomFormulaMetadata, FormulaScreenMetadata, InstrumentBoard, InstrumentType, JobState, LocalMarketChart, MarketSyncJobState, ResultsMeta, SavedConditionSet, ScreenCondition, ScreenFormState, ScreenHistorySummary, ScreenPresetSummary, ScreenResult, RuleMode, Universe, ValueDefinition } from '../types'
+import { useFormulaScreenResultDetails } from '../composables/useFormulaScreenResultDetails'
+import { useFormulaScreenJob } from '../composables/useFormulaScreenJob'
+import type { CombineMode, ConditionOperator, CustomFormulaMetadata, FormulaScreenMetadata, InstrumentBoard, InstrumentType, JobState, SavedConditionSet, ScreenCondition, ScreenFormState, ScreenPresetSummary, RuleMode, Universe, ValueDefinition } from '../types'
 import {
   buildPresetPayload,
   conditionSetToPayload,
@@ -26,20 +25,16 @@ import {
   updateScreenPreset,
 } from '../api/screenPresets'
 import {
-  buildScanPayload,
   CONDITION_OPERATORS_UI,
   DEFAULT_PRESET_SIGNALS,
   filterKnownSignals,
   loadSavedConditionSets,
   loadSavedForm,
-  resultsToCsv,
   saveForm,
   signalDisplayName,
-  validateScreenForm,
   valueOptionLabel,
 } from '../utils/formulaScreen'
 import { formatChartValue } from '../utils/chart'
-import { formatChinaTimestamp } from '../utils/time'
 import { CONDITION_RESEARCH_TO_SCREEN_KEY } from '../utils/handoffKeys'
 import AppTopbar from '../components/AppTopbar.vue'
 import { BOARD_OPTIONS, INSTRUMENT_TYPE_OPTIONS } from '../utils/instrumentOptions'
@@ -78,16 +73,62 @@ const form = reactive<ScreenFormState>({
 const errors = ref<Record<string, string>>({})
 const message = ref('')
 const messageIsError = ref(false)
-const loading = ref(false)
 const job = ref<JobState | null>(null)
-const results = ref<ScreenResult[]>([])
-const resultMeta = ref<ResultsMeta | null>(null)
+const {
+  results,
+  resultMeta,
+  historyItems,
+  historyLoading,
+  expandedResultKey,
+  resultCharts,
+  resultChartLoading,
+  resultChartErrors,
+  RESULT_CHART_MA_KEYS,
+  resultKey,
+  indicatorOptions,
+  selectedIndicatorIds,
+  setPrimaryIndicator,
+  formatHistoryDate,
+  applyResultPayload,
+  refreshScreenHistory,
+  loadScreenHistory,
+  toggleResultDetails,
+  exportJson,
+  exportCsv,
+} = useFormulaScreenResultDetails({
+  form,
+  job,
+  showMessage,
+  apiMessage,
+})
+
+const {
+  loading,
+  syncLoading,
+  syncJob,
+  progressPercent,
+  syncProgressPercent,
+  syncRemaining,
+  resumeActiveScreenJob,
+  syncMarketData,
+  submit,
+} = useFormulaScreenJob({
+  form,
+  job,
+  errors,
+  customMetadata,
+  results,
+  resultMeta,
+  expandedResultKey,
+  applyResultPayload,
+  refreshScreenHistory,
+  showMessage,
+  apiMessage,
+})
 const customParseLoading = ref(false)
 const customParseError = ref('')
 const parsedFormulaText = ref('')
 const showAdvanced = ref(false)
-const syncLoading = ref(false)
-const syncJob = ref<MarketSyncJobState | null>(null)
 const screenPresets = ref<ScreenPresetSummary[]>([])
 const selectedPresetId = ref('')
 const presetName = ref('')
@@ -95,22 +136,7 @@ const presetBusy = ref(false)
 // 旧的「指标组合」存在浏览器本地、只存条件。页面不再提供保存入口，但读出来
 // 让用户一键转成方案——数据不能凭空丢掉。
 const legacyConditionSets = ref<SavedConditionSet[]>(loadSavedConditionSets())
-const historyItems = ref<ScreenHistorySummary[]>([])
-const historyLoading = ref(false)
-const expandedResultKey = ref<string | null>(null)
-const resultCharts = reactive<Record<string, LocalMarketChart>>({})
-const resultChartLoading = ref<string | null>(null)
-const resultChartErrors = reactive<Record<string, string>>({})
-const primaryIndicatorSelections = reactive<Record<string, string[]>>({})
 
-const RESULT_CHART_MA_KEYS = ['ma5', 'ma10', 'ma20', 'ma60']
-
-const progressPercent = computed(() => Math.round((job.value?.progress ?? 0) * 100))
-const syncProgressPercent = computed(() => Math.round((syncJob.value?.progress ?? 0) * 100))
-const syncRemaining = computed(() => Math.max(
-  (syncJob.value?.total_candidates ?? 0) - (syncJob.value?.total_scanned ?? 0),
-  0,
-))
 const presetSignals = computed(() => (
   metadata.value?.indicators.flatMap((indicator) => indicator.signals) ?? []
 ))
@@ -313,122 +339,6 @@ function resultLabel(signalId: string): string {
   return signalDisplayName(signalId, metadata.value, customMetadata.value)
 }
 
-function resultKey(result: ScreenResult): string {
-  return `${result.market}-${result.code}`
-}
-
-function indicatorOptions(result: ScreenResult): string[] {
-  return Object.keys(result.indicator_values)
-}
-
-function formulaIdsForResult(result: ScreenResult): string[] {
-  void result
-  return ['indicator_two', 'indicator_three', 'indicator_one']
-}
-
-function selectedIndicatorIds(result: ScreenResult): string[] {
-  const key = resultKey(result)
-  const options = indicatorOptions(result)
-  const selected = primaryIndicatorSelections[key] ?? options.slice(0, 3)
-  return selected.filter((id) => options.includes(id)).slice(0, 3)
-}
-
-function setPrimaryIndicator(result: ScreenResult, index: number, value: string): void {
-  const key = resultKey(result)
-  const next = [...selectedIndicatorIds(result)]
-  next[index] = value
-  primaryIndicatorSelections[key] = next.filter((id, current, all) => id && all.indexOf(id) === current)
-}
-
-function formatHistoryDate(value: string): string {
-  return formatChinaTimestamp(value)
-}
-
-function applyResultPayload(nextResults: ScreenResult[], nextMeta: ResultsMeta): void {
-  results.value = nextResults
-  resultMeta.value = nextMeta
-  if (nextMeta.ranking_value !== undefined) {
-    form.rankingValue = nextMeta.ranking_value ?? ''
-    form.rankingOrder = nextMeta.rank_order === 'asc' ? 'asc' : 'desc'
-  }
-  expandedResultKey.value = null
-  for (const result of nextResults) {
-    const key = resultKey(result)
-    if (!primaryIndicatorSelections[key]) {
-      primaryIndicatorSelections[key] = indicatorOptions(result).slice(0, 3)
-    }
-  }
-}
-
-async function refreshScreenHistory(): Promise<void> {
-  historyLoading.value = true
-  try {
-    historyItems.value = await fetchScreenHistory()
-  } catch {
-    historyItems.value = []
-  } finally {
-    historyLoading.value = false
-  }
-}
-
-function historyJobState(item: ScreenHistorySummary): JobState {
-  return {
-    job_id: item.history_id,
-    status: 'completed',
-    progress: 1,
-    total_candidates: item.total_candidates,
-    total_scanned: item.total_scanned,
-    total_signals: item.total_signals,
-    errors: item.errors,
-    skipped: item.skipped,
-    error: null,
-    worker_count: null,
-  }
-}
-
-async function loadScreenHistory(historyId: string): Promise<void> {
-  try {
-    const record = await getScreenHistory(historyId)
-    applyResultPayload(record.results, record.meta)
-    job.value = historyJobState(historyItems.value.find((item) => item.history_id === historyId) ?? {
-      history_id: record.history_id,
-      created_at: record.created_at,
-      total_candidates: record.meta.total_candidates,
-      total_scanned: record.meta.total_scanned,
-      total_signals: record.meta.total_signals,
-      errors: record.meta.errors,
-      skipped: record.meta.skipped,
-      result_count: record.results.length,
-    })
-    showMessage(`已加载历史筛选：${formatHistoryDate(record.created_at)}`)
-  } catch (error) {
-    showMessage(apiMessage(error, '历史筛选加载失败'), true)
-  }
-}
-
-async function toggleResultDetails(result: ScreenResult): Promise<void> {
-  const key = resultKey(result)
-  if (expandedResultKey.value === key) {
-    expandedResultKey.value = null
-    return
-  }
-  expandedResultKey.value = key
-  if (resultCharts[key]) return
-  resultChartLoading.value = key
-  delete resultChartErrors[key]
-  try {
-    resultCharts[key] = await fetchLocalChart({
-      market: result.market as 'SH' | 'SZ',
-      code: result.code,
-      period: 'daily',
-      formula_ids: formulaIdsForResult(result),
-    })
-  } catch (error) {
-    resultChartErrors[key] = apiMessage(error, '标的行情加载失败')
-  } finally {
-    if (resultChartLoading.value === key) resultChartLoading.value = null
-  }
-}
 
 async function refreshScreenPresets(): Promise<void> {
   try {
@@ -661,159 +571,6 @@ async function parseCustomFormula(): Promise<void> {
   }
 }
 
-async function pollUntilFinished(jobId: string): Promise<void> {
-  try {
-    await pollUntil(
-      async () => {
-        const current = await getJob(jobId)
-        job.value = current
-        return current
-      },
-      {
-        intervalMs: 250,
-        timeoutMs: INTERACTIVE_JOB_TIMEOUT_MS,
-        shouldContinue: () => pageActive.value,
-        until: (current) => {
-          if (current.status === 'failed') {
-            throw new ApiError(current.error ?? '扫描任务执行失败。', 500)
-          }
-          return current.status === 'completed'
-        },
-      },
-    )
-  } catch (error) {
-    if (error instanceof PollTimeoutError) {
-      showMessage('扫描已等待超过 15 分钟，页面停止等待；任务仍在后台运行，可稍后重新扫描或查看历史。')
-      return
-    }
-    throw error
-  }
-  const payload = await getResults(jobId)
-  applyResultPayload(payload.results, payload.meta)
-  await refreshScreenHistory()
-  showMessage(`扫描完成：命中 ${payload.meta.total_signals} 个条件，得到 ${payload.results.length} 只股票。`)
-}
-
-const { resumeActiveJob: resumeActiveScreenJob } = useActiveJobResume({
-  candidates: [{
-    descriptions: ['公式选股'],
-    adopt: (active) => { job.value = adoptActiveJob<JobState>(active) },
-    poll: (active) => pollUntilFinished(active.job_id),
-    setLoading: (value) => { loading.value = value },
-  }],
-  reportError: (error) =>
-    showMessage(apiMessage(error, '扫描任务恢复失败，请检查后端服务和本地行情'), true),
-})
-
-async function syncMarketData(): Promise<void> {
-  syncLoading.value = true
-  showMessage('')
-  try {
-    const universe = form.universe === 'custom' ? 'all' : form.universe
-    const created = await createSyncJob({
-      universe,
-      ...(form.instrumentTypes.length > 0 ? { instrument_types: [...form.instrumentTypes] } : {}),
-      ...(form.boards.length > 0 ? { boards: [...form.boards] } : {}),
-    })
-    syncJob.value = {
-      job_id: created.job_id,
-      status: 'queued',
-      progress: 0,
-      total_candidates: 0,
-      total_scanned: 0,
-      errors: 0,
-      error: null,
-      result: null,
-    }
-    const state = await pollUntil(
-      async () => {
-        const current = await getSyncJob(created.job_id)
-        syncJob.value = current
-        return current
-      },
-      {
-        intervalMs: 250,
-        shouldContinue: () => pageActive.value,
-        until: (current) => {
-          if (current.status === 'failed') {
-            throw new ApiError(current.error ?? '行情同步执行失败。', 500)
-          }
-          return current.status === 'completed'
-        },
-      },
-    )
-    const result = state.result
-    showMessage(
-      result
-        ? `行情同步完成：写入 ${result.written_bars} 根，更新 ${result.updated_files} 个标的。`
-        : '行情同步完成。',
-    )
-  } catch (error) {
-    showMessage(apiMessage(error, '行情同步失败，请检查网络和 PostgreSQL 数据状态后重试'), true)
-  } finally {
-    syncLoading.value = false
-  }
-}
-
-async function submit(): Promise<boolean> {
-  errors.value = validateScreenForm(form, customMetadata.value)
-  showMessage('')
-  if (Object.values(errors.value).some(Boolean)) return false
-
-  loading.value = true
-  results.value = []
-  resultMeta.value = null
-  expandedResultKey.value = null
-  let jobCreated = false
-  try {
-    const created = await createJob(buildScanPayload(form))
-    jobCreated = true
-    job.value = {
-      job_id: created.job_id,
-      status: 'queued',
-      progress: 0,
-      total_candidates: 0,
-      total_scanned: 0,
-      total_signals: 0,
-      errors: 0,
-      skipped: 0,
-      error: null,
-    }
-    await pollUntilFinished(created.job_id)
-  } catch (error) {
-    showMessage(
-      apiMessage(
-        error,
-        jobCreated
-          ? '扫描任务执行失败，请检查后端服务、数据目录和配置后重试'
-          : '扫描任务提交失败，请检查后端服务、数据目录和配置后重试',
-      ),
-      true,
-    )
-    return false
-  } finally {
-    loading.value = false
-  }
-  return true
-}
-
-function download(filename: string, content: string, type: string): void {
-  const url = URL.createObjectURL(new Blob([content], { type }))
-  const link = document.createElement('a')
-  link.href = url
-  link.download = filename
-  link.click()
-  URL.revokeObjectURL(url)
-}
-
-function exportJson(): void {
-  download('formula-screen-results.json', JSON.stringify({ summary: resultMeta.value, results: results.value }, null, 2), 'application/json')
-}
-
-function exportCsv(): void {
-  download('formula-screen-results.csv', resultsToCsv(results.value), 'text/csv;charset=utf-8')
-}
-
 /**
  * 条件研究搬过来的只有买入侧：选股是「某一天谁满足条件」的一次性扫描，没有
  * 「什么时候卖」这一说，所以卖出规则不带过来——带了也是摆着不用，反而让人以为
@@ -942,10 +699,6 @@ const {
   apiMessage,
   showMessage,
 })
-
-const pageActive = ref(true)
-onActivated(() => { pageActive.value = true })
-onDeactivated(() => { pageActive.value = false })
 
 onMounted(async () => {
   try {
