@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from aquest.market_data.benchmark import BENCHMARK_LABEL, BENCHMARK_SYMBOL
 from aquest.market_data.store import MarketDataStore
 from aquest.strategy_discovery.postgres_job_store import PostgresStrategyJobStore
-from aquest.strategy_pool import simulation_archive, simulations
+from aquest.strategy_pool import simulation_archive, simulation_ledger, simulations
 from aquest.strategy_pool.simulations import PoolSimulations
 from aquest.strategy_pool.store import StrategyPoolStore
 from aquest.strategy_pool.tracking_store import PoolTrackingStore, dumps
@@ -1938,7 +1938,7 @@ def test_incremental_ledger_migrates_legacy_and_retries_atomically(tmp_path, mon
         return dumps(value)
 
     with monkeypatch.context() as patch:
-        patch.setattr(simulations, "dumps", fail_checkpoint)
+        patch.setattr(simulation_ledger, "dumps", fail_checkpoint)
         with pytest.raises(RuntimeError, match="interrupted checkpoint"):
             pool._save("legacy", state)
 
