@@ -1,30 +1,12 @@
-import { nextTick, type Ref } from 'vue'
+import { nextTick } from 'vue'
 
-import type { CustomFormulaMetadata, InstrumentBoard, InstrumentType, RankOrder } from '../types'
+import type { InstrumentBoard, InstrumentType } from '../types'
 import { STOCK_BOARD_OPTIONS } from '../utils/conditionResearch'
 import { parseStoredRuleGroup } from '../utils/formulaScreen'
-import type { ConditionResearchFormValues } from './useConditionResearchForm'
-
-interface ConditionResearchRestoreOptions {
-  form: ConditionResearchFormValues
-  mode: Ref<'preset' | 'custom'>
-  customMetadata: Ref<CustomFormulaMetadata | null>
-  parsedFormulaText: Ref<string>
-  errors: Ref<Record<string, string>>
-  customParseError: Ref<string>
-  restoring: Ref<boolean>
-  rankingValue: Ref<string>
-  rankingOrder: Ref<RankOrder>
-  rankingTopN: Ref<number>
-  holdToEnd: Ref<boolean>
-  alwaysInMarket: Ref<boolean>
-  parseCustomFormula: () => Promise<void>
-  setBuyRule: (rule: ConditionResearchFormValues['buyRule']) => void
-  setSellRule: (rule: ConditionResearchFormValues['sellRule']) => void
-}
+import type { ConditionResearchFormState } from './useConditionResearchForm'
 
 /** 把历史记录里保存的请求回填进条件研究表单。 */
-export function useConditionResearchRestore(options: ConditionResearchRestoreOptions) {
+export function useConditionResearchRestore(state: ConditionResearchFormState) {
   const {
     form,
     mode,
@@ -41,7 +23,7 @@ export function useConditionResearchRestore(options: ConditionResearchRestoreOpt
     parseCustomFormula,
     setBuyRule,
     setSellRule,
-  } = options
+  } = state
 
   function finiteNumber(value: unknown, fallback: number): number {
     return typeof value === 'number' && Number.isFinite(value) ? value : fallback

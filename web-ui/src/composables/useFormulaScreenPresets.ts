@@ -9,13 +9,18 @@ import {
 } from '../api/screenPresets'
 import type {
   CustomFormulaMetadata,
+  FormulaScreenMetadata,
   SavedConditionSet,
-  ScreenCondition,
   ScreenFormState,
   ScreenPresetSummary,
   ValueDefinition,
 } from '../types'
-import { loadSavedConditionSets } from '../utils/formulaScreen'
+import {
+  emptyCondition,
+  loadSavedConditionSets,
+  normalizeConditionsToAvailableValues,
+  normalizeRankingToAvailableValues,
+} from '../utils/formulaScreen'
 import {
   buildPresetPayload,
   conditionSetToPayload,
@@ -28,12 +33,9 @@ interface FormulaScreenPresetsOptions {
   errors: Ref<Record<string, string>>
   customMetadata: Ref<CustomFormulaMetadata | null>
   parsedFormulaText: Ref<string>
-  presetSignals: ComputedRef<{ id: string }[]>
+  metadata: Ref<FormulaScreenMetadata | null>
   availableValues: ComputedRef<ValueDefinition[]>
-  normalizeConditions: () => void
-  normalizeRanking: () => boolean
   parseCustomFormula: () => Promise<void>
-  emptyCondition: (leftValue?: string) => ScreenCondition
   showMessage: (text: string, isError?: boolean) => void
   describeError: (error: unknown, context: string) => string
   submit: () => Promise<boolean>
@@ -52,12 +54,9 @@ export function useFormulaScreenPresets(options: FormulaScreenPresetsOptions) {
     errors,
     customMetadata,
     parsedFormulaText,
-    presetSignals,
+    metadata,
     availableValues,
-    normalizeConditions,
-    normalizeRanking,
     parseCustomFormula,
-    emptyCondition,
     showMessage,
     describeError,
     submit,
@@ -91,7 +90,9 @@ export function useFormulaScreenPresets(options: FormulaScreenPresetsOptions) {
       const preset = await getScreenPreset(presetId)
       const result = presetToFormState(preset.payload, {
         valueIds: availableValues.value.map((value) => value.id),
-        signalIds: presetSignals.value.map((signal) => signal.id),
+        signalIds: metadata.value?.indicators.flatMap(
+          (indicator) => (indicator.signals ?? []).map((signal) => signal.id),
+        ) ?? [],
       })
       const state = result.state
       form.mode = state.mode
@@ -115,8 +116,13 @@ export function useFormulaScreenPresets(options: FormulaScreenPresetsOptions) {
       parsedFormulaText.value = ''
       errors.value = {}
       if (form.mode === 'custom' && form.formulaText.trim()) await parseCustomFormula()
-      else normalizeConditions()
-      normalizeRanking()
+      else normalizeConditionsToAvailableValues(form, availableValues.value)
+      normalizeRankingToAvailableValues(
+        form,
+        availableValues.value.filter((value) => value.rankable === true),
+        metadata.value,
+        customMetadata.value,
+      )
       const rankingUnavailable = Boolean(requestedRankingValue && !form.rankingValue)
       presetName.value = preset.name
       showMessage(

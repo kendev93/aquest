@@ -15,8 +15,11 @@ import { researchToFormState } from '../utils/screenPresets'
 import {
   CONDITION_OPERATORS_UI,
   DEFAULT_PRESET_SIGNALS,
+  emptyCondition,
   filterKnownSignals,
   loadSavedForm,
+  normalizeConditionsToAvailableValues,
+  normalizeRankingToAvailableValues,
   saveForm,
   signalDisplayName,
   valueOptionLabel,
@@ -26,15 +29,6 @@ import { CONDITION_RESEARCH_TO_SCREEN_KEY } from '../utils/handoffKeys'
 import AppTopbar from '../components/AppTopbar.vue'
 import { BOARD_OPTIONS, INSTRUMENT_TYPE_OPTIONS } from '../utils/instrumentOptions'
 import { formatNumber, formatSignedPercent } from '../utils/format'
-
-function emptyCondition(leftValue = 'indicator_three.var1'): ScreenCondition {
-  return {
-    left_value: leftValue,
-    operator: 'lt',
-    right_value: null,
-    right_constant: 10,
-  }
-}
 
 const metadata = ref<FormulaScreenMetadata | null>(null)
 const customMetadata = ref<CustomFormulaMetadata | null>(null)
@@ -180,46 +174,13 @@ const {
   errors,
   customMetadata,
   parsedFormulaText,
-  presetSignals,
+  metadata,
   availableValues,
-  normalizeConditions: normalizeConditionsToAvailableValues,
-  normalizeRanking: normalizeRankingToAvailableValues,
   parseCustomFormula,
-  emptyCondition,
   showMessage,
   describeError: apiMessage,
   submit,
 })
-
-function normalizeConditionsToAvailableValues(): void {
-  const values = availableValues.value
-  if (values.length === 0 || form.conditions.length === 0) return
-
-  const availableIds = new Set(values.map((value) => value.id))
-  const fallbackLeft = values[0].id
-  form.conditions = form.conditions.map((condition) => {
-    const leftValue = availableIds.has(condition.left_value)
-      ? condition.left_value
-      : fallbackLeft
-    if (condition.right_value === null || availableIds.has(condition.right_value)) {
-      return { ...condition, left_value: leftValue }
-    }
-
-    const fallbackRight = values.find((value) => value.id !== leftValue)?.id
-    return fallbackRight
-      ? { ...condition, left_value: leftValue, right_value: fallbackRight, right_constant: null }
-      : { ...condition, left_value: leftValue, right_value: null, right_constant: condition.right_constant ?? 0 }
-  })
-}
-
-function normalizeRankingToAvailableValues(): boolean {
-  if (!form.rankingValue) return false
-  if (form.mode === 'preset' && !metadata.value) return false
-  if (form.mode === 'custom' && customMetadata.value === null) return false
-  if (rankableValues.value.some((value) => value.id === form.rankingValue)) return false
-  form.rankingValue = ''
-  return true
-}
 
 function setMode(mode: ScreenFormState['mode']): void {
   if (form.mode === mode) return
@@ -230,8 +191,8 @@ function setMode(mode: ScreenFormState['mode']): void {
   errors.value = {}
   showMessage('')
   customParseError.value = ''
-  normalizeConditionsToAvailableValues()
-  normalizeRankingToAvailableValues()
+  normalizeConditionsToAvailableValues(form, availableValues.value)
+  normalizeRankingToAvailableValues(form, rankableValues.value, metadata.value, customMetadata.value)
 }
 
 function setRuleMode(ruleMode: RuleMode): void {
@@ -250,7 +211,7 @@ function setRuleMode(ruleMode: RuleMode): void {
       Math.max(form.conditions.length, 1),
     )
   }
-  normalizeConditionsToAvailableValues()
+  normalizeConditionsToAvailableValues(form, availableValues.value)
   errors.value = {}
   showMessage('')
 }
@@ -380,8 +341,8 @@ async function parseCustomFormula(): Promise<void> {
       ]),
     )
     form.selectedSignals = parsed.signals.map((signal) => signal.id)
-    normalizeConditionsToAvailableValues()
-    normalizeRankingToAvailableValues()
+    normalizeConditionsToAvailableValues(form, availableValues.value)
+    normalizeRankingToAvailableValues(form, rankableValues.value, metadata.value, customMetadata.value)
     const conditionCount = form.ruleMode === 'conditions'
       ? form.conditions.length
       : parsed.signals.length
@@ -455,9 +416,9 @@ async function applyResearchToScreen(): Promise<void> {
     customMetadata.value = null
     parsedFormulaText.value = ''
     errors.value = {}
-    normalizeConditionsToAvailableValues()
+    normalizeConditionsToAvailableValues(form, availableValues.value)
     if (form.mode === 'custom' && form.formulaText.trim()) await parseCustomFormula()
-    normalizeRankingToAvailableValues()
+    normalizeRankingToAvailableValues(form, rankableValues.value, metadata.value, customMetadata.value)
     if (requestedRankingValue && !form.rankingValue) {
       notes.push(`排序指标 ${requestedRankingValue} 当前不可用于跨标的排序，已清除。`)
     } else if (form.rankingValue) {
@@ -551,7 +512,7 @@ onMounted(async () => {
     if (form.mode === 'custom' && form.formulaText.trim()) {
       await parseCustomFormula()
     }
-    normalizeRankingToAvailableValues()
+    normalizeRankingToAvailableValues(form, rankableValues.value, metadata.value, customMetadata.value)
     await refreshScreenHistory()
     await resumeActiveScreenJob()
     await refreshScreenPresets()

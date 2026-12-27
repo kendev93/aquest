@@ -39,10 +39,10 @@ import { emptyRule, useConditionResearchForm } from '../composables/useCondition
 import { useConditionResearchRestore } from '../composables/useConditionResearchRestore'
 
 // 表单状态、规则构建、公式解析与历史回填在 composables/useConditionResearchForm。
+const formState = useConditionResearchForm()
 const {
   metadata,
   customMetadata,
-  parsedFormulaText,
   mode,
   form,
   errors,
@@ -56,7 +56,6 @@ const {
   rankingTopN,
   holdToEnd,
   alwaysInMarket,
-  restoring,
   noBidirectionalValue,
   priceScaleOutputs,
   resetRules,
@@ -69,25 +68,9 @@ const {
   parseCustomFormula,
   validate,
   buildPayload,
-} = useConditionResearchForm()
+} = formState
 
-const { applyStoredRequest } = useConditionResearchRestore({
-  form,
-  mode,
-  customMetadata,
-  parsedFormulaText,
-  errors,
-  customParseError,
-  restoring,
-  rankingValue,
-  rankingOrder,
-  rankingTopN,
-  holdToEnd,
-  alwaysInMarket,
-  parseCustomFormula,
-  setBuyRule,
-  setSellRule,
-})
+const { applyStoredRequest } = useConditionResearchRestore(formState)
 
 // 判断方案里的条件是否失效要看当前元数据里到底有哪些输出/信号。元数据还没到
 // 的时候一律不判——那时没有依据，宁可什么都不说。

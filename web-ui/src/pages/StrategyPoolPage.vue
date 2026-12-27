@@ -22,7 +22,6 @@ import { useStrategyPoolSignalPanels } from '../composables/useStrategyPoolSigna
 import { useStrategyPoolSignalView } from '../composables/useStrategyPoolSignalView'
 import { useStrategyPoolResearchSettings } from '../composables/useStrategyPoolResearchSettings'
 import { useStrategyPoolSignalHistory } from '../composables/useStrategyPoolSignalHistory'
-import { useStrategyPoolSignalTexts } from '../composables/useStrategyPoolSignalTexts'
 // 这里的任务轮询有意不用 composables/usePolling 的 pollUntil：它内嵌了
 // 「标的状态刷新」编排（refreshPoolEntries + refreshingEntries 抑制）、
 // token 竞态守卫（canApply）和多种完成态的清理动作，抽象盖不住这些差异。
@@ -170,7 +169,6 @@ const {
 })
 
 const {
-  sellNextTradingDaySymbols,
   currentHoldings,
   heldSymbols,
   holdingFilterAvailable,
@@ -182,25 +180,18 @@ const {
   unheldSellCount,
   sellPanelItems,
   sellPanelEmptyText,
-  currentHoldingReturns,
   holdingSnapshots,
   signalAsOf,
   signalLag,
   signalStates,
-} = useStrategyPoolSignalPanels({ signalResult })
-
-const {
   holdingStatus,
   incompleteHoldingsWarning,
   holdingReturnText,
   riskExitReturnText,
   riskExitFilledText,
   formatTimestamp,
-} = useStrategyPoolSignalTexts({
-  sellNextTradingDaySymbols,
-  currentHoldingReturns,
-  signalResult,
-})
+} = useStrategyPoolSignalPanels({ signalResult })
+
 
 // 「有效策略数」与表格里「无可用策略」的判定同源：有可回放且买卖规则完整的生效候选才算有效。
 const validStrategyCount = computed(() => entries.value.filter((entry) => activeReplayableCandidate(entry)).length)

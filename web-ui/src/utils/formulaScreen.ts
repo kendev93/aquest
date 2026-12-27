@@ -520,3 +520,54 @@ function describeCondition(condition: ScreenCondition, values: ValueDefinition[]
 export function combineModeLabel(mode: CombineMode): string {
   return { all: '全部满足 AND', any: '任一满足 OR', at_least: '至少满足 N 个' }[mode]
 }
+
+export function emptyCondition(leftValue = 'indicator_three.var1'): ScreenCondition {
+  return {
+    left_value: leftValue,
+    operator: 'lt',
+    right_value: null,
+    right_constant: 10,
+  }
+}
+
+export function normalizeConditionsToAvailableValues(
+  form: ScreenFormState,
+  values: ValueDefinition[],
+): void {
+  if (values.length === 0 || form.conditions.length === 0) return
+
+  const availableIds = new Set(values.map((value) => value.id))
+  const fallbackLeft = values[0].id
+  form.conditions = form.conditions.map((condition) => {
+    const leftValue = availableIds.has(condition.left_value)
+      ? condition.left_value
+      : fallbackLeft
+    if (condition.right_value === null || availableIds.has(condition.right_value)) {
+      return { ...condition, left_value: leftValue }
+    }
+
+    const fallbackRight = values.find((value) => value.id !== leftValue)?.id
+    return fallbackRight
+      ? { ...condition, left_value: leftValue, right_value: fallbackRight, right_constant: null }
+      : {
+          ...condition,
+          left_value: leftValue,
+          right_value: null,
+          right_constant: condition.right_constant ?? 0,
+        }
+  })
+}
+
+export function normalizeRankingToAvailableValues(
+  form: ScreenFormState,
+  rankableValues: ValueDefinition[],
+  metadata: FormulaScreenMetadata | null,
+  customMetadata: CustomFormulaMetadata | null,
+): boolean {
+  if (!form.rankingValue) return false
+  if (form.mode === 'preset' && !metadata) return false
+  if (form.mode === 'custom' && customMetadata === null) return false
+  if (rankableValues.some((value) => value.id === form.rankingValue)) return false
+  form.rankingValue = ''
+  return true
+}
