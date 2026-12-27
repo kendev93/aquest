@@ -6,6 +6,7 @@ import json
 from collections.abc import Mapping
 from datetime import datetime
 
+from .postgres_state import PostgresStateSession
 from .store_base import MarketDataStoreError, _now, _StoreBase
 from .store_history_common import (
     _CANDIDATE_COLUMNS,
@@ -23,6 +24,107 @@ from .store_history_common import (
     _decode_strategy_row,
     _normalize_timestamp,
 )
+
+_CHECK_STRATEGY_NAME_SQL = f"SELECT 1 FROM {SAVED_STRATEGY_TABLE} WHERE name = ? LIMIT 1"
+_SELECT_CANDIDATE_FOR_PUBLISH_SQL = (
+    f"SELECT {_CANDIDATE_COLUMNS} FROM {CANDIDATE_LIBRARY_TABLE} "
+    "WHERE candidate_id = ? AND status = ? AND updated_at = CAST(? AS TIMESTAMP)"
+)
+_INSERT_SAVED_STRATEGY_SQL = f"""
+    INSERT INTO {SAVED_STRATEGY_TABLE} (
+        strategy_id, name, note, source_history_id, created_at,
+        updated_at, request_json, summary_json, tracking_status, launched_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+    """
+_PUBLISH_CANDIDATE_SQL = f"""
+    UPDATE {CANDIDATE_LIBRARY_TABLE}
+    SET status = ?, published_strategy_id = ?, updated_at = ?
+    WHERE candidate_id = ? AND status = ?
+      AND updated_at = CAST(? AS TIMESTAMP)
+    RETURNING {_CANDIDATE_COLUMNS}
+    """
+_SELECT_SAVED_STRATEGY_SQL = (
+    f"SELECT {_STRATEGY_COLUMNS} FROM {SAVED_STRATEGY_TABLE} WHERE strategy_id = ?"
+)
+
+
+def _validate_publish_fields(
+    candidate_id: str,
+    strategy_id: str,
+    name: str,
+    note: str,
+) -> tuple[str, str, str, str]:
+    """校验并规范化发布策略的标识、名称与备注。"""
+
+    normalized_candidate = candidate_id.strip()
+    normalized_strategy = strategy_id.strip()
+    normalized_name = name.strip()
+    normalized_note = note.strip()
+    if not normalized_candidate or not normalized_strategy:
+        raise ValueError("候选 ID 和策略 ID 不能为空")
+    if not normalized_name:
+        raise ValueError("策略名称不能为空")
+    if len(normalized_name) > STRATEGY_NAME_MAX_LENGTH:
+        raise ValueError(f"策略名称不能超过 {STRATEGY_NAME_MAX_LENGTH} 个字符")
+    if len(normalized_note) > STRATEGY_NOTE_MAX_LENGTH:
+        raise ValueError(f"策略备注不能超过 {STRATEGY_NOTE_MAX_LENGTH} 个字符")
+    return normalized_candidate, normalized_strategy, normalized_name, normalized_note
+
+
+def _publish_in_transaction(
+    connection: PostgresStateSession,
+    *,
+    candidate_id: str,
+    strategy_id: str,
+    name: str,
+    note: str,
+    created: datetime,
+    source_history_id: str | None,
+    encoded_request: str,
+    encoded_summary: str,
+    expected_updated_at: object,
+) -> tuple[dict[str, object], dict[str, object]]:
+    """在事务内插入策略、迁移候选状态并读回两条记录。"""
+
+    if connection.execute(_CHECK_STRATEGY_NAME_SQL, [name]).fetchone() is not None:
+        raise ValueError(f"已存在同名策略: {name}")
+    candidate_row = connection.execute(
+        _SELECT_CANDIDATE_FOR_PUBLISH_SQL,
+        [candidate_id, CANDIDATE_STATUS_ADOPTED, expected_updated_at],
+    ).fetchone()
+    if candidate_row is None:
+        raise CandidatePublishConflict("候选状态或内容已变化，请刷新后重新发布")
+    connection.execute(
+        _INSERT_SAVED_STRATEGY_SQL,
+        [
+            strategy_id,
+            name,
+            note,
+            source_history_id,
+            created,
+            created,
+            encoded_request,
+            encoded_summary,
+            STRATEGY_TRACKING_OFF,
+        ],
+    )
+    updated_row = connection.execute(
+        _PUBLISH_CANDIDATE_SQL,
+        [
+            CANDIDATE_STATUS_PUBLISHED,
+            strategy_id,
+            created,
+            candidate_id,
+            CANDIDATE_STATUS_ADOPTED,
+            expected_updated_at,
+        ],
+    ).fetchone()
+    if updated_row is None:
+        raise CandidatePublishConflict("候选状态或内容已变化，请刷新后重新发布")
+    strategy_row = connection.execute(_SELECT_SAVED_STRATEGY_SQL, [strategy_id]).fetchone()
+    if strategy_row is None:  # pragma: no cover - inserted above in same transaction
+        raise MarketDataStoreError("策略写入后无法读回")
+    return _decode_candidate_row(updated_row), _decode_strategy_row(strategy_row)
 
 
 class CandidatePublishConflict(MarketDataStoreError):
@@ -248,18 +350,9 @@ class CandidateHistoryMixin:
         """
 
         self._store._require_writer()
-        normalized_candidate = candidate_id.strip()
-        normalized_strategy = strategy_id.strip()
-        normalized_name = name.strip()
-        normalized_note = note.strip()
-        if not normalized_candidate or not normalized_strategy:
-            raise ValueError("候选 ID 和策略 ID 不能为空")
-        if not normalized_name:
-            raise ValueError("策略名称不能为空")
-        if len(normalized_name) > STRATEGY_NAME_MAX_LENGTH:
-            raise ValueError(f"策略名称不能超过 {STRATEGY_NAME_MAX_LENGTH} 个字符")
-        if len(normalized_note) > STRATEGY_NOTE_MAX_LENGTH:
-            raise ValueError(f"策略备注不能超过 {STRATEGY_NOTE_MAX_LENGTH} 个字符")
+        normalized_candidate, normalized_strategy, normalized_name, normalized_note = (
+            _validate_publish_fields(candidate_id, strategy_id, name, note)
+        )
         created = _normalize_timestamp(None, _now())
         normalized_source = (source_history_id or "").strip() or None
         encoded_request = json.dumps(dict(request), ensure_ascii=False, separators=(",", ":"))
@@ -267,65 +360,18 @@ class CandidateHistoryMixin:
         with self._store.history_write_connection() as connection:
             connection.execute("BEGIN")
             try:
-                name_taken = connection.execute(
-                    f"SELECT 1 FROM {SAVED_STRATEGY_TABLE} WHERE name = ? LIMIT 1",
-                    [normalized_name],
-                ).fetchone()
-                if name_taken is not None:
-                    raise ValueError(f"已存在同名策略: {normalized_name}")
-                candidate_row = connection.execute(
-                    f"SELECT {_CANDIDATE_COLUMNS} FROM {CANDIDATE_LIBRARY_TABLE} "
-                    "WHERE candidate_id = ? AND status = ? AND updated_at = CAST(? AS TIMESTAMP)",
-                    [normalized_candidate, CANDIDATE_STATUS_ADOPTED, expected_updated_at],
-                ).fetchone()
-                if candidate_row is None:
-                    raise CandidatePublishConflict("候选状态或内容已变化，请刷新后重新发布")
-                connection.execute(
-                    f"""
-                    INSERT INTO {SAVED_STRATEGY_TABLE} (
-                        strategy_id, name, note, source_history_id, created_at,
-                        updated_at, request_json, summary_json, tracking_status, launched_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
-                    """,
-                    [
-                        normalized_strategy,
-                        normalized_name,
-                        normalized_note,
-                        normalized_source,
-                        created,
-                        created,
-                        encoded_request,
-                        encoded_summary,
-                        STRATEGY_TRACKING_OFF,
-                    ],
+                candidate, strategy = _publish_in_transaction(
+                    connection,
+                    candidate_id=normalized_candidate,
+                    strategy_id=normalized_strategy,
+                    name=normalized_name,
+                    note=normalized_note,
+                    created=created,
+                    source_history_id=normalized_source,
+                    encoded_request=encoded_request,
+                    encoded_summary=encoded_summary,
+                    expected_updated_at=expected_updated_at,
                 )
-                updated_row = connection.execute(
-                    f"""
-                    UPDATE {CANDIDATE_LIBRARY_TABLE}
-                    SET status = ?, published_strategy_id = ?, updated_at = ?
-                    WHERE candidate_id = ? AND status = ?
-                      AND updated_at = CAST(? AS TIMESTAMP)
-                    RETURNING {_CANDIDATE_COLUMNS}
-                    """,
-                    [
-                        CANDIDATE_STATUS_PUBLISHED,
-                        normalized_strategy,
-                        created,
-                        normalized_candidate,
-                        CANDIDATE_STATUS_ADOPTED,
-                        expected_updated_at,
-                    ],
-                ).fetchone()
-                if updated_row is None:
-                    raise CandidatePublishConflict("候选状态或内容已变化，请刷新后重新发布")
-                strategy_row = connection.execute(
-                    f"SELECT {_STRATEGY_COLUMNS} FROM {SAVED_STRATEGY_TABLE} WHERE strategy_id = ?",
-                    [normalized_strategy],
-                ).fetchone()
-                if strategy_row is None:  # pragma: no cover - inserted above in same transaction
-                    raise MarketDataStoreError("策略写入后无法读回")
-                candidate = _decode_candidate_row(updated_row)
-                strategy = _decode_strategy_row(strategy_row)
                 connection.execute("COMMIT")
             except Exception:
                 connection.execute("ROLLBACK")

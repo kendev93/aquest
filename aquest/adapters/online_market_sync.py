@@ -266,69 +266,29 @@ class OnlineMarketSync(_OnlineStagingMixin, _OnlineBarsMixin):
         unchanged_files = 0
         written_bars = 0
         history_sources: Counter[str] = Counter()
-        _report_detail(
-            detail_callback,
-            {
-                "phase": "instrument_discovery",
-                "provider": "eastmoney",
-                "current_status": "completed",
-                "discovery_summary": {
-                    "total_candidates": total,
-                    "listed_instruments": selection.listed_instruments,
-                    "filtered_instruments": selection.filtered_instruments,
-                    "new_instruments": new_instruments,
-                    "existing_instruments": existing_instruments,
-                    "target_source": selection.target_source,
-                    "provider": "eastmoney",
-                },
-            },
+        self._report_discovery_summary(
+            detail_callback, selection, new_instruments, existing_instruments, total
         )
         if progress_callback is not None:
             progress_callback(0, total)
         if targets:
             existing_by_key = self._latest_existing_bars(targets)
-            batches = _partition_targets(targets, config.sync_workers)
-            progress_lock = Lock()
-            progress_count = 0
-
-            def on_target_done() -> None:
-                nonlocal progress_count
-                with progress_lock:
-                    progress_count += 1
-                    current = progress_count
-                if progress_callback is not None:
-                    progress_callback(current, total)
-
-            with ThreadPoolExecutor(
-                max_workers=len(batches),
-                thread_name_prefix="eastmoney-sync",
-            ) as executor:
-                futures = {
-                    executor.submit(
-                        self._sync_batch,
-                        batch,
-                        config,
-                        existing_by_key,
-                        on_target_done,
-                        detail_callback,
-                        abort_check,
-                    ): batch
-                    for batch in batches
-                }
-                for future in as_completed(futures):
-                    batch_report = future.result()
-                    processed += batch_report.processed
-                    updated_files += batch_report.updated_files
-                    unchanged_files += batch_report.unchanged_files
-                    written_bars += batch_report.written_bars
-                    failure_reasons.update(batch_report.failure_reasons)
-                    history_sources.update(batch_report.history_sources)
-        now = self._clock().isoformat()
-        self._store.set_meta("last_online_sync_at", now)
-        self._store.set_meta("last_online_provider", "eastmoney")
-        version = self.provider_version()
-        if version is not None:
-            self._store.set_meta("last_online_provider_version", version)
+            (
+                processed,
+                updated_files,
+                unchanged_files,
+                written_bars,
+                failure_reasons,
+                history_sources,
+            ) = self._sync_batches(
+                targets,
+                config,
+                existing_by_key,
+                progress_callback,
+                detail_callback,
+                abort_check,
+            )
+        version = self._record_sync_meta()
         return MarketSyncReport(
             total_candidates=total,
             processed=processed,
@@ -349,6 +309,105 @@ class OnlineMarketSync(_OnlineStagingMixin, _OnlineBarsMixin):
             execution_mode="thread_pool_direct",
             worker_count=min(config.sync_workers, total) if total else 0,
         )
+
+    @staticmethod
+    def _report_discovery_summary(
+        detail_callback: DetailCallback | None,
+        selection: _TargetSelection,
+        new_instruments: int,
+        existing_instruments: int,
+        total: int,
+    ) -> None:
+        """上报证券列表发现阶段的汇总明细。"""
+
+        _report_detail(
+            detail_callback,
+            {
+                "phase": "instrument_discovery",
+                "provider": "eastmoney",
+                "current_status": "completed",
+                "discovery_summary": {
+                    "total_candidates": total,
+                    "listed_instruments": selection.listed_instruments,
+                    "filtered_instruments": selection.filtered_instruments,
+                    "new_instruments": new_instruments,
+                    "existing_instruments": existing_instruments,
+                    "target_source": selection.target_source,
+                    "provider": "eastmoney",
+                },
+            },
+        )
+
+    def _sync_batches(
+        self,
+        targets: list[Any],
+        config: MarketSyncConfig,
+        existing_by_key: Mapping[tuple[str, str], Any],
+        progress_callback: ProgressCallback | None,
+        detail_callback: DetailCallback | None,
+        abort_check: AbortCheck | None,
+    ) -> tuple[int, int, int, int, Counter[str], Counter[str]]:
+        """并发跑完所有批次并汇总计数与失败原因。"""
+
+        total = len(targets)
+        failure_reasons: Counter[str] = Counter()
+        history_sources: Counter[str] = Counter()
+        processed = updated_files = unchanged_files = written_bars = 0
+        batches = _partition_targets(targets, config.sync_workers)
+        progress_lock = Lock()
+        progress_count = 0
+
+        def on_target_done() -> None:
+            nonlocal progress_count
+            with progress_lock:
+                progress_count += 1
+                current = progress_count
+            if progress_callback is not None:
+                progress_callback(current, total)
+
+        with ThreadPoolExecutor(
+            max_workers=len(batches),
+            thread_name_prefix="eastmoney-sync",
+        ) as executor:
+            futures = {
+                executor.submit(
+                    self._sync_batch,
+                    batch,
+                    config,
+                    existing_by_key,
+                    on_target_done,
+                    detail_callback,
+                    abort_check,
+                ): batch
+                for batch in batches
+            }
+            for future in as_completed(futures):
+                batch_report = future.result()
+                processed += batch_report.processed
+                updated_files += batch_report.updated_files
+                unchanged_files += batch_report.unchanged_files
+                written_bars += batch_report.written_bars
+                failure_reasons.update(batch_report.failure_reasons)
+                history_sources.update(batch_report.history_sources)
+        return (
+            processed,
+            updated_files,
+            unchanged_files,
+            written_bars,
+            failure_reasons,
+            history_sources,
+        )
+
+    def _record_sync_meta(self) -> str | None:
+        """写入最后同步时间与数据源版本并返回版本号。"""
+
+        now = self._clock().isoformat()
+        self._store.set_meta("last_online_sync_at", now)
+        self._store.set_meta("last_online_provider", "eastmoney")
+        version = self.provider_version()
+        if version is not None:
+            self._store.set_meta("last_online_provider_version", version)
+        return version
 
     def _prepare_targets(
         self,

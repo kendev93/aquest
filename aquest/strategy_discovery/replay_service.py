@@ -271,6 +271,103 @@ class StrategyReplayService:
             data_end,
         )
 
+    @staticmethod
+    def _snapshot_progress_reporter(
+        progress_callback: ReplayProgressCallback | None,
+        total_work: int,
+    ) -> Callable[[int, int], None] | None:
+        """构造快照准备阶段的进度回调。"""
+
+        if progress_callback is None:
+            return None
+
+        def report_snapshot_progress(current: int, total: int) -> None:
+            snapshot_ratio = current / total if total > 0 else 0.0
+            progress_callback(
+                0,
+                total_work,
+                "preparing_snapshot",
+                {
+                    "overall_progress": min(1.0, max(0.0, snapshot_ratio / total_work)),
+                    "phase_current": current,
+                    "phase_total": total,
+                    "phase_label": "准备全量行情和指标快照",
+                },
+            )
+
+        return report_snapshot_progress
+
+    @staticmethod
+    def _report_snapshot_ready(
+        progress_callback: ReplayProgressCallback | None,
+        *,
+        total_work: int,
+        config_count: int,
+    ) -> None:
+        """上报快照已就绪、即将开始复核。"""
+
+        if progress_callback is None:
+            return
+        progress_callback(
+            1,
+            total_work,
+            "snapshot_ready",
+            {
+                "overall_progress": 1 / total_work,
+                "phase_current": 0,
+                "phase_total": config_count,
+                "phase_label": "快照已准备，开始全量复核",
+            },
+        )
+
+    def _run_replay_jobs(
+        self,
+        executor: ProcessPoolExecutor,
+        configs: Sequence[dict[str, object]],
+        snapshot_root: str,
+        snapshot_total: int,
+        total_work: int,
+        *,
+        progress_callback: ReplayProgressCallback | None,
+        abort_check: Callable[[], bool] | None,
+    ) -> list[Mapping[str, object]]:
+        """提交并回收全部复核进程任务。"""
+
+        jobs = [
+            (config, str(self._store.database_path), snapshot_root, snapshot_total)
+            for config in configs
+        ]
+        results: list[Mapping[str, object] | None] = [None] * len(jobs)
+        futures = {
+            executor.submit(_evaluate_replay_candidate_process, job): index
+            for index, job in enumerate(jobs)
+        }
+        completed = 0
+        for future in as_completed(futures):
+            if abort_check is not None and abort_check():
+                for pending in futures:
+                    pending.cancel()
+                raise RuntimeError("策略复核已取消")
+            index = futures[future]
+            try:
+                results[index] = dict(future.result())
+            except Exception as exc:  # noqa: BLE001 - isolate one candidate
+                results[index] = _error_report(str(exc))
+            completed += 1
+            if progress_callback is not None:
+                progress_callback(
+                    completed + 1,
+                    total_work,
+                    "replaying",
+                    {
+                        "overall_progress": (completed + 1) / total_work,
+                        "phase_current": completed,
+                        "phase_total": len(jobs),
+                        "phase_label": f"全量复核 {completed}/{len(jobs)}",
+                    },
+                )
+        return [item if item is not None else _error_report("复核结果为空") for item in results]
+
     def _run_parallel(
         self,
         configs: Sequence[dict[str, object]],
@@ -280,24 +377,7 @@ class StrategyReplayService:
         progress_callback: ReplayProgressCallback | None,
         abort_check: Callable[[], bool] | None,
     ) -> list[Mapping[str, object]]:
-        snapshot_progress: Callable[[int, int], None] | None = None
-        if progress_callback is not None:
-
-            def report_snapshot_progress(current: int, total: int) -> None:
-                snapshot_ratio = current / total if total > 0 else 0.0
-                progress_callback(
-                    0,
-                    total_work,
-                    "preparing_snapshot",
-                    {
-                        "overall_progress": min(1.0, max(0.0, snapshot_ratio / total_work)),
-                        "phase_current": current,
-                        "phase_total": total,
-                        "phase_label": "准备全量行情和指标快照",
-                    },
-                )
-
-            snapshot_progress = report_snapshot_progress
+        snapshot_progress = self._snapshot_progress_reporter(progress_callback, total_work)
         if progress_callback is not None:
             progress_callback(
                 0,
@@ -310,7 +390,6 @@ class StrategyReplayService:
                     "phase_label": "准备全量行情和指标快照",
                 },
             )
-
         with build_discovery_snapshot(
             self._store,
             replay_request,
@@ -319,60 +398,21 @@ class StrategyReplayService:
             abort_check=abort_check,
             persist_indicator_cache=self._persist_indicator_cache,
         ) as snapshot:
-            if progress_callback is not None:
-                progress_callback(
-                    1,
-                    total_work,
-                    "snapshot_ready",
-                    {
-                        "overall_progress": 1 / total_work,
-                        "phase_current": 0,
-                        "phase_total": len(configs),
-                        "phase_label": "快照已准备，开始全量复核",
-                    },
-                )
+            self._report_snapshot_ready(
+                progress_callback,
+                total_work=total_work,
+                config_count=len(configs),
+            )
             with self._evaluation_executor(str(snapshot.root)) as executor:
-                jobs = [
-                    (
-                        config,
-                        str(self._store.database_path),
-                        str(snapshot.root),
-                        snapshot.total_candidates,
-                    )
-                    for config in configs
-                ]
-                results: list[Mapping[str, object] | None] = [None] * len(jobs)
-                futures = {
-                    executor.submit(_evaluate_replay_candidate_process, job): index
-                    for index, job in enumerate(jobs)
-                }
-                completed = 0
-                for future in as_completed(futures):
-                    if abort_check is not None and abort_check():
-                        for pending in futures:
-                            pending.cancel()
-                        raise RuntimeError("策略复核已取消")
-                    index = futures[future]
-                    try:
-                        results[index] = dict(future.result())
-                    except Exception as exc:  # noqa: BLE001 - isolate one candidate
-                        results[index] = _error_report(str(exc))
-                    completed += 1
-                    if progress_callback is not None:
-                        progress_callback(
-                            completed + 1,
-                            total_work,
-                            "replaying",
-                            {
-                                "overall_progress": (completed + 1) / total_work,
-                                "phase_current": completed,
-                                "phase_total": len(jobs),
-                                "phase_label": f"全量复核 {completed}/{len(jobs)}",
-                            },
-                        )
-                return [
-                    item if item is not None else _error_report("复核结果为空") for item in results
-                ]
+                return self._run_replay_jobs(
+                    executor,
+                    configs,
+                    str(snapshot.root),
+                    snapshot.total_candidates,
+                    total_work,
+                    progress_callback=progress_callback,
+                    abort_check=abort_check,
+                )
 
     @contextmanager
     def _evaluation_executor(self, snapshot_path: str) -> Iterator[ProcessPoolExecutor]:

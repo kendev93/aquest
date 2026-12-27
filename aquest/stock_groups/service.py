@@ -294,20 +294,7 @@ class StockGroupService:
         members = normalize_members(_items_of(record))
         notes: list[str] = []
         if not members:
-            return GroupPerformance(
-                group_id=str(record["group_id"]),
-                start_date=None,
-                end_date=None,
-                trading_days=0,
-                group_curve=None,
-                market_curve=None,
-                excess_return=None,
-                spread=None,
-                excluded=(),
-                stalled=(),
-                truncated=False,
-                notes=("这一组里没有有效标的",),
-            )
+            return _empty_performance(record, start=None, end=None, notes=("这一组里没有有效标的",))
         created = _as_date(record.get("created_at"))
         start, truncated = _window_start(created)
         if truncated:
@@ -322,17 +309,10 @@ class StockGroupService:
         latest = self._store.latest_trade_date()
         end = latest or date.today()
         if created is not None and latest is not None and created > latest:
-            return GroupPerformance(
-                group_id=str(record["group_id"]),
-                start_date=format_day(start),
-                end_date=format_day(latest),
-                trading_days=0,
-                group_curve=None,
-                market_curve=None,
-                excess_return=None,
-                spread=None,
-                excluded=(),
-                stalled=(),
+            return _empty_performance(
+                record,
+                start=start,
+                end=latest,
                 truncated=truncated,
                 notes=(
                     *notes,
@@ -342,56 +322,92 @@ class StockGroupService:
             )
         market_prices = self._adjusted_market_matrix(start, end, self._market_revision())
         if market_prices.empty:
-            return GroupPerformance(
-                group_id=str(record["group_id"]),
-                start_date=format_day(start),
-                end_date=None,
-                trading_days=0,
-                group_curve=None,
-                market_curve=None,
-                excess_return=None,
-                spread=None,
+            return _empty_performance(
+                record,
+                start=start,
+                end=None,
                 excluded=tuple(member.to_dict() for member in members),
-                stalled=(),
                 truncated=truncated,
                 notes=(*notes, "这段时间里库里没有行情，无法计算表现"),
             )
-        # 组内标的都在全市场矩阵里，按列取子集即可；库里没有行情的成员补成全 NaN
-        # 列，后续 excluded / stalled 会照旧把它们如实点名。
-        group_keys = [f"{member.market}:{member.code}" for member in members]
-        group_prices = market_prices.reindex(columns=group_keys)
-        group_curve = equal_weight_curve(group_prices, GROUP_CURVE_LABEL)
-        market_curve = equal_weight_curve(market_prices, MARKET_CURVE_LABEL)
-        excluded = _excluded(group_prices, members)
-        if excluded:
-            notes.append(f"{len(excluded)} 只标的在起点当天没有收盘价（新股或停牌），未计入曲线")
-        if group_curve is None and not excluded:
-            notes.append("组内标的在起点都没有收盘价，无法计算表现")
-        stalled = stalled_members(group_prices, members)
-        if stalled:
-            # 不替用户把这笔卖掉：摘牌的票按末次收盘价挂着，是「钱还在里面、变现
-            # 不了」的写法。这里只说清楚有几只、从哪天起没了价。
-            earliest = min(str(item["last_date"]) for item in stalled)
-            notes.append(
-                f"{len(stalled)} 只标的自 {earliest} 起不再有价（摘牌或长期停牌）："
-                "曲线中这部分沿用末次收盘价，没有按那个价卖出"
-            )
-        if len(market_prices.index) < MIN_TRADING_DAYS:
-            notes.append("入组至今不足两个交易日，暂时看不出涨跌")
-        return GroupPerformance(
-            group_id=str(record["group_id"]),
-            start_date=format_day(market_prices.index[0]),
-            end_date=format_day(market_prices.index[-1]),
-            trading_days=int(len(market_prices.index)),
-            group_curve=group_curve,
-            market_curve=market_curve,
-            excess_return=excess_return(group_curve, market_curve),
-            spread=member_spread(group_prices, members),
-            excluded=excluded,
-            stalled=stalled,
-            truncated=truncated,
-            notes=tuple(notes),
+        return _group_curve_payload(record, market_prices, members, notes, truncated=truncated)
+
+
+def _empty_performance(
+    record: Mapping[str, object],
+    *,
+    start: date | None,
+    end: date | None,
+    trading_days: int = 0,
+    excluded: Any = (),
+    stalled: Any = (),
+    truncated: bool = False,
+    notes: Sequence[str] = (),
+) -> GroupPerformance:
+    """无有效成员或无行情时返回的空表现结构。"""
+
+    return GroupPerformance(
+        group_id=str(record["group_id"]),
+        start_date=format_day(start) if start is not None else None,
+        end_date=format_day(end) if end is not None else None,
+        trading_days=trading_days,
+        group_curve=None,
+        market_curve=None,
+        excess_return=None,
+        spread=None,
+        excluded=excluded,
+        stalled=stalled,
+        truncated=truncated,
+        notes=tuple(notes),
+    )
+
+
+def _group_curve_payload(
+    record: Mapping[str, object],
+    market_prices: Any,
+    members: Sequence[Any],
+    notes: list[str],
+    *,
+    truncated: bool,
+) -> GroupPerformance:
+    """按全市场矩阵计算等权分组曲线、基准与成员提示。"""
+
+    # 组内标的都在全市场矩阵里，按列取子集即可；库里没有行情的成员补成全 NaN
+    # 列，后续 excluded / stalled 会照旧把它们如实点名。
+    group_keys = [f"{member.market}:{member.code}" for member in members]
+    group_prices = market_prices.reindex(columns=group_keys)
+    group_curve = equal_weight_curve(group_prices, GROUP_CURVE_LABEL)
+    market_curve = equal_weight_curve(market_prices, MARKET_CURVE_LABEL)
+    excluded = _excluded(group_prices, members)
+    if excluded:
+        notes.append(f"{len(excluded)} 只标的在起点当天没有收盘价（新股或停牌），未计入曲线")
+    if group_curve is None and not excluded:
+        notes.append("组内标的在起点都没有收盘价，无法计算表现")
+    stalled = stalled_members(group_prices, members)
+    if stalled:
+        # 不替用户把这笔卖掉：摘牌的票按末次收盘价挂着，是「钱还在里面、变现
+        # 不了」的写法。这里只说清楚有几只、从哪天起没了价。
+        earliest = min(str(item["last_date"]) for item in stalled)
+        notes.append(
+            f"{len(stalled)} 只标的自 {earliest} 起不再有价（摘牌或长期停牌）："
+            "曲线中这部分沿用末次收盘价，没有按那个价卖出"
         )
+    if len(market_prices.index) < MIN_TRADING_DAYS:
+        notes.append("入组至今不足两个交易日，暂时看不出涨跌")
+    return GroupPerformance(
+        group_id=str(record["group_id"]),
+        start_date=format_day(market_prices.index[0]),
+        end_date=format_day(market_prices.index[-1]),
+        trading_days=int(len(market_prices.index)),
+        group_curve=group_curve,
+        market_curve=market_curve,
+        excess_return=excess_return(group_curve, market_curve),
+        spread=member_spread(group_prices, members),
+        excluded=excluded,
+        stalled=stalled,
+        truncated=truncated,
+        notes=tuple(notes),
+    )
 
 
 def _summary_payload(
