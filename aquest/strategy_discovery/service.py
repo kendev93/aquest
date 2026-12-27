@@ -87,6 +87,7 @@ from .discovery_worker import (
 )
 from .evaluation import run_validation_pipeline
 from .evaluation_budget import EvaluationWorkerBudget
+from .fingerprints import trade_fingerprint as trade_fingerprint
 from .models import DiscoveryRequest, StrategyCandidate
 from .refinement import (
     RefinementRadius,
