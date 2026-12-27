@@ -12,6 +12,7 @@ from aquest.adapters import online_market_sync as online_market_sync_module
 from aquest.adapters.baostock_catalog import BaostockCatalogError
 from aquest.adapters.market_data_sync import MarketDataSync
 from aquest.adapters.market_sync import MarketDataCancelledError, MarketSyncConfig
+from aquest.adapters.online_market_selection import _requested_ranges
 from aquest.adapters.online_market_sync import (
     OnlineDataError,
     OnlineMarketClient,
@@ -19,7 +20,6 @@ from aquest.adapters.online_market_sync import (
     OnlineProviderError,
     _ExistingBars,
     _has_new_data,
-    _requested_ranges,
 )
 from aquest.market_data.staging import (
     ProcessRateGate,

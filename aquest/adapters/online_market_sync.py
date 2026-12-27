@@ -5,33 +5,23 @@ from __future__ import annotations
 import logging
 import time
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, replace
-from datetime import date, datetime
+from datetime import datetime
 from threading import Lock, local
-from typing import Any, cast
+from typing import Any
 
 import pandas as pd
 
 from aquest.errors import error_reason
-from aquest.market_data.benchmark import BENCHMARK_FETCH_TIMEOUT_SECONDS, BENCHMARK_SYMBOL
 from aquest.market_data.models import (
     InstrumentBoard,
     InstrumentRef,
     InstrumentType,
     MarketCode,
 )
-from aquest.market_data.staging import (
-    ProviderStagePlan,
-    StageTarget,
-    StageTargetResult,
-    is_throttling_error,
-    latest_frame_from_rows,
-    serialize_latest_rows,
-)
 from aquest.market_data.store import MarketDataStore
-from aquest.market_data.sync_session import latest_completed_session, range_display_bound
 
 from .baostock_catalog import BaostockCatalogError, fetch_all_securities
 from .market_sync import (
@@ -45,12 +35,12 @@ from .market_sync import (
     _instrument_detail,
     _report_detail,
 )
+from .online_market_bars import _FetchedTarget as _FetchedTarget
+from .online_market_bars import _OnlineBarsMixin
 from .online_market_client import OnlineMarketClient as OnlineMarketClient
 from .online_market_client import _default_module
 from .online_market_selection import (
     _EXISTING_SNAPSHOT_BARS,
-    _clip_to_range,
-    _combine_history_sources,
     _empty_selection,
     _ExistingBars,
     _fingerprint_targets,
@@ -60,43 +50,32 @@ from .online_market_selection import (
     _has_new_data,
     _latest_date,
     _merge_selections,
-    _normalize_online_frame,
     _online_supported_types,
     _partition_targets,
-    _requested_ranges,
     _restrict_to_codes,
     _selection_from_online_list,
     _selection_from_stored,
-    _sync_end_date,
     _SyncResult,
     _TargetSelection,
     _unchanged_result,
 )
+from .online_market_staging import _OnlineStagingMixin
 from .online_provider import (
     _BAOSTOCK_CATALOG_MIN_TIMEOUT,
     _DEFAULT_CATALOG_SOURCES,
-    _EMPTY_COLUMNS,
-    _MAX_RETRIES,
     _REQUEST_INTERVAL_SECONDS,
-    _RETRY_BASE_SECONDS,
     _SHANGHAI_TZ,
     _STOCK_BOARDS,
     OnlineDataError,
     OnlineModule,
+    OnlineModuleFactory,
     OnlineProviderError,
     OnlineProviderUnavailable,
     OnlineTarget,
     SleepFunction,
-    _as_shanghai,
     _check_cancelled,
     _fetch_instruments,
-    _is_valid_no_data,
-    _market_for_stock_code,
     _RateLimiter,
-    _valid_empty_frame,
-)
-from .online_provider import (
-    OnlineModuleFactory as OnlineModuleFactory,
 )
 
 logger = logging.getLogger(__name__)
@@ -155,14 +134,7 @@ class _BatchReport:
     history_sources: Mapping[str, int]
 
 
-@dataclass(frozen=True)
-class _FetchedTarget:
-    frame: pd.DataFrame
-    retries: int
-    history_source: str
-
-
-class OnlineMarketSync:
+class OnlineMarketSync(_OnlineStagingMixin, _OnlineBarsMixin):
     #: 每个同步线程自己的写缓冲（线程本地，避免 8 个线程互相等）。
     _bar_buffers: local
     """Synchronize SH/SZ stock data through the project-owned store contract."""
@@ -192,240 +164,6 @@ class OnlineMarketSync:
         """Return whether the provider can be reconstructed safely in a child process."""
 
         return self._module_factory is _default_module
-
-    def fetch_trading_calendar(
-        self,
-        start_date: date,
-        end_date: date,
-        *,
-        timeout: float,
-    ) -> tuple[date, ...]:
-        """Fetch recent observed sessions from the provider's broad-market index."""
-
-        module = self._module_factory()
-        fetcher = getattr(module, "fetch_trading_calendar", None)
-        if not callable(fetcher):
-            raise OnlineProviderUnavailable("当前行情源不支持交易日历读取")
-        values = fetcher(start_date, end_date, timeout=timeout)
-        dates = {
-            value for value in values if isinstance(value, date) and start_date <= value <= end_date
-        }
-        if not dates:
-            raise OnlineDataError("行情源没有返回有效交易日历")
-        return tuple(sorted(dates))
-
-    def fetch_benchmark_bars(
-        self,
-        start_date: date,
-        end_date: date,
-        *,
-        timeout: float = BENCHMARK_FETCH_TIMEOUT_SECONDS,
-    ) -> tuple[tuple[date, float], ...]:
-        """Fetch the 510300 forward-adjusted benchmark series for the given window.
-
-        腾讯优先、东财兜底，和个股通道同一顺序：东财的日线接口会间歇性断连，
-        腾讯的复权日线一直可用；两条都是前复权，整段覆盖口径一致。
-        """
-
-        module = self._module_factory()
-        fetchers: list[tuple[str, Callable[..., pd.DataFrame]]] = []
-        tencent = getattr(module, "fetch_tencent_benchmark_history", None)
-        if callable(tencent):
-            fetchers.append(("Tencent", tencent))
-        eastmoney = getattr(module, "fetch_benchmark_history", None)
-        if callable(eastmoney):
-            fetchers.append(("East Money", eastmoney))
-        if not fetchers:
-            raise OnlineProviderUnavailable("当前行情源不支持基准行情读取")
-        errors: list[str] = []
-        for source, fetcher in fetchers:
-            try:
-                frame = fetcher(
-                    BENCHMARK_SYMBOL,
-                    start_date.strftime("%Y%m%d"),
-                    end_date.strftime("%Y%m%d"),
-                    timeout=timeout,
-                )
-                rows: list[tuple[date, float]] = []
-                for day, close in zip(frame["date"], frame["close"], strict=False):
-                    parsed = day.date() if isinstance(day, datetime) else day
-                    if not isinstance(parsed, date) or not start_date <= parsed <= end_date:
-                        continue
-                    rows.append((parsed, float(close)))
-            except Exception as exc:  # noqa: BLE001 - 换下一个行情源重试
-                errors.append(f"{source}：{exc}")
-                continue
-            if rows:
-                return tuple(sorted(rows))
-            errors.append(f"{source}：没有返回有效日线")
-        raise OnlineDataError("基准行情下载失败，" + "；".join(errors))
-
-    def _stage_covered_session(self, config: MarketSyncConfig, as_of: datetime) -> date | None:
-        """本轮可以按「已有本交易日」裁剪到哪个交易日；判不出来就返回 None（不裁剪）。"""
-
-        if config.full_history or self._store is None:
-            return None
-        return latest_completed_session(self._store, now=as_of)
-
-    def prepare_stage_plan(
-        self,
-        config: MarketSyncConfig,
-        *,
-        abort_check: AbortCheck | None = None,
-    ) -> ProviderStagePlan:
-        """Refresh the universe and build an immutable download plan in the parent."""
-
-        _check_cancelled(abort_check)
-        as_of = self._clock()
-        requested_end = _sync_end_date(config, _as_shanghai(as_of).date())
-        selection, new_instruments, existing_instruments = self._prepare_targets(
-            config, abort_check=abort_check
-        )
-        existing_by_key = self._latest_existing_bars(selection.targets)
-        # 本交易日已经有已收盘日线的标的直接不进下载计划：一次分组查询给出每只标的的最后一根
-        # 已收盘日线，够得上判据的一只请求都不发（以前每次点同步都要把整个范围重新下一遍，
-        # 因为回看重叠段是拿来逐值对照的，而当天那一段早在上一次就对照过了）。
-        # 判不出交易日时一律照旧逐只下——宁可多下一轮，不能漏下该下的那只。
-        session = self._stage_covered_session(config, as_of)
-        # 进度里的区间右端只收「今天确定不出日线」的那些日子；下载请求本身仍然走到今天。
-        display_end = None if self._store is None else range_display_bound(self._store, now=as_of)
-        completed_dates = (
-            self._store.last_completed_dates()
-            if session is not None and self._store is not None
-            else {}
-        )
-        stage_targets: list[StageTarget] = []
-        skipped_current = 0
-        for market, code, instrument_type, board, name in selection.targets:
-            key = (market, code)
-            last_completed = completed_dates.get(key)
-            if session is not None and last_completed is not None and last_completed >= session:
-                skipped_current += 1
-                continue
-            snapshot = existing_by_key.get(key, _ExistingBars(pd.DataFrame()))
-            stage_targets.append(
-                StageTarget(
-                    provider="eastmoney",
-                    market=market,
-                    code=code,
-                    instrument_type=instrument_type,
-                    board=board,
-                    name=name,
-                    requested_ranges=tuple(_requested_ranges(snapshot, config, requested_end)),
-                    existing_first_date=snapshot.first_date,
-                    existing_last_date=snapshot.last_date,
-                    existing_bar_count=snapshot.bar_count,
-                    existing_latest_rows=serialize_latest_rows(snapshot.latest),
-                )
-            )
-        return ProviderStagePlan(
-            provider="eastmoney",
-            targets=tuple(stage_targets),
-            listed_instruments=selection.listed_instruments,
-            filtered_instruments=selection.filtered_instruments,
-            new_instruments=new_instruments,
-            existing_instruments=existing_instruments,
-            target_source=selection.target_source,
-            provider_version=self.provider_version(),
-            instrument_list_fingerprint=selection.fingerprint,
-            as_of=as_of,
-            covered_session=session.isoformat() if session is not None else None,
-            skipped_current=skipped_current,
-            range_display_end=display_end,
-        )
-
-    def fetch_stage_target(
-        self,
-        target: StageTarget,
-        config: MarketSyncConfig,
-        *,
-        abort_check: AbortCheck | None = None,
-        rate_gate: Any | None = None,
-    ) -> StageTargetResult:
-        """Fetch one planned target without opening or modifying the main store."""
-
-        existing = _ExistingBars(
-            latest=latest_frame_from_rows(target.existing_latest_rows),
-            first_date=target.existing_first_date,
-            last_date=target.existing_last_date,
-            bar_count=target.existing_bar_count,
-        )
-        fetched = self._fetch_target(
-            self._module_factory(),
-            cast(MarketCode, target.market),
-            target.code,
-            cast(InstrumentType, target.instrument_type),
-            cast(InstrumentBoard, target.board),
-            target.name,
-            config,
-            existing=existing,
-            requested_ranges=target.requested_ranges,
-            abort_check=abort_check,
-            rate_gate=rate_gate,
-        )
-        if fetched.frame.empty:
-            if fetched.history_source == "no_new_data":
-                unchanged = _unchanged_result(
-                    existing,
-                    retries=fetched.retries,
-                    history_source="no_new_data",
-                )
-                return StageTargetResult(
-                    status="unchanged",
-                    frame=pd.DataFrame(),
-                    written_bars=0,
-                    range_start=unchanged.range_start,
-                    range_end=unchanged.range_end,
-                    retries=unchanged.retries,
-                    history_source=unchanged.history_source,
-                )
-            if existing.latest.empty:
-                raise OnlineDataError(f"在线行情 {target.code} 没有可用日线")
-            return StageTargetResult(
-                status="unchanged",
-                frame=pd.DataFrame(),
-                range_start=(
-                    target.existing_first_date.isoformat()
-                    if target.existing_first_date is not None
-                    else None
-                ),
-                range_end=(
-                    target.existing_last_date.isoformat()
-                    if target.existing_last_date is not None
-                    else None
-                ),
-                retries=fetched.retries,
-                history_source=fetched.history_source,
-            )
-        if (
-            not config.full_history
-            and not existing.latest.empty
-            and not _has_new_data(existing.latest, fetched.frame)
-        ):
-            unchanged = _unchanged_result(
-                existing,
-                retries=fetched.retries,
-                history_source=fetched.history_source,
-            )
-            return StageTargetResult(
-                status="unchanged",
-                frame=pd.DataFrame(),
-                written_bars=0,
-                range_start=unchanged.range_start,
-                range_end=unchanged.range_end,
-                retries=unchanged.retries,
-                history_source=unchanged.history_source,
-            )
-        range_start, range_end = _frame_date_range(fetched.frame)
-        return StageTargetResult(
-            status="updated",
-            frame=fetched.frame,
-            written_bars=len(fetched.frame),
-            range_start=range_start,
-            range_end=range_end,
-            retries=fetched.retries,
-            history_source=fetched.history_source,
-        )
 
     def provider_version(self) -> str | None:
         try:
@@ -609,25 +347,6 @@ class OnlineMarketSync:
             execution_mode="thread_pool_direct",
             worker_count=min(config.sync_workers, total) if total else 0,
         )
-
-    def fetch_daily_bars(
-        self,
-        code: str,
-        *,
-        market: MarketCode | None = None,
-        start_date: date,
-        end_date: date,
-        timeout: float,
-    ) -> pd.DataFrame:
-        frame, _retries, _source = self._fetch_with_retries(
-            self._module_factory(),
-            market=market or _market_for_stock_code(code) or "SZ",
-            code=code,
-            start_date=start_date,
-            end_date=end_date,
-            timeout=timeout,
-        )
-        return frame
 
     def _prepare_targets(
         self,
@@ -992,195 +711,6 @@ class OnlineMarketSync:
             buffer.add(frame)
             return (0, 0)
         return self._store.upsert_online_bars(frame)
-
-    def _fetch_target(
-        self,
-        module: OnlineModule,
-        market: MarketCode,
-        code: str,
-        instrument_type: InstrumentType,
-        board: InstrumentBoard,
-        name: str | None,
-        config: MarketSyncConfig,
-        *,
-        existing: _ExistingBars,
-        requested_ranges: Sequence[tuple[date, date]] | None = None,
-        abort_check: AbortCheck | None = None,
-        rate_gate: Any | None = None,
-    ) -> _FetchedTarget:
-        ranges = list(
-            requested_ranges
-            if requested_ranges is not None
-            else _requested_ranges(
-                existing,
-                config,
-                _sync_end_date(config, _as_shanghai(self._clock()).date()),
-            )
-        )
-        if not ranges:
-            return _FetchedTarget(pd.DataFrame(), 0, "already_complete")
-        normalized_parts: list[pd.DataFrame] = []
-        history_sources: list[str] = []
-        empty_ranges: list[tuple[date, date]] = []
-        valid_empty_ranges: list[tuple[date, date]] = []
-        retries = 0
-        for start_date, requested_end in ranges:
-            if abort_check is not None and abort_check():
-                raise MarketDataCancelledError("行情同步已取消")
-            frame, range_retries, history_source = self._fetch_with_retries(
-                module,
-                market=market,
-                code=code,
-                start_date=start_date,
-                end_date=requested_end,
-                timeout=config.timeout,
-                abort_check=abort_check,
-                rate_gate=rate_gate,
-            )
-            retries += range_retries
-            if frame.empty:
-                if _is_valid_no_data(frame):
-                    valid_empty_ranges.append((start_date, requested_end))
-                    history_sources.append("no_new_data")
-                else:
-                    empty_ranges.append((start_date, requested_end))
-                continue
-            normalized = _normalize_online_frame(
-                frame,
-                market=market,
-                code=code,
-                instrument_type=instrument_type,
-                board=board,
-                name=name,
-                now=self._clock(),
-                provider=history_source,
-            )
-            normalized = _clip_to_range(normalized, start_date, requested_end)
-            if normalized.empty:
-                empty_ranges.append((start_date, requested_end))
-                continue
-            normalized_parts.append(normalized)
-            history_sources.append(history_source)
-        if not normalized_parts:
-            if valid_empty_ranges and not empty_ranges:
-                return _FetchedTarget(pd.DataFrame(), retries, "no_new_data")
-            raise OnlineDataError(f"在线行情 {code} 没有可用日线：所有请求范围均为空")
-        if empty_ranges:
-            labels = ", ".join(
-                f"{start.isoformat()}~{end.isoformat()}" for start, end in empty_ranges[:3]
-            )
-            raise OnlineDataError(
-                f"在线行情 {code} 有 {len(empty_ranges)} 个请求范围没有可用日线"
-                f"（{labels}）；未应用部分结果"
-            )
-        normalized = (
-            pd.concat(normalized_parts, ignore_index=True)
-            .sort_values("date", kind="stable")
-            .drop_duplicates(subset=["date"], keep="last")
-            .reset_index(drop=True)
-        )
-        return _FetchedTarget(
-            normalized,
-            retries,
-            _combine_history_sources(history_sources),
-        )
-
-    def _fetch_with_retries(
-        self,
-        module: OnlineModule,
-        *,
-        market: MarketCode,
-        code: str,
-        start_date: date,
-        end_date: date,
-        timeout: float,
-        abort_check: AbortCheck | None = None,
-        rate_gate: Any | None = None,
-    ) -> tuple[pd.DataFrame, int, str]:
-        date_start = start_date.strftime("%Y%m%d")
-        date_end = end_date.strftime("%Y%m%d")
-        # Tencent leads: East Money's day-kline endpoint is only intermittently
-        # reachable (measured 2026-09-20, see docs/archive/datasource-survey-2026-09-20.md
-        # section II) while Tencent's stayed up across every probe and carries
-        # `amount` plus full ETF history.  East Money stays as the fallback so a
-        # Tencent outage does not take the channel down entirely.
-        source_requests: tuple[tuple[str, str, dict[str, object]], ...] = (
-            (
-                "tencent",
-                "fetch_tencent_daily_history",
-                {
-                    "market": market,
-                    "code": code,
-                    "start_date": date_start,
-                    "end_date": date_end,
-                    "timeout": timeout,
-                },
-            ),
-            (
-                "eastmoney",
-                "fetch_daily_history",
-                {
-                    "symbol": code,
-                    "start_date": date_start,
-                    "end_date": date_end,
-                    "timeout": timeout,
-                },
-            ),
-        )
-        errors: list[str] = []
-        no_data_sources: list[str] = []
-        available = False
-        retries = 0
-        for source_name, method_name, kwargs in source_requests:
-            method = getattr(module, method_name, None)
-            if not callable(method):
-                continue
-            available = True
-            for attempt in range(_MAX_RETRIES + 1):
-                if abort_check is not None and abort_check():
-                    raise MarketDataCancelledError("行情同步已取消")
-                if rate_gate is None:
-                    self._rate_limiter.wait()
-                else:
-                    rate_gate.wait(source_name)
-                try:
-                    frame = method(**kwargs)
-                    if not isinstance(frame, pd.DataFrame):
-                        raise OnlineDataError(f"{source_name} 响应不是 DataFrame")
-                    if rate_gate is not None:
-                        rate_gate.report(success=True, provider=source_name)
-                    if frame.empty:
-                        if _is_valid_no_data(frame):
-                            no_data_sources.append(source_name)
-                        else:
-                            errors.append(f"{source_name}: 空日线响应没有明确的无数据标记")
-                        break
-                    return frame, retries, source_name
-                except OnlineDataError as exc:
-                    if rate_gate is not None:
-                        rate_gate.report(success=False, provider=source_name)
-                    errors.append(f"{source_name}: {exc}")
-                    break
-                except Exception as exc:  # noqa: BLE001 - upstream errors are retriable
-                    if rate_gate is not None:
-                        rate_gate.report(
-                            success=False,
-                            throttled=is_throttling_error(exc),
-                            provider=source_name,
-                        )
-                    errors.append(f"{source_name}: {exc}")
-                    if attempt == _MAX_RETRIES:
-                        break
-                    retries += 1
-                    self._sleep(_RETRY_BASE_SECONDS * (2**attempt))
-        if not available:
-            raise OnlineProviderError("在线行情未提供可用的股票日线接口")
-        if errors:
-            detail = "; ".join(errors[-3:])
-            raise OnlineProviderError(f"在线行情获取 {code} 日线失败: {detail}")
-        if no_data_sources:
-            return _valid_empty_frame(_EMPTY_COLUMNS), retries, "no_new_data"
-        return pd.DataFrame(), retries, "empty"
 
 
 __all__ = [
