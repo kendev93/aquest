@@ -6,11 +6,229 @@ from collections.abc import Iterable, Mapping
 from datetime import date
 from typing import cast
 
+from .postgres_state import PostgresStateSession
 from .store_base import MarketDataStoreError, _now, _timestamp_text
 from .store_indicator_cache_read import (
     _CHUNK_FINGERPRINT_MARKER,
     _IndicatorCacheStoreBase,
 )
+
+_CacheIdentity = tuple[str, str, str, str, str]
+_CacheVersionFingerprint = tuple[str, str]
+_CacheChunkKey = tuple[str, str, str, str, str, object]
+
+_CUSTOM_CACHE_DELETE_SQL = """
+    DELETE FROM custom_indicator_cache
+    WHERE market = ?
+      AND code = ?
+      AND timeframe = ?
+      AND price_basis = ?
+      AND formula_hash = ?
+      AND parameter_hash = ?
+      AND (engine_version <> ? OR data_fingerprint <> ?)
+    """
+
+_CUSTOM_CACHE_UPSERT_SQL = """
+    INSERT INTO custom_indicator_cache (
+        market, code, timeframe, price_basis, formula_hash,
+        parameter_hash, engine_version, parameter_json,
+        value_names_json, signal_names_json, data_fingerprint,
+        data_start, data_end, data_length, minimum_bars,
+        recommended_bars, values_blob, signals_blob, computed_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT (
+        market, code, timeframe, price_basis, formula_hash,
+        parameter_hash, engine_version, data_fingerprint
+    ) DO UPDATE SET
+        parameter_json = excluded.parameter_json,
+        value_names_json = excluded.value_names_json,
+        signal_names_json = excluded.signal_names_json,
+        data_start = excluded.data_start,
+        data_end = excluded.data_end,
+        data_length = excluded.data_length,
+        minimum_bars = excluded.minimum_bars,
+        recommended_bars = excluded.recommended_bars,
+        values_blob = excluded.values_blob,
+        signals_blob = excluded.signals_blob,
+        computed_at = excluded.computed_at
+    """
+
+
+def _plan_indicator_cache_pruning(
+    pending: list[Mapping[str, object]],
+    *,
+    preserve_other_chunks: bool,
+) -> tuple[
+    dict[_CacheIdentity, _CacheVersionFingerprint],
+    dict[_CacheChunkKey, _CacheVersionFingerprint],
+    dict[_CacheIdentity, str],
+]:
+    """按公式身份汇总需要清理的旧版本、旧分块与旧整段 revision。"""
+
+    stale: dict[_CacheIdentity, _CacheVersionFingerprint] = {}
+    stale_chunks: dict[_CacheChunkKey, _CacheVersionFingerprint] = {}
+    legacy_revisions: dict[_CacheIdentity, str] = {}
+    for entry in pending:
+        identity: _CacheIdentity = (
+            str(entry["market"]).strip().upper(),
+            str(entry["code"]).strip(),
+            str(entry["timeframe"]),
+            str(entry["price_basis"]),
+            str(entry["formula_id"]),
+        )
+        version_and_fingerprint: _CacheVersionFingerprint = (
+            str(entry["formula_version"]),
+            str(entry["data_fingerprint"]),
+        )
+        if preserve_other_chunks:
+            stale_chunks[(*identity, entry.get("data_start"))] = version_and_fingerprint
+            revision, marker, _digest = str(entry["data_fingerprint"]).partition(
+                _CHUNK_FINGERPRINT_MARKER
+            )
+            if marker:
+                legacy_revisions[identity] = revision
+        else:
+            stale[identity] = version_and_fingerprint
+    return stale, stale_chunks, legacy_revisions
+
+
+def _delete_stale_identity_rows(
+    connection: PostgresStateSession,
+    stale: Mapping[_CacheIdentity, _CacheVersionFingerprint],
+) -> None:
+    """删除同一公式身份下非当前数据版本的缓存行。"""
+
+    for (
+        market,
+        code,
+        timeframe,
+        price_basis,
+        formula_id,
+    ), (formula_version, data_fingerprint) in stale.items():
+        # Only the current data generation is useful. Keeping stale
+        # generations would make this derived table grow forever.
+        connection.execute(
+            """
+            DELETE FROM indicator_cache
+            WHERE market = ?
+              AND code = ?
+              AND timeframe = ?
+              AND price_basis = ?
+              AND formula_id = ?
+              AND (formula_version <> ? OR data_fingerprint <> ?)
+            """,
+            [
+                market,
+                code,
+                timeframe,
+                price_basis,
+                formula_id,
+                formula_version,
+                data_fingerprint,
+            ],
+        )
+
+
+def _delete_stale_chunk_rows(
+    connection: PostgresStateSession,
+    legacy_revisions: Mapping[_CacheIdentity, str],
+    stale_chunks: Mapping[_CacheChunkKey, _CacheVersionFingerprint],
+) -> None:
+    """分块写入前清掉同 revision 的整段旧缓存与同年度内的过期分块。"""
+
+    for (
+        market,
+        code,
+        timeframe,
+        price_basis,
+        formula_id,
+    ), revision in legacy_revisions.items():
+        # A previous whole-series cache with this same current
+        # revision overlaps the annual offsets but has no chunk
+        # source hash. Retire it before publishing annual rows.
+        connection.execute(
+            """
+            DELETE FROM indicator_cache
+            WHERE market = ? AND code = ? AND timeframe = ?
+              AND price_basis = ? AND formula_id = ?
+              AND data_fingerprint = ?
+            """,
+            [market, code, timeframe, price_basis, formula_id, revision],
+        )
+    for (
+        market,
+        code,
+        timeframe,
+        price_basis,
+        formula_id,
+        data_start,
+    ), (formula_version, data_fingerprint) in stale_chunks.items():
+        connection.execute(
+            """
+            DELETE FROM indicator_cache
+            WHERE market = ? AND code = ? AND timeframe = ?
+              AND price_basis = ? AND formula_id = ?
+              AND data_start >= date_trunc('year', CAST(? AS DATE))
+              AND data_start < date_trunc('year', CAST(? AS DATE))
+                                + INTERVAL '1 year'
+              AND (formula_version <> ? OR data_fingerprint <> ?)
+            """,
+            [
+                market,
+                code,
+                timeframe,
+                price_basis,
+                formula_id,
+                data_start,
+                data_start,
+                formula_version,
+                data_fingerprint,
+            ],
+        )
+
+
+def _insert_indicator_cache_entries(
+    connection: PostgresStateSession,
+    pending: list[Mapping[str, object]],
+) -> None:
+    """写入（或覆盖）待落库的内置指标缓存行。"""
+
+    for entry in pending:
+        connection.execute(
+            """
+            INSERT INTO indicator_cache (
+                market, code, timeframe, price_basis, formula_id,
+                formula_version, data_fingerprint, bar_offset, data_start,
+                data_end, data_length, values_blob, signals_blob, computed_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (
+                market, code, timeframe, price_basis, formula_id,
+                formula_version, data_fingerprint, bar_offset
+            ) DO UPDATE SET
+                data_start = excluded.data_start,
+                data_end = excluded.data_end,
+                data_length = excluded.data_length,
+                values_blob = excluded.values_blob,
+                signals_blob = excluded.signals_blob,
+                computed_at = excluded.computed_at
+            """,
+            [
+                str(entry["market"]).strip().upper(),
+                str(entry["code"]).strip(),
+                str(entry["timeframe"]),
+                str(entry["price_basis"]),
+                str(entry["formula_id"]),
+                str(entry["formula_version"]),
+                str(entry["data_fingerprint"]),
+                int(cast(int, entry["bar_offset"])),
+                entry["data_start"],
+                entry["data_end"],
+                int(cast(int, entry["data_length"])),
+                entry["values_blob"],
+                entry["signals_blob"],
+                _now(),
+            ],
+        )
 
 
 class _IndicatorCacheWriteMixin(_IndicatorCacheStoreBase):
@@ -68,148 +286,16 @@ class _IndicatorCacheWriteMixin(_IndicatorCacheStoreBase):
         self._store._require_writer()
         # 同一个公式的多个分块共用一次清理：先按公式身份去重删除过期版本，
         # 再逐块写入，避免每一块都重复扫一遍表。
-        stale: dict[tuple[str, str, str, str, str], tuple[str, str]] = {}
-        stale_chunks: dict[tuple[str, str, str, str, str, object], tuple[str, str]] = {}
-        legacy_revisions: dict[tuple[str, str, str, str, str], str] = {}
-        for entry in pending:
-            identity = (
-                str(entry["market"]).strip().upper(),
-                str(entry["code"]).strip(),
-                str(entry["timeframe"]),
-                str(entry["price_basis"]),
-                str(entry["formula_id"]),
-            )
-            version_and_fingerprint = (
-                str(entry["formula_version"]),
-                str(entry["data_fingerprint"]),
-            )
-            if preserve_other_chunks:
-                stale_chunks[(*identity, entry.get("data_start"))] = version_and_fingerprint
-                revision, marker, _digest = str(entry["data_fingerprint"]).partition(
-                    _CHUNK_FINGERPRINT_MARKER
-                )
-                if marker:
-                    legacy_revisions[identity] = revision
-            else:
-                stale[identity] = version_and_fingerprint
+        stale, stale_chunks, legacy_revisions = _plan_indicator_cache_pruning(
+            pending, preserve_other_chunks=preserve_other_chunks
+        )
         with self._store.locked_write_connection() as connection:
             connection.execute("BEGIN")
             try:
-                for (
-                    market,
-                    code,
-                    timeframe,
-                    price_basis,
-                    formula_id,
-                ), (formula_version, data_fingerprint) in stale.items():
-                    # Only the current data generation is useful. Keeping stale
-                    # generations would make this derived table grow forever.
-                    connection.execute(
-                        """
-                        DELETE FROM indicator_cache
-                        WHERE market = ?
-                          AND code = ?
-                          AND timeframe = ?
-                          AND price_basis = ?
-                          AND formula_id = ?
-                          AND (formula_version <> ? OR data_fingerprint <> ?)
-                        """,
-                        [
-                            market,
-                            code,
-                            timeframe,
-                            price_basis,
-                            formula_id,
-                            formula_version,
-                            data_fingerprint,
-                        ],
-                    )
+                _delete_stale_identity_rows(connection, stale)
                 if preserve_other_chunks:
-                    for (
-                        market,
-                        code,
-                        timeframe,
-                        price_basis,
-                        formula_id,
-                    ), revision in legacy_revisions.items():
-                        # A previous whole-series cache with this same current
-                        # revision overlaps the annual offsets but has no chunk
-                        # source hash. Retire it before publishing annual rows.
-                        connection.execute(
-                            """
-                            DELETE FROM indicator_cache
-                            WHERE market = ? AND code = ? AND timeframe = ?
-                              AND price_basis = ? AND formula_id = ?
-                              AND data_fingerprint = ?
-                            """,
-                            [market, code, timeframe, price_basis, formula_id, revision],
-                        )
-                    for (
-                        market,
-                        code,
-                        timeframe,
-                        price_basis,
-                        formula_id,
-                        data_start,
-                    ), (formula_version, data_fingerprint) in stale_chunks.items():
-                        connection.execute(
-                            """
-                            DELETE FROM indicator_cache
-                            WHERE market = ? AND code = ? AND timeframe = ?
-                              AND price_basis = ? AND formula_id = ?
-                              AND data_start >= date_trunc('year', CAST(? AS DATE))
-                              AND data_start < date_trunc('year', CAST(? AS DATE))
-                                                + INTERVAL '1 year'
-                              AND (formula_version <> ? OR data_fingerprint <> ?)
-                            """,
-                            [
-                                market,
-                                code,
-                                timeframe,
-                                price_basis,
-                                formula_id,
-                                data_start,
-                                data_start,
-                                formula_version,
-                                data_fingerprint,
-                            ],
-                        )
-                for entry in pending:
-                    connection.execute(
-                        """
-                        INSERT INTO indicator_cache (
-                            market, code, timeframe, price_basis, formula_id,
-                            formula_version, data_fingerprint, bar_offset, data_start,
-                            data_end, data_length, values_blob, signals_blob, computed_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        ON CONFLICT (
-                            market, code, timeframe, price_basis, formula_id,
-                            formula_version, data_fingerprint, bar_offset
-                        ) DO UPDATE SET
-                            data_start = excluded.data_start,
-                            data_end = excluded.data_end,
-                            data_length = excluded.data_length,
-                            values_blob = excluded.values_blob,
-                            signals_blob = excluded.signals_blob,
-                            computed_at = excluded.computed_at
-                        """,
-                        [
-                            str(entry["market"]).strip().upper(),
-                            str(entry["code"]).strip(),
-                            str(entry["timeframe"]),
-                            str(entry["price_basis"]),
-                            str(entry["formula_id"]),
-                            str(entry["formula_version"]),
-                            str(entry["data_fingerprint"]),
-                            int(cast(int, entry["bar_offset"])),
-                            entry["data_start"],
-                            entry["data_end"],
-                            int(cast(int, entry["data_length"])),
-                            entry["values_blob"],
-                            entry["signals_blob"],
-                            _now(),
-                        ],
-                    )
+                    _delete_stale_chunk_rows(connection, legacy_revisions, stale_chunks)
+                _insert_indicator_cache_entries(connection, pending)
                 connection.execute("COMMIT")
             except Exception:
                 connection.execute("ROLLBACK")
@@ -315,16 +401,7 @@ class _IndicatorCacheWriteMixin(_IndicatorCacheStoreBase):
             connection.execute("BEGIN")
             try:
                 connection.execute(
-                    """
-                    DELETE FROM custom_indicator_cache
-                    WHERE market = ?
-                      AND code = ?
-                      AND timeframe = ?
-                      AND price_basis = ?
-                      AND formula_hash = ?
-                      AND parameter_hash = ?
-                      AND (engine_version <> ? OR data_fingerprint <> ?)
-                    """,
+                    _CUSTOM_CACHE_DELETE_SQL,
                     [
                         normalized_market,
                         normalized_code,
@@ -337,30 +414,7 @@ class _IndicatorCacheWriteMixin(_IndicatorCacheStoreBase):
                     ],
                 )
                 connection.execute(
-                    """
-                    INSERT INTO custom_indicator_cache (
-                        market, code, timeframe, price_basis, formula_hash,
-                        parameter_hash, engine_version, parameter_json,
-                        value_names_json, signal_names_json, data_fingerprint,
-                        data_start, data_end, data_length, minimum_bars,
-                        recommended_bars, values_blob, signals_blob, computed_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT (
-                        market, code, timeframe, price_basis, formula_hash,
-                        parameter_hash, engine_version, data_fingerprint
-                    ) DO UPDATE SET
-                        parameter_json = excluded.parameter_json,
-                        value_names_json = excluded.value_names_json,
-                        signal_names_json = excluded.signal_names_json,
-                        data_start = excluded.data_start,
-                        data_end = excluded.data_end,
-                        data_length = excluded.data_length,
-                        minimum_bars = excluded.minimum_bars,
-                        recommended_bars = excluded.recommended_bars,
-                        values_blob = excluded.values_blob,
-                        signals_blob = excluded.signals_blob,
-                        computed_at = excluded.computed_at
-                    """,
+                    _CUSTOM_CACHE_UPSERT_SQL,
                     [
                         normalized_market,
                         normalized_code,

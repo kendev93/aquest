@@ -207,25 +207,16 @@ def rebalance_targets(state: dict[str, Any], slots: int, band: float) -> dict[st
     }
 
 
-def execute_orders(
+def _execute_pending_sells(
     state: dict[str, Any],
-    buys: list[dict[str, Any]],
-    signal_day: str,
-    trade_day: str,
+    positions: dict[str, Any],
     quote: Callable[[str], tuple[float, float] | None],
     version_config: Callable[[dict[str, Any]], PortfolioBacktestConfig | None],
-    *,
-    slots: int = DEFAULT_SLOTS,
-    rebalance: dict[str, float] | None = None,
+    trade_day: str,
+    sold: set[str],
 ) -> None:
-    """先卖后买；没有卖出成交的仓位不会变成买入名额。再平衡与卖出同一次开盘成交。
+    """按开盘价执行前一日挂起的卖出委托，并登记冷却。"""
 
-    这是「信号榜最理想执行」的模拟盘：按开盘价成交，不计佣金、印花税与滑点。
-    """
-
-    positions = state["positions"]
-    initial = not state["started"]
-    sold: set[str] = set()
     for symbol, order in list(state["pending"].items()):
         position = positions[symbol]
         prices = quote(symbol)
@@ -254,7 +245,18 @@ def execute_orders(
         del positions[symbol], state["pending"][symbol]
         sold.add(symbol)
 
-    # 再平衡减仓：与卖出同一次开盘成交；部分卖出后仓位保留，也不进冷却。
+
+def _execute_rebalance_trims(
+    state: dict[str, Any],
+    positions: dict[str, Any],
+    quote: Callable[[str], tuple[float, float] | None],
+    version_config: Callable[[dict[str, Any]], PortfolioBacktestConfig | None],
+    signal_day: str,
+    trade_day: str,
+    rebalance: dict[str, float] | None,
+) -> None:
+    """再平衡减仓：与卖出同一次开盘成交；部分卖出后仓位保留，也不进冷却。"""
+
     for symbol, target in (rebalance or {}).items():
         position = positions.get(symbol)
         if position is None or symbol in state["pending"]:
@@ -290,12 +292,24 @@ def execute_orders(
             }
         )
 
-    available = min(slots - len(positions), slots if initial else len(sold))
-    # 每个空位最多用当前总权益的一个目标仓位的额度，未成交资金继续留在现金中。
-    open_equity = state["cash"] + sum(
-        position["size"] * (prices[0] if (prices := quote(symbol)) else position["mark"])
-        for symbol, position in positions.items()
-    )
+
+def _open_new_positions(
+    state: dict[str, Any],
+    positions: dict[str, Any],
+    buys: list[dict[str, Any]],
+    signal_day: str,
+    trade_day: str,
+    quote: Callable[[str], tuple[float, float] | None],
+    version_config: Callable[[dict[str, Any]], PortfolioBacktestConfig | None],
+    *,
+    slots: int,
+    initial: bool,
+    sold: set[str],
+    available: int,
+    open_equity: float,
+) -> None:
+    """按信号榜顺序用剩余名额建仓，每个名额最多用当前总权益的一个目标仓位额度。"""
+
     for rank, row in enumerate(buys, start=1):
         if available <= 0:
             break
@@ -343,7 +357,18 @@ def execute_orders(
         )
         available -= 1
 
-    # 再平衡补仓：新开仓先用钱，剩下的现金补低配；缺口大的先补。
+
+def _execute_rebalance_adds(
+    state: dict[str, Any],
+    positions: dict[str, Any],
+    quote: Callable[[str], tuple[float, float] | None],
+    version_config: Callable[[dict[str, Any]], PortfolioBacktestConfig | None],
+    signal_day: str,
+    trade_day: str,
+    rebalance: dict[str, float] | None,
+) -> None:
+    """再平衡补仓：新开仓先用钱，剩下的现金补低配；缺口大的先补。"""
+
     planned = [symbol for symbol in (rebalance or {}) if symbol in positions]
     for symbol in sorted(planned, key=lambda key: positions[key]["size"] * positions[key]["mark"]):
         position = positions[symbol]
@@ -379,8 +404,64 @@ def execute_orders(
             }
         )
 
-    state["started"] = True
+
+def _mark_positions(
+    positions: Mapping[str, dict[str, Any]],
+    quote: Callable[[str], tuple[float, float] | None],
+) -> None:
+    """收盘后按最新报价更新持仓市值标记。"""
+
     for symbol, position in positions.items():
         if prices := quote(symbol):
             position["mark"] = prices[1]
+
+
+def execute_orders(
+    state: dict[str, Any],
+    buys: list[dict[str, Any]],
+    signal_day: str,
+    trade_day: str,
+    quote: Callable[[str], tuple[float, float] | None],
+    version_config: Callable[[dict[str, Any]], PortfolioBacktestConfig | None],
+    *,
+    slots: int = DEFAULT_SLOTS,
+    rebalance: dict[str, float] | None = None,
+) -> None:
+    """先卖后买；没有卖出成交的仓位不会变成买入名额。再平衡与卖出同一次开盘成交。
+
+    这是「信号榜最理想执行」的模拟盘：按开盘价成交，不计佣金、印花税与滑点。
+    """
+
+    positions = state["positions"]
+    initial = not state["started"]
+    sold: set[str] = set()
+    _execute_pending_sells(state, positions, quote, version_config, trade_day, sold)
+    _execute_rebalance_trims(
+        state, positions, quote, version_config, signal_day, trade_day, rebalance
+    )
+    available = min(slots - len(positions), slots if initial else len(sold))
+    # 每个空位最多用当前总权益的一个目标仓位的额度，未成交资金继续留在现金中。
+    open_equity = state["cash"] + sum(
+        position["size"] * (prices[0] if (prices := quote(symbol)) else position["mark"])
+        for symbol, position in positions.items()
+    )
+    _open_new_positions(
+        state,
+        positions,
+        buys,
+        signal_day,
+        trade_day,
+        quote,
+        version_config,
+        slots=slots,
+        initial=initial,
+        sold=sold,
+        available=available,
+        open_equity=open_equity,
+    )
+    _execute_rebalance_adds(
+        state, positions, quote, version_config, signal_day, trade_day, rebalance
+    )
+    state["started"] = True
+    _mark_positions(positions, quote)
     state["cooldown"] = {symbol: days - 1 for symbol, days in state["cooldown"].items() if days > 1}
