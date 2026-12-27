@@ -494,10 +494,15 @@ def test_cross_type_history_keeps_a_quota_for_every_type(tmp_path) -> None:
 
     rows = store.list_backtest_history_all(limit_per_type=3)
 
-    assert [row["history_id"] for row in rows][:3] == [
+    assert [row["history_id"] for row in rows] == [
         "factor-1",
         "portfolio-24",
         "portfolio-23",
+        "portfolio-22",
+    ]
+    assert [row["history_id"] for row in store.list_backtest_history_all(limit_per_type=0)] == [
+        "factor-1",
+        "portfolio-24",
     ]
     assert sum(1 for row in rows if row["backtest_type"] == "portfolio") == 3
     assert sum(1 for row in rows if row["backtest_type"] == "factor_test") == 1

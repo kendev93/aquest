@@ -360,19 +360,20 @@ class BacktestHistoryMixin:
         with self._store.history_read_session() as connection:
             rows = connection.execute(
                 f"""
+                WITH ranked AS (
+                    SELECT history_id, row_number() OVER (
+                        PARTITION BY backtest_type ORDER BY finished_at DESC, history_id DESC
+                    ) AS type_rank
+                    FROM backtest_history
+                )
                 SELECT {_BACKTEST_HISTORY_LIST_COLUMNS}
                 FROM backtest_history
+                WHERE history_id IN (SELECT history_id FROM ranked WHERE type_rank <= ?)
                 ORDER BY finished_at DESC, history_id DESC
-                """
+                """,
+                [limit],
             ).fetchall()
-            kept: dict[str, int] = {}
-            selected: list[tuple[tuple[object, ...], str]] = []
-            for row in rows:
-                backtest_type = str(row[1])
-                if kept.get(backtest_type, 0) >= limit:
-                    continue
-                kept[backtest_type] = kept.get(backtest_type, 0) + 1
-                selected.append((row, backtest_type))
+            selected = [(row, str(row[1])) for row in rows]
             stale_ids = [
                 str(row[0])
                 for row, backtest_type in selected
