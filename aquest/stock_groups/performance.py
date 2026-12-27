@@ -28,7 +28,7 @@ import pandas as pd
 
 from aquest.market_data.adjustment import CorporateAction, build_factor_series
 from aquest.market_data.models import InstrumentRef, MarketCode
-from aquest.market_data.store_bars import corporate_actions_from_frame
+from aquest.market_data.store_corporate_actions import corporate_actions_from_frame
 from aquest.portfolio_backtest.benchmark import curve_performance
 
 from .models import (

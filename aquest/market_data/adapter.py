@@ -14,7 +14,7 @@ import pandas as pd
 from .adjustment import CorporateAction
 from .models import InstrumentBoard, InstrumentType, MarketCode, StockRef
 from .store import MarketDataStore
-from .store_bars import corporate_actions_from_frame
+from .store_corporate_actions import corporate_actions_from_frame
 
 _CODE_PATTERN = re.compile(r"^\d{6}$")
 _MARKET_PATTERN = re.compile(r"^(SH|SZ)[:\s-]?([0-9]{6})$", re.IGNORECASE)

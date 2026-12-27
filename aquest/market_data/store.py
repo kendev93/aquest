@@ -24,6 +24,9 @@ from .store_base import (
     default_data_dir,
     default_database_path,
 )
+from .store_benchmarks import BenchmarkBarsStore
+from .store_calendar import TradingCalendarStore
+from .store_corporate_actions import CorporateActionsStore
 from .store_health import HealthStore, build_report
 from .store_history import (
     STOCK_GROUP_SOURCE_MANUAL,
@@ -46,6 +49,9 @@ class MarketDataStore(_StoreBase):
             database_path, read_only=read_only, pool_read_connections=pool_read_connections
         )
         self._bars = BarsStore(self)
+        self._actions = CorporateActionsStore(self)
+        self._calendar = TradingCalendarStore(self)
+        self._benchmarks = BenchmarkBarsStore(self)
         self._history = HistoryStore(self)
         self._health = HealthStore(self)
         self._indicator_cache = IndicatorCacheStore(self)
@@ -188,7 +194,7 @@ class MarketDataStore(_StoreBase):
         source: str = "online",
         provider: str = "eastmoney",
     ) -> int:
-        return self._bars.upsert_corporate_actions(actions, source=source, provider=provider)
+        return self._actions.upsert_corporate_actions(actions, source=source, provider=provider)
 
     def read_corporate_actions(
         self,
@@ -198,7 +204,7 @@ class MarketDataStore(_StoreBase):
         start_date: date | None = None,
         end_date: date | None = None,
     ) -> pd.DataFrame:
-        return self._bars.read_corporate_actions(
+        return self._actions.read_corporate_actions(
             market,
             code,
             start_date=start_date,
@@ -209,15 +215,15 @@ class MarketDataStore(_StoreBase):
         self,
         instruments: Iterable[InstrumentRef | StockRef | tuple[str, str]],
     ) -> pd.DataFrame:
-        return self._bars.read_corporate_actions_batch(instruments)
+        return self._actions.read_corporate_actions_batch(instruments)
 
     def read_all_corporate_actions(self) -> pd.DataFrame:
         """读取事件表全部事件，供全市场观察路径一次取回。"""
 
-        return self._bars.read_all_corporate_actions()
+        return self._actions.read_all_corporate_actions()
 
     def corporate_actions_version(self) -> str:
-        return self._bars.corporate_actions_version()
+        return self._actions.corporate_actions_version()
 
     def market_data_revision(self) -> str:
         """行情与除权事件的整体版本摘要，供全市场派生缓存判失效。"""
@@ -228,16 +234,16 @@ class MarketDataStore(_StoreBase):
         return self._bars.read_price_gap_candidates()
 
     def read_trading_dates(self) -> list[date]:
-        return self._bars.read_trading_dates()
+        return self._calendar.read_trading_dates()
 
     def read_completed_trading_dates(self, *, instrument_type: str | None = None) -> list[date]:
-        return self._bars.read_completed_trading_dates(instrument_type=instrument_type)
+        return self._calendar.read_completed_trading_dates(instrument_type=instrument_type)
 
     def read_completed_symbols(self) -> list[tuple[str, str]]:
         return self._bars.read_completed_symbols()
 
     def rebuild_trading_calendar_from_bars(self) -> int:
-        return self._bars.rebuild_trading_calendar_from_bars()
+        return self._calendar.rebuild_trading_calendar_from_bars()
 
     def read_many_bars(
         self,
@@ -284,7 +290,7 @@ class MarketDataStore(_StoreBase):
         coverage_start: date | None = None,
         coverage_end: date | None = None,
     ) -> int:
-        return self._bars.save_market_trading_calendar(
+        return self._calendar.save_market_trading_calendar(
             trade_dates,
             source=source,
             coverage_start=coverage_start,
@@ -296,7 +302,7 @@ class MarketDataStore(_StoreBase):
         symbol: str,
         bars: Iterable[tuple[date, float]],
     ) -> int:
-        return self._bars.replace_benchmark_bars(symbol, bars)
+        return self._benchmarks.replace_benchmark_bars(symbol, bars)
 
     def read_benchmark_bars(
         self,
@@ -305,7 +311,7 @@ class MarketDataStore(_StoreBase):
         start_date: date | None = None,
         end_date: date | None = None,
     ) -> list[tuple[date, float]]:
-        return self._bars.read_benchmark_bars(
+        return self._benchmarks.read_benchmark_bars(
             symbol,
             start_date=start_date,
             end_date=end_date,
@@ -316,13 +322,13 @@ class MarketDataStore(_StoreBase):
         start_date: date,
         end_date: date,
     ) -> list[date]:
-        return self._bars.read_authoritative_trading_dates(start_date, end_date)
+        return self._calendar.read_authoritative_trading_dates(start_date, end_date)
 
     def read_authoritative_calendar_coverage(self) -> list[tuple[date, date]]:
-        return self._bars.read_authoritative_calendar_coverage()
+        return self._calendar.read_authoritative_calendar_coverage()
 
     def latest_market_trading_date(self, on_or_before: date) -> date | None:
-        return self._bars.latest_market_trading_date(on_or_before)
+        return self._calendar.latest_market_trading_date(on_or_before)
 
     def read_many_bar_presence(
         self,
