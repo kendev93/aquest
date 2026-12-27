@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import date
 from typing import cast
 
 from aquest.backtest.service import (
@@ -17,9 +19,12 @@ from aquest.market_data.store import MarketDataStore
 
 from . import parallel
 from .metrics import summarize_backtests
+from .mining import MinedCondition
 from .models import ConditionResearchConfig
 from .parallel import (
+    CandidateWindowOutcome,
     CandidateWindowPayload,
+    HoldoutOutcome,
     HoldoutPayload,
     TrainPayload,
 )
@@ -69,12 +74,44 @@ from .service_reporting import (
     _KeyedOutcome as _KeyedOutcome,
 )
 from .service_rollout import _ConditionRolloutMixin
-from .time_split import split_calendar_range, split_windows
+from .time_split import DateWindow, ResearchSplits, split_calendar_range, split_windows
 from .worker_tasks import (
     _candidate_window_task,
     _holdout_task,
     _train_task,
 )
+
+
+@dataclass
+class _RunContext:
+    """一次条件研究运行的共享上下文，避免各阶段辅助方法重复传递参数。"""
+
+    config: ConditionResearchConfig
+    refs: Sequence[StockRef]
+    splits: ResearchSplits
+    feature_ids: tuple[str, ...]
+    fingerprints: dict[str, str]
+    failures: Counter[str]
+    progress_callback: ProgressCallback | None
+    cancel_check: CancelCheck | None
+    executor: parallel.ResearchExecutor | None
+    work_total: int
+    trading_dates: Sequence[date] | None
+
+
+@dataclass
+class _PreparedResearch:
+    """训练阶段与候选挖掘的产物，供后续验证、留出阶段复用。"""
+
+    mined: list[tuple[str, str, MinedCondition]]
+    trial_context: dict[str, object]
+    sample_totals: Mapping[str, Mapping[str, object]]
+    baseline_train: Mapping[str, object]
+    full_period_reports: list[Mapping[str, object]]
+    buy_samples: list[MiningSamples]
+    sell_samples: list[MiningSamples]
+    processed: set[str]
+    ranking: dict[str, object]
 
 
 class ConditionResearchService(_ConditionRolloutMixin, _ConditionReportingMixin):
@@ -139,12 +176,84 @@ class ConditionResearchService(_ConditionRolloutMixin, _ConditionReportingMixin)
         cancel_check: CancelCheck | None,
         executor: parallel.ResearchExecutor | None,
     ) -> dict[str, object]:
-        read_trading_dates = getattr(self._store, "read_completed_trading_dates", None)
-        calendar_source = "completed_default_basis_bars"
-        if not callable(read_trading_dates):
-            read_trading_dates = getattr(self._store, "read_trading_dates", None)
-            calendar_source = "observed_bars" if callable(read_trading_dates) else "calendar_days"
-        trading_dates = read_trading_dates() if callable(read_trading_dates) else None
+        ctx, calendar_source, rolling_windows = self._build_run_context(
+            config, refs, progress_callback, cancel_check, executor
+        )
+        rolling = len(rolling_windows) > 1
+        prepared = self._research_candidates(ctx)
+        if not prepared.mined:
+            return self._empty_run_result(
+                ctx,
+                processed=prepared.processed,
+                baseline_train=prepared.baseline_train,
+                full_period_reports=prepared.full_period_reports,
+                sample_totals=prepared.sample_totals,
+                ranking=prepared.ranking,
+            )
+        validation_candidates, validation_baseline = self._run_validation_phase(ctx, prepared.mined)
+        validation_baseline_summary = summarize_backtests(validation_baseline)
+        results, holdout_ids = self._build_candidate_results(
+            ctx,
+            prepared.mined,
+            validation_candidates=validation_candidates,
+            validation_baseline=validation_baseline,
+            validation_baseline_summary=validation_baseline_summary,
+            buy_samples=prepared.buy_samples,
+            sell_samples=prepared.sell_samples,
+            trial_context=prepared.trial_context,
+        )
+        holdout_candidates, full_period_candidates, holdout_baseline = self._run_holdout_phase(
+            ctx, prepared.mined, holdout_ids
+        )
+        self._apply_holdout_metrics(
+            ctx,
+            results,
+            holdout_ids=holdout_ids,
+            holdout_candidates=holdout_candidates,
+            full_period_candidates=full_period_candidates,
+            full_period_reports=prepared.full_period_reports,
+            holdout_baseline=holdout_baseline,
+        )
+        baseline_windows: list[dict[str, object]] = []
+        if rolling and not holdout_ids:
+            # 没有候选进留出期，逐窗基线没有对照对象，不必再跑 K 轮。
+            rolling = False
+        if rolling:
+            baseline_windows = self._rolling_baseline(
+                ctx,
+                rolling_windows=rolling_windows,
+                mined=prepared.mined,
+                holdout_ids=holdout_ids,
+                results=results,
+            )
+        return self._run_result_payload(
+            ctx,
+            mined=prepared.mined,
+            processed=prepared.processed,
+            sample_totals=prepared.sample_totals,
+            ranking=prepared.ranking,
+            trial_context=prepared.trial_context,
+            rolling=rolling,
+            rolling_windows=rolling_windows,
+            holdout_ids=holdout_ids,
+            baseline_windows=baseline_windows,
+            baseline_train=prepared.baseline_train,
+            validation_baseline_summary=validation_baseline_summary,
+            full_period_reports=prepared.full_period_reports,
+            holdout_baseline=holdout_baseline,
+            results=results,
+            calendar_source=calendar_source,
+        )
+
+    def _build_run_context(
+        self,
+        config: ConditionResearchConfig,
+        refs: Sequence[StockRef],
+        progress_callback: ProgressCallback | None,
+        cancel_check: CancelCheck | None,
+        executor: parallel.ResearchExecutor | None,
+    ) -> tuple[_RunContext, str, tuple[DateWindow, ...]]:
+        calendar_source, trading_dates = self._trading_calendar_source()
         splits = split_calendar_range(
             config.start_date,
             config.end_date,
@@ -164,55 +273,34 @@ class ConditionResearchService(_ConditionRolloutMixin, _ConditionReportingMixin)
             if config.walk_forward_windows > 1
             else ()
         )
-        # 窗口数后来还会被「有没有候选进留出期」再收一次：没有候选可比时，
-        # 逐窗基线没有对照对象，跑 K 轮逐股回放纯属浪费（见下面的 rolling）。
-        rolling = len(rolling_windows) > 1
         work_total = max(1, len(refs) * (3 + len(rolling_windows)))
         self._progress(progress_callback, 0, work_total, "准备训练样本", 0, len(refs))
-
-        train_reports: list[Mapping[str, object]] = []
-        full_period_reports: list[Mapping[str, object]] = []
-        buy_samples: list[MiningSamples] = []
-        sell_samples: list[MiningSamples] = []
-        failures: Counter[str] = Counter()
-        processed: set[str] = set()
-        fingerprints: dict[str, str] = {}
-
-        train_payload = TrainPayload(
+        ctx = _RunContext(
             config=config,
+            refs=refs,
+            splits=splits,
             feature_ids=feature_ids,
-            train_start=splits.train.start_date,
-            train_end=splits.train.end_date,
-        )
-        for train_outcome in self._run_phase(
-            train_payload,
-            refs,
-            _train_task,
+            fingerprints={},
+            failures=Counter(),
             progress_callback=progress_callback,
             cancel_check=cancel_check,
-            progress_offset=0,
-            work_total=work_total,
-            phase_label="挖掘盈利/亏损样本特征",
             executor=executor,
-        ):
-            if train_outcome.failure is not None:
-                failures[train_outcome.failure] += 1
-                continue
-            train_reports.append(cast(Mapping[str, object], train_outcome.train_report))
-            full_period_reports.append(cast(Mapping[str, object], train_outcome.full_report))
-            fingerprints[train_outcome.key] = cast(str, train_outcome.fingerprint)
-            processed.add(train_outcome.key)
-            if train_outcome.buy_samples is not None:
-                buy_samples.append(train_outcome.buy_samples)
-            if train_outcome.sell_samples is not None:
-                sell_samples.append(train_outcome.sell_samples)
+            work_total=work_total,
+            trading_dates=trading_dates,
+        )
+        return ctx, calendar_source, tuple(rolling_windows)
 
+    def _research_candidates(self, ctx: _RunContext) -> _PreparedResearch:
+        config = ctx.config
+        train_reports, full_period_reports, buy_samples, sell_samples, processed = (
+            self._run_training_phase(ctx)
+        )
         # The ranking advice needs only the signal samples, not the mined
         # candidates, so it is computed first: that lets mining score every
         # candidate under the slot limit the portfolio will actually face.
-        ranking = self._ranking_assessment(config, buy_samples, feature_ids)
+        ranking = self._ranking_assessment(config, buy_samples, ctx.feature_ids)
         ranking_value, rank_order = _resolved_ranking(config, ranking)
-        self._raise_if_cancelled(cancel_check)
+        self._raise_if_cancelled(ctx.cancel_check)
         trial_stats: dict[str, int] = {}
         mined = self._mine_candidates(
             config,
@@ -221,83 +309,173 @@ class ConditionResearchService(_ConditionRolloutMixin, _ConditionReportingMixin)
             ranking_value=ranking_value,
             rank_order=rank_order,
             stats=trial_stats,
-            cancel_check=cancel_check,
+            cancel_check=ctx.cancel_check,
         )
         trial_context = self._record_trial(
             config,
-            fingerprints=fingerprints,
+            fingerprints=ctx.fingerprints,
             tested_conditions=trial_stats.get("tested_conditions", 0),
         )
-        sample_totals = _sample_totals(buy_samples, sell_samples)
-        baseline_train = summarize_backtests(train_reports)
-        if not mined:
-            validation_reports: list[Mapping[str, object]] = []
-            holdout_reports: list[Mapping[str, object]] = []
-            for validation_outcome in self._run_phase(
-                CandidateWindowPayload(
-                    config=config,
-                    feature_ids=feature_ids,
-                    start_date=splits.validation.start_date,
-                    end_date=splits.validation.end_date,
-                    fingerprints=dict(fingerprints),
-                    candidates=(),
-                ),
-                refs,
-                _candidate_window_task,
-                progress_callback=progress_callback,
-                cancel_check=cancel_check,
-                progress_offset=len(refs),
-                work_total=work_total,
-                phase_label="计算基础规则验证结果",
-                executor=executor,
-            ):
-                if validation_outcome.failure is not None:
-                    failures[validation_outcome.failure] += 1
-                    continue
-                validation_reports.append(cast(Mapping[str, object], validation_outcome.baseline))
-            for holdout_outcome in self._run_phase(
-                HoldoutPayload(
-                    config=config,
-                    feature_ids=feature_ids,
-                    start_date=splits.holdout.start_date,
-                    end_date=splits.holdout.end_date,
-                    fingerprints=dict(fingerprints),
-                    candidates=(),
-                ),
-                refs,
-                _holdout_task,
-                progress_callback=progress_callback,
-                cancel_check=cancel_check,
-                progress_offset=len(refs) * 2,
-                work_total=work_total,
-                phase_label="计算基础规则留出结果",
-                executor=executor,
-            ):
-                if holdout_outcome.failure is not None:
-                    failures[holdout_outcome.failure] += 1
-                    continue
-                holdout_reports.append(cast(Mapping[str, object], holdout_outcome.baseline))
-            empty_result = self._empty_result(
-                config,
-                splits,
-                len(refs),
-                processed,
-                feature_ids,
-                baseline_train,
-                failures,
-                fingerprints,
-                sample_totals,
-            )
-            baseline_payload = cast(dict[str, object], empty_result["baseline"])
-            baseline_payload["validation"] = _without_stock_rows(
-                summarize_backtests(validation_reports)
-            )
-            baseline_payload["full_period"] = summarize_backtests(full_period_reports)
-            baseline_payload["holdout"] = summarize_backtests(holdout_reports)
-            baseline_payload["windows"] = []
-            empty_result["ranking"] = ranking
-            return empty_result
+        return _PreparedResearch(
+            mined=mined,
+            trial_context=trial_context,
+            sample_totals=_sample_totals(buy_samples, sell_samples),
+            baseline_train=summarize_backtests(train_reports),
+            full_period_reports=full_period_reports,
+            buy_samples=buy_samples,
+            sell_samples=sell_samples,
+            processed=processed,
+            ranking=ranking,
+        )
 
+    def _trading_calendar_source(self) -> tuple[str, Sequence[date] | None]:
+        read_trading_dates = getattr(self._store, "read_completed_trading_dates", None)
+        calendar_source = "completed_default_basis_bars"
+        if not callable(read_trading_dates):
+            read_trading_dates = getattr(self._store, "read_trading_dates", None)
+            calendar_source = "observed_bars" if callable(read_trading_dates) else "calendar_days"
+        trading_dates = read_trading_dates() if callable(read_trading_dates) else None
+        return calendar_source, cast(Sequence[date] | None, trading_dates)
+
+    def _run_training_phase(
+        self, ctx: _RunContext
+    ) -> tuple[
+        list[Mapping[str, object]],
+        list[Mapping[str, object]],
+        list[MiningSamples],
+        list[MiningSamples],
+        set[str],
+    ]:
+        train_reports: list[Mapping[str, object]] = []
+        full_period_reports: list[Mapping[str, object]] = []
+        buy_samples: list[MiningSamples] = []
+        sell_samples: list[MiningSamples] = []
+        processed: set[str] = set()
+        train_payload = TrainPayload(
+            config=ctx.config,
+            feature_ids=ctx.feature_ids,
+            train_start=ctx.splits.train.start_date,
+            train_end=ctx.splits.train.end_date,
+        )
+        for train_outcome in self._run_phase(
+            train_payload,
+            ctx.refs,
+            _train_task,
+            progress_callback=ctx.progress_callback,
+            cancel_check=ctx.cancel_check,
+            progress_offset=0,
+            work_total=ctx.work_total,
+            phase_label="挖掘盈利/亏损样本特征",
+            executor=ctx.executor,
+        ):
+            if train_outcome.failure is not None:
+                ctx.failures[train_outcome.failure] += 1
+                continue
+            train_reports.append(cast(Mapping[str, object], train_outcome.train_report))
+            full_period_reports.append(cast(Mapping[str, object], train_outcome.full_report))
+            ctx.fingerprints[train_outcome.key] = cast(str, train_outcome.fingerprint)
+            processed.add(train_outcome.key)
+            if train_outcome.buy_samples is not None:
+                buy_samples.append(train_outcome.buy_samples)
+            if train_outcome.sell_samples is not None:
+                sell_samples.append(train_outcome.sell_samples)
+        return train_reports, full_period_reports, buy_samples, sell_samples, processed
+
+    def _baseline_reports(
+        self,
+        ctx: _RunContext,
+        *,
+        payload: object,
+        task: Callable[[StockRef], CandidateWindowOutcome | HoldoutOutcome],
+        progress_offset: int,
+        phase_label: str,
+    ) -> list[Mapping[str, object]]:
+        reports: list[Mapping[str, object]] = []
+        for outcome in self._run_phase(
+            payload,
+            ctx.refs,
+            task,
+            progress_callback=ctx.progress_callback,
+            cancel_check=ctx.cancel_check,
+            progress_offset=progress_offset,
+            work_total=ctx.work_total,
+            phase_label=phase_label,
+            executor=ctx.executor,
+        ):
+            if outcome.failure is not None:
+                ctx.failures[outcome.failure] += 1
+                continue
+            reports.append(cast(Mapping[str, object], outcome.baseline))
+        return reports
+
+    def _empty_run_result(
+        self,
+        ctx: _RunContext,
+        *,
+        processed: set[str],
+        baseline_train: Mapping[str, object],
+        full_period_reports: Sequence[Mapping[str, object]],
+        sample_totals: Mapping[str, Mapping[str, object]],
+        ranking: Mapping[str, object],
+    ) -> dict[str, object]:
+        config = ctx.config
+        splits = ctx.splits
+        validation_reports = self._baseline_reports(
+            ctx,
+            payload=CandidateWindowPayload(
+                config=config,
+                feature_ids=ctx.feature_ids,
+                start_date=splits.validation.start_date,
+                end_date=splits.validation.end_date,
+                fingerprints=dict(ctx.fingerprints),
+                candidates=(),
+            ),
+            task=_candidate_window_task,
+            progress_offset=len(ctx.refs),
+            phase_label="计算基础规则验证结果",
+        )
+        holdout_reports = self._baseline_reports(
+            ctx,
+            payload=HoldoutPayload(
+                config=config,
+                feature_ids=ctx.feature_ids,
+                start_date=splits.holdout.start_date,
+                end_date=splits.holdout.end_date,
+                fingerprints=dict(ctx.fingerprints),
+                candidates=(),
+            ),
+            task=_holdout_task,
+            progress_offset=len(ctx.refs) * 2,
+            phase_label="计算基础规则留出结果",
+        )
+        empty_result = self._empty_result(
+            config,
+            splits,
+            len(ctx.refs),
+            processed,
+            ctx.feature_ids,
+            baseline_train,
+            ctx.failures,
+            ctx.fingerprints,
+            sample_totals,
+        )
+        baseline_payload = cast(dict[str, object], empty_result["baseline"])
+        baseline_payload["validation"] = _without_stock_rows(
+            summarize_backtests(validation_reports)
+        )
+        baseline_payload["full_period"] = summarize_backtests(full_period_reports)
+        baseline_payload["holdout"] = summarize_backtests(holdout_reports)
+        baseline_payload["windows"] = []
+        empty_result["ranking"] = ranking
+        return empty_result
+
+    def _run_validation_phase(
+        self,
+        ctx: _RunContext,
+        mined: Sequence[tuple[str, str, MinedCondition]],
+    ) -> tuple[dict[str, list[Mapping[str, object]]], list[Mapping[str, object]]]:
+        config = ctx.config
+        splits = ctx.splits
         validation_candidates: dict[str, list[Mapping[str, object]]] = {
             candidate_id: [] for candidate_id, _, _ in mined
         }
@@ -308,29 +486,42 @@ class ConditionResearchService(_ConditionRolloutMixin, _ConditionReportingMixin)
         for validation_outcome in self._run_phase(
             CandidateWindowPayload(
                 config=config,
-                feature_ids=feature_ids,
+                feature_ids=ctx.feature_ids,
                 start_date=splits.validation.start_date,
                 end_date=splits.validation.end_date,
-                fingerprints=dict(fingerprints),
+                fingerprints=dict(ctx.fingerprints),
                 candidates=candidate_specs,
             ),
-            refs,
+            ctx.refs,
             _candidate_window_task,
-            progress_callback=progress_callback,
-            cancel_check=cancel_check,
-            progress_offset=len(refs),
-            work_total=work_total,
+            progress_callback=ctx.progress_callback,
+            cancel_check=ctx.cancel_check,
+            progress_offset=len(ctx.refs),
+            work_total=ctx.work_total,
             phase_label="验证候选条件",
-            executor=executor,
+            executor=ctx.executor,
         ):
             if validation_outcome.failure is not None:
-                failures[validation_outcome.failure] += 1
+                ctx.failures[validation_outcome.failure] += 1
                 continue
             validation_baseline.append(cast(Mapping[str, object], validation_outcome.baseline))
             for candidate_id, report in validation_outcome.candidates:
                 validation_candidates[candidate_id].append(report)
+        return validation_candidates, validation_baseline
 
-        validation_baseline_summary = summarize_backtests(validation_baseline)
+    def _build_candidate_results(
+        self,
+        ctx: _RunContext,
+        mined: Sequence[tuple[str, str, MinedCondition]],
+        *,
+        validation_candidates: Mapping[str, list[Mapping[str, object]]],
+        validation_baseline: list[Mapping[str, object]],
+        validation_baseline_summary: Mapping[str, object],
+        buy_samples: Sequence[MiningSamples],
+        sell_samples: Sequence[MiningSamples],
+        trial_context: Mapping[str, object],
+    ) -> tuple[list[dict[str, object]], set[str]]:
+        config = ctx.config
         results: list[dict[str, object]] = []
         for candidate_id, side, candidate in mined:
             summary = summarize_backtests(
@@ -390,7 +581,20 @@ class ConditionResearchService(_ConditionRolloutMixin, _ConditionReportingMixin)
             )
         )
         holdout_ids = _select_holdout_candidates(results, config.holdout_candidates)
+        return results, holdout_ids
 
+    def _run_holdout_phase(
+        self,
+        ctx: _RunContext,
+        mined: Sequence[tuple[str, str, MinedCondition]],
+        holdout_ids: set[str],
+    ) -> tuple[
+        dict[str, list[Mapping[str, object]]],
+        dict[str, list[Mapping[str, object]]],
+        list[Mapping[str, object]],
+    ]:
+        config = ctx.config
+        splits = ctx.splits
         holdout_candidates: dict[str, list[Mapping[str, object]]] = {
             candidate_id: [] for candidate_id in holdout_ids
         }
@@ -398,34 +602,52 @@ class ConditionResearchService(_ConditionRolloutMixin, _ConditionReportingMixin)
             candidate_id: [] for candidate_id in holdout_ids
         }
         holdout_baseline: list[Mapping[str, object]] = []
-        holdout_specs = tuple(spec for spec in candidate_specs if spec[0] in holdout_ids)
+        holdout_specs = tuple(
+            (candidate_id, side, candidate.condition)
+            for candidate_id, side, candidate in mined
+            if candidate_id in holdout_ids
+        )
         for holdout_outcome in self._run_phase(
             HoldoutPayload(
                 config=config,
-                feature_ids=feature_ids,
+                feature_ids=ctx.feature_ids,
                 start_date=splits.holdout.start_date,
                 end_date=splits.holdout.end_date,
-                fingerprints=dict(fingerprints),
+                fingerprints=dict(ctx.fingerprints),
                 candidates=holdout_specs,
             ),
-            refs,
+            ctx.refs,
             _holdout_task,
-            progress_callback=progress_callback,
-            cancel_check=cancel_check,
-            progress_offset=len(refs) * 2,
-            work_total=work_total,
+            progress_callback=ctx.progress_callback,
+            cancel_check=ctx.cancel_check,
+            progress_offset=len(ctx.refs) * 2,
+            work_total=ctx.work_total,
             phase_label="复验最终留出期",
-            executor=executor,
+            executor=ctx.executor,
         ):
             if holdout_outcome.failure is not None:
-                failures[holdout_outcome.failure] += 1
+                ctx.failures[holdout_outcome.failure] += 1
                 continue
             holdout_baseline.append(cast(Mapping[str, object], holdout_outcome.baseline))
             for candidate_id, report in holdout_outcome.holdout:
                 holdout_candidates[candidate_id].append(report)
             for candidate_id, report in holdout_outcome.full_period:
                 full_period_candidates[candidate_id].append(report)
+        return holdout_candidates, full_period_candidates, holdout_baseline
 
+    def _apply_holdout_metrics(
+        self,
+        ctx: _RunContext,
+        results: list[dict[str, object]],
+        *,
+        holdout_ids: set[str],
+        holdout_candidates: Mapping[str, list[Mapping[str, object]]],
+        full_period_candidates: Mapping[str, list[Mapping[str, object]]],
+        full_period_reports: Sequence[Mapping[str, object]],
+        holdout_baseline: list[Mapping[str, object]],
+    ) -> None:
+        config = ctx.config
+        splits = ctx.splits
         baseline_holdout_summary = summarize_backtests(holdout_baseline)
         for result in results:
             candidate_id = cast(str, result["candidate_id"])
@@ -444,43 +666,74 @@ class ConditionResearchService(_ConditionRolloutMixin, _ConditionReportingMixin)
                     trading_day_count=(
                         sum(
                             splits.holdout.start_date <= day <= splits.holdout.end_date
-                            for day in trading_dates
+                            for day in ctx.trading_dates
                         )
-                        if trading_dates is not None
+                        if ctx.trading_dates is not None
                         else None
                     ),
                     min_trades=config.min_trades,
                     min_instruments=config.min_instruments,
                 )
 
-        baseline_windows: list[dict[str, object]] = []
-        if rolling and not holdout_ids:
-            # 没有候选进留出期，逐窗基线没有对照对象，不必再跑 K 轮。
-            rolling = False
-        if rolling:
-            baseline_windows = self._rolling_windows(
-                config,
-                rolling_windows,
-                refs=refs,
-                feature_ids=feature_ids,
-                fingerprints=fingerprints,
-                holdout_ids=holdout_ids,
-                holdout_specs=holdout_specs,
-                results=results,
-                failures=failures,
-                progress_callback=progress_callback,
-                cancel_check=cancel_check,
-                executor=executor,
-                work_total=work_total,
-            )
+    def _rolling_baseline(
+        self,
+        ctx: _RunContext,
+        *,
+        rolling_windows: Sequence[DateWindow],
+        mined: Sequence[tuple[str, str, MinedCondition]],
+        holdout_ids: set[str],
+        results: Sequence[dict[str, object]],
+    ) -> list[dict[str, object]]:
+        holdout_specs = tuple(
+            (candidate_id, side, candidate.condition)
+            for candidate_id, side, candidate in mined
+            if candidate_id in holdout_ids
+        )
+        return self._rolling_windows(
+            ctx.config,
+            rolling_windows,
+            refs=ctx.refs,
+            feature_ids=ctx.feature_ids,
+            fingerprints=ctx.fingerprints,
+            holdout_ids=holdout_ids,
+            holdout_specs=holdout_specs,
+            results=results,
+            failures=ctx.failures,
+            progress_callback=ctx.progress_callback,
+            cancel_check=ctx.cancel_check,
+            executor=ctx.executor,
+            work_total=ctx.work_total,
+        )
 
+    def _run_result_payload(
+        self,
+        ctx: _RunContext,
+        *,
+        mined: Sequence[tuple[str, str, MinedCondition]],
+        processed: set[str],
+        sample_totals: Mapping[str, Mapping[str, object]],
+        ranking: Mapping[str, object],
+        trial_context: Mapping[str, object],
+        rolling: bool,
+        rolling_windows: Sequence[DateWindow],
+        holdout_ids: set[str],
+        baseline_windows: list[dict[str, object]],
+        baseline_train: Mapping[str, object],
+        validation_baseline_summary: Mapping[str, object],
+        full_period_reports: Sequence[Mapping[str, object]],
+        holdout_baseline: list[Mapping[str, object]],
+        results: list[dict[str, object]],
+        calendar_source: str,
+    ) -> dict[str, object]:
+        config = ctx.config
+        splits = ctx.splits
         return {
             "universe": config.universe,
             "start_date": config.start_date.isoformat(),
             "end_date": config.end_date.isoformat(),
             "search_sides": config.search_sides,
-            "data_fingerprint": _combined_fingerprint(fingerprints),
-            "feature_count": len(feature_ids),
+            "data_fingerprint": _combined_fingerprint(ctx.fingerprints),
+            "feature_count": len(ctx.feature_ids),
             "min_trades": config.min_trades,
             "min_instruments": config.min_instruments,
             # 同义条件合并：门槛 + 本次一共合并掉多少条。合并是"换了别条进榜"
@@ -488,12 +741,12 @@ class ConditionResearchService(_ConditionRolloutMixin, _ConditionReportingMixin)
             "duplicate_correlation": config.duplicate_correlation,
             "merged_duplicate_count": sum(len(candidate.duplicates) for _, _, candidate in mined),
             "sample_totals": sample_totals,
-            "disclosure": _disclosure(config.universe, len(refs), len(processed)),
-            "total_candidates": len(refs),
+            "disclosure": _disclosure(config.universe, len(ctx.refs), len(processed)),
+            "total_candidates": len(ctx.refs),
             "processed": len(processed),
-            "skipped": max(0, len(refs) - len(processed)),
-            "errors": sum(failures.values()),
-            "failure_reasons": dict(failures),
+            "skipped": max(0, len(ctx.refs) - len(processed)),
+            "errors": sum(ctx.failures.values()),
+            "failure_reasons": dict(ctx.failures),
             "splits": _splits_dict(splits),
             "split_calendar_source": calendar_source,
             "baseline": {
