@@ -1176,7 +1176,7 @@ def test_job_status_poll_is_cached_and_survives_state_db_lock(monkeypatch) -> No
 
     from fastapi import HTTPException
 
-    from aquest.web.routers import strategy_pool as router
+    from aquest.web.routers import strategy_pool_jobs as router
 
     monkeypatch.setattr(router, "_JOB_STATE_CACHE_TTL_SECONDS", 60.0)
     request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace()))
@@ -1218,7 +1218,7 @@ def test_entry_paths_reject_invalid_market_and_code(tmp_path) -> None:
 def test_job_state_cache_is_scoped_to_each_app(monkeypatch) -> None:
     from types import SimpleNamespace
 
-    from aquest.web.routers import strategy_pool as router
+    from aquest.web.routers import strategy_pool_jobs as router
 
     monkeypatch.setattr(router, "_JOB_STATE_CACHE_TTL_SECONDS", 60.0)
     calls = {"count": 0}
@@ -1273,7 +1273,7 @@ def test_entries_etag_skips_unchanged_responses(tmp_path) -> None:
 
 
 def test_entries_etag_changes_when_market_closes_change(tmp_path, monkeypatch) -> None:
-    from aquest.web.routers import strategy_pool as router
+    from aquest.web.routers import strategy_pool_entries as router
 
     app = create_app(market_data_store=_store(tmp_path), auto_sync_enabled=False)
     with TestClient(app) as client:
