@@ -1913,3 +1913,56 @@ def test_pool_opening_filter_uses_current_name_for_st_and_delisting(tmp_path):
     assert pool._eligible_opening_buys(archived) == []
     store.update_instrument_names({("SH", "600000"): "浦发银行"})
     assert pool._eligible_opening_buys([{**archived[0], "name": "*ST浦发"}])
+
+
+def test_incremental_ledger_migrates_legacy_and_retries_atomically(tmp_path, monkeypatch):
+    store = MarketDataStore(tmp_path / "market")
+    pool = PoolSimulations(store)
+    initial = {
+        "cursor": "2026-01-01",
+        "equity": [{"date": "2026-01-02", "value": 100.0}],
+        "trades": [{"date": "2026-01-02", "direction": "BUY"}],
+    }
+    with store.state_write_transaction() as connection:
+        connection.execute(
+            "INSERT INTO pool_simulations VALUES (?, ?, ?)", ["legacy", "{}", dumps(initial)]
+        )
+
+    _, _, state = pool._read("legacy")[0]
+    state["equity"].append({"date": "2026-01-05", "value": 105.0})
+    state["cursor"] = "2026-01-02"
+
+    def fail_checkpoint(value):
+        if "_ledger_counts" in value:
+            raise RuntimeError("interrupted checkpoint")
+        return dumps(value)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(simulations, "dumps", fail_checkpoint)
+        with pytest.raises(RuntimeError, match="interrupted checkpoint"):
+            pool._save("legacy", state)
+
+    assert pool._read("legacy")[0][2] == initial
+    with store.state_read_session() as connection:
+        assert connection.execute("SELECT COUNT(*) FROM pool_simulation_ledger").fetchone()[0] == 0
+
+    pool._save("legacy", state)
+    _, _, stale = pool._read("legacy")[0]
+    assert stale == state
+    state["equity"].append({"date": "2026-01-06", "value": 103.0})
+    state["trades"].append({"date": "2026-01-06", "direction": "SELL"})
+    state["cursor"] = "2026-01-05"
+    pool._save("legacy", state)
+
+    with pytest.raises(ValueError, match="账本已更新"):
+        pool._save("legacy", stale)
+    assert pool._read("legacy")[0][2] == state
+    with store.state_read_session() as connection:
+        rows = connection.execute(
+            "SELECT delta_json FROM pool_simulation_ledger ORDER BY seq"
+        ).fetchall()
+        assert [len(json.loads(row[0])["equity"]) for row in rows] == [2, 1]
+
+    pool.delete("legacy")
+    with store.state_read_session() as connection:
+        assert connection.execute("SELECT COUNT(*) FROM pool_simulation_ledger").fetchone()[0] == 0

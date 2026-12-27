@@ -530,18 +530,65 @@ class PoolSimulations:
     ) -> list[tuple[str, dict[str, Any], dict[str, Any]]]:
         with STATE_WRITE_LOCK, self.store.state_read_session() as connection:
             rows = connection.execute(
-                "SELECT simulation_id, config_json, state_json FROM pool_simulations "
-                "WHERE ? IS NULL OR simulation_id = ? ORDER BY simulation_id",
+                """
+                SELECT a.simulation_id, a.config_json, a.state_json, history.deltas
+                FROM pool_simulations AS a
+                LEFT JOIN LATERAL (
+                    SELECT string_agg(delta_json, ',' ORDER BY seq) AS deltas
+                    FROM pool_simulation_ledger WHERE simulation_id = a.simulation_id
+                ) AS history ON TRUE
+                WHERE ? IS NULL OR a.simulation_id = ? ORDER BY a.simulation_id
+                """,
                 [simulation_id, simulation_id],
             ).fetchall()
-        return [(str(key), json.loads(config), json.loads(state)) for key, config, state in rows]
+        accounts = []
+        for key, config, payload, history in rows:
+            state = json.loads(payload)
+            if "_ledger_revision" in state:
+                for delta in json.loads(f"[{history or ''}]"):
+                    state["equity"].extend(delta["equity"])
+                    state["trades"].extend(delta["trades"])
+                if [len(state["equity"]), len(state["trades"])] != state.pop("_ledger_counts"):
+                    raise ValueError("模拟盘历史账本和游标不一致")
+            accounts.append((str(key), json.loads(config), state))
+        return accounts
 
     def _save(self, key: str, state: dict[str, Any]) -> None:
         with self.store.state_write_transaction() as connection:
+            row = connection.execute(
+                "SELECT state_json FROM pool_simulations WHERE simulation_id = ? FOR UPDATE",
+                [key],
+            ).fetchone()
+            if row is None:
+                raise KeyError(key)
+            saved = json.loads(row[0])
+            revision = saved.get("_ledger_revision")
+            if revision != state.get("_ledger_revision"):
+                raise ValueError("模拟盘账本已更新，请重新读取")
+            equity_count, trade_count = saved.get("_ledger_counts", (0, 0))
+            equity, trades = state["equity"], state["trades"]
+            if len(equity) < equity_count or len(trades) < trade_count:
+                raise ValueError("模拟盘历史只能追加，请通过重建重新回放")
+            next_revision = (revision or 0) + 1
+            new_equity, new_trades = equity[equity_count:], trades[trade_count:]
+            if new_equity or new_trades:
+                connection.execute(
+                    "INSERT INTO pool_simulation_ledger (simulation_id, seq, delta_json) "
+                    "VALUES (?, ?, ?)",
+                    [key, next_revision, dumps({"equity": new_equity, "trades": new_trades})],
+                )
+            checkpoint = {
+                **state,
+                "equity": [],
+                "trades": [],
+                "_ledger_revision": next_revision,
+                "_ledger_counts": [len(equity), len(trades)],
+            }
             connection.execute(
                 "UPDATE pool_simulations SET state_json = ? WHERE simulation_id = ?",
-                [dumps(state), key],
+                [dumps(checkpoint), key],
             )
+        state["_ledger_revision"] = next_revision
 
     def set_paused(self, key: str, paused: bool) -> None:
         with self.lock:

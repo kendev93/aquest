@@ -99,6 +99,11 @@ STATE_TABLES: dict[str, tuple[str, ...]] = {
         "config_json text NOT NULL",
         "state_json text NOT NULL",
     ),
+    "pool_simulation_ledger": (
+        "simulation_id text NOT NULL REFERENCES pool_simulations(simulation_id) ON DELETE CASCADE",
+        "seq bigint NOT NULL",
+        "delta_json text NOT NULL",
+    ),
 }
 
 COMPOSITE_PRIMARY_KEYS: dict[str, str] = {
@@ -106,6 +111,7 @@ COMPOSITE_PRIMARY_KEYS: dict[str, str] = {
     "strategy_pool_focus": "market, code",
     "strategy_pool_focus_members": "group_id, market, code",
     "pool_simulation_signals": "trade_date, objective",
+    "pool_simulation_ledger": "simulation_id, seq",
 }
 
 MARKET_TABLES: dict[str, tuple[str, ...]] = {
