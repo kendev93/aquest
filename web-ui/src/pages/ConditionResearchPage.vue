@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import PageIntro from '../components/PageIntro.vue'
-import { computed, nextTick, onActivated, onMounted, reactive, ref } from 'vue'
+import { computed, onActivated, onMounted, ref } from 'vue'
 
-import { fetchMetadata, parseFormula } from '../api/formulaScreen'
 import { describeError } from '../api/client'
+import { fetchMetadata } from '../api/formulaScreen'
 import DateRangeSelector from '../components/DateRangeSelector.vue'
 import RuleGroupEditor from '../components/RuleGroupEditor.vue'
 import TermHint from '../components/TermHint.vue'
@@ -16,25 +16,12 @@ import { useConditionResearchDisplay } from '../composables/useConditionResearch
 import ConditionRollingTable from '../components/ConditionRollingTable.vue'
 import ConditionSensitivityTable from '../components/ConditionSensitivityTable.vue'
 import ConditionStockDetail from '../components/ConditionStockDetail.vue'
-import type {
-  BacktestExecution,
-  ConditionResearchPayload,
-  CustomFormulaMetadata,
-  DateRangeMode,
-  DateRangeSelection,
-  FormulaScreenMetadata,
-  InstrumentBoard,
-  InstrumentType,
-  RankOrder,
-  RuleGroupPayload,
-  ValueDefinition,
-} from '../types'
+import type { DateRangeSelection } from '../types'
 import { useCandidateSelection } from '../composables/useCandidateSelection'
 import {
   CONDITION_RESEARCH_APPLY_KEY,
   CONDITION_RESEARCH_TO_SCREEN_KEY,
 } from '../utils/handoffKeys'
-import { parseStoredRuleGroup } from '../utils/formulaScreen'
 import {
   STOCK_BOARD_OPTIONS,
   constraintText,
@@ -48,56 +35,60 @@ import {
 } from '../utils/conditionResearch'
 import type { ResearchHistorySummary } from '../utils/conditionResearch'
 import AppTopbar from '../components/AppTopbar.vue'
+import { emptyRule, useConditionResearchForm } from '../composables/useConditionResearchForm'
+import { useConditionResearchRestore } from '../composables/useConditionResearchRestore'
 
-function emptyRule(): RuleGroupPayload {
-  return { signals: [], conditions: [], required_conditions: [], combine_mode: 'all', minimum_matches: null }
-}
+// 表单状态、规则构建、公式解析与历史回填在 composables/useConditionResearchForm。
+const {
+  metadata,
+  customMetadata,
+  parsedFormulaText,
+  mode,
+  form,
+  errors,
+  message,
+  saving,
+  customParseLoading,
+  customParseError,
+  showAdvanced,
+  rankingValue,
+  rankingOrder,
+  rankingTopN,
+  holdToEnd,
+  alwaysInMarket,
+  restoring,
+  noBidirectionalValue,
+  priceScaleOutputs,
+  resetRules,
+  setHoldToEnd,
+  setAlwaysInMarket,
+  toggleBoard,
+  setBuyRule,
+  setSellRule,
+  setMode,
+  parseCustomFormula,
+  validate,
+  buildPayload,
+} = useConditionResearchForm()
 
-const metadata = ref<FormulaScreenMetadata | null>(null)
-const customMetadata = ref<CustomFormulaMetadata | null>(null)
-const parsedFormulaText = ref('')
-const mode = ref<'preset' | 'custom'>('preset')
-const form = reactive({
-  universe: 'all' as 'all' | 'sh' | 'sz',
-  instrumentType: 'stock' as InstrumentType,
-  boards: [] as InstrumentBoard[],
-  buyRule: emptyRule(),
-  sellRule: emptyRule(),
-  formulaText: '',
-  formulaParameters: {} as Record<string, number>,
-  dateMode: 'recent5' as DateRangeMode,
-  startDate: '',
-  endDate: '',
-  searchSides: 'both' as ConditionResearchPayload['search_sides'],
-  minTrades: 20,
-  minInstruments: 5,
-  candidateLimit: 5,
-  // 同义条件合并门槛：0.6 会合并同一指标相邻分位的阈值（实测相关性 0.61~0.67），
-  // 相隔一个分位的（0.41）保留为独立候选。
-  duplicateCorrelation: 0.6,
-  holdoutCandidates: 1,
-  walkForwardWindows: 1,
-  // 0 = 不做检验。默认 200 次：20 次时名义 5% 的门槛实测误报 11.7%，
-  // 200 次回落到 3.3%（后端默认值已同步为 200，前端不能把它覆盖回 20）。
-  significancePermutations: 200,
-  initialCash: 100_000,
-  commission: 0.0001,
-  minCommission: 0.1,
-  stampTax: 0.001,
-  slippage: 0,
-  execution: 'next_open' as BacktestExecution,
+const { applyStoredRequest } = useConditionResearchRestore({
+  form,
+  mode,
+  customMetadata,
+  parsedFormulaText,
+  errors,
+  customParseError,
+  restoring,
+  rankingValue,
+  rankingOrder,
+  rankingTopN,
+  holdToEnd,
+  alwaysInMarket,
+  parseCustomFormula,
+  setBuyRule,
+  setSellRule,
 })
-const errors = ref<Record<string, string>>({})
-const message = ref('')
-// loading 由 useConditionResearchJob 持有（任务执行期间为真）。
-const saving = ref(false)
-const customParseLoading = ref(false)
-const customParseError = ref('')
-const showAdvanced = ref(false)
 
-/** 历史列表：后端已按完成时间由近到远排好，这里只管整体刷新。 */
-const history = ref<ResearchHistorySummary[]>([])
-const historyLoading = ref(false)
 // 判断方案里的条件是否失效要看当前元数据里到底有哪些输出/信号。元数据还没到
 // 的时候一律不判——那时没有依据，宁可什么都不说。
 const presetAvailability = computed(() => ({
@@ -157,23 +148,16 @@ const {
   describeError: apiMessage,
 })
 const selectedStockView = ref('baseline:full')
+/** 历史列表：后端已按完成时间由近到远排好，这里只管整体刷新。 */
+const history = ref<ResearchHistorySummary[]>([])
+const historyLoading = ref(false)
 // 历史列表：后端已按完成时间由近到远排好，这里只管切片分页。
 const activeHistoryId = ref('')
 const historyPage = ref(1)
 // 勾选集合由 useCandidateSelection 持有，见下面的接线。
-// 排序规则：研究不建组合，但结论要落到组合回测的「候选池 + 有限槽位」模型上。
-const rankingValue = ref('')
-const rankingOrder = ref<RankOrder>('desc')
-const rankingTopN = ref(5)
 // 条件研究页 → 组合回测页的桥接，走独立的键，避免和策略实验室的回填互相覆盖。
 // 候选库 → 条件研究页：「载入复测」把来源研究的整份输入搬过来还原表单。
 // 条件研究页 → 公式选股页：只搬买入侧的条件（选股是一次性扫描，没有卖出这一说）。
-// 「持有到期末」：不设基础卖出条件，让研究以「一直持有」为基准去搜索卖点。
-const holdToEnd = ref(false)
-// 「持续满仓」：持有到期末的对偶。不设基础买入条件，让研究以「天天买」为基准去搜索买点。
-const alwaysInMarket = ref(false)
-// 正在把历史记录回填进表单：此时不要让它触发的 watch 改写费用或板块。
-const restoring = ref(false)
 const {
   availableValues,
   rankableValues,
@@ -213,215 +197,6 @@ const scopeNoun = computed(() => '股票')
 const scopeHelper = computed(() => (
   '每只股票独立运行同一套规则，不设置跨股票资金分配或持仓数量上限。'
 ))
-
-// A bare `> 0` / `< 0` pair is only meaningful for an output that crosses zero.
-// Most catalog outputs are one-sided (indicator_one.wash is 0 or positive), and
-// the previous default of `availableValues[0] < 0` could never fire at all.
-const BIDIRECTIONAL_PREFERENCE = [
-  'technical.macd_histogram',
-  'technical.macd',
-  'technical.macd_signal',
-]
-
-function defaultSellOperand(): ValueDefinition | undefined {
-  const values = availableValues.value
-  for (const id of BIDIRECTIONAL_PREFERENCE) {
-    const preferred = values.find((value) => value.id === id)
-    if (preferred) return preferred
-  }
-  return values.find((value) => value.bidirectional === true)
-}
-
-const noBidirectionalValue = computed(() => availableValues.value.length > 0 && !defaultSellOperand())
-
-// 自定义公式里保持价格量纲的输出会被后端排除在挖掘特征之外，这里同步说明。
-const priceScaleOutputs = computed(() => (
-  mode.value === 'custom'
-    ? (customMetadata.value?.values ?? []).filter((value) => value.price_scale === true)
-    : []
-))
-
-function condition(
-  leftValue: string,
-  operator: 'gt' | 'lt' | 'gte' | 'lte',
-): RuleGroupPayload['conditions'][number] {
-  return { left_value: leftValue, operator, right_value: null, right_constant: 0 }
-}
-
-function initialRule(side: 'buy' | 'sell'): RuleGroupPayload {
-  const bidirectional = defaultSellOperand()
-  const fallback = availableValues.value[0]?.id ?? ''
-  const operand = bidirectional?.id ?? fallback
-  if (!operand) return emptyRule()
-  if (bidirectional) {
-    // Zero-centred operand: buy above zero, sell below zero, both reachable.
-    return { ...emptyRule(), conditions: [condition(operand, side === 'buy' ? 'gt' : 'lt')] }
-  }
-  // One-sided operand: a strict mirror is unsatisfiable, so sell uses the
-  // complementary operator to keep both sides able to produce trades.
-  return { ...emptyRule(), conditions: [condition(operand, side === 'buy' ? 'gt' : 'lte')] }
-}
-
-function resetRules(): void {
-  form.buyRule = initialRule('buy')
-  form.sellRule = initialRule('sell')
-  holdToEnd.value = false
-  alwaysInMarket.value = false
-}
-
-function setHoldToEnd(next: boolean): void {
-  holdToEnd.value = next
-  // 关掉开关后必须有卖出条件可填，否则提交会被拦下来；回到默认写法最省事。
-  if (!next && !form.sellRule.conditions.length) form.sellRule = initialRule('sell')
-}
-
-function setAlwaysInMarket(next: boolean): void {
-  alwaysInMarket.value = next
-  // 同理：关掉开关后买入条件不能是空的。
-  if (!next && !form.buyRule.conditions.length) form.buyRule = initialRule('buy')
-}
-
-function toggleBoard(board: InstrumentBoard): void {
-  form.boards = form.boards.includes(board)
-    ? form.boards.filter((value) => value !== board)
-    : [...form.boards, board]
-}
-
-function setBuyRule(rule: RuleGroupPayload): void {
-  form.buyRule = { ...rule, signals: [] }
-}
-
-function setSellRule(rule: RuleGroupPayload): void {
-  form.sellRule = { ...rule, signals: [] }
-}
-
-function setMode(next: 'preset' | 'custom'): void {
-  if (mode.value === next) return
-  mode.value = next
-  customMetadata.value = null
-  customParseError.value = ''
-  if (next === 'preset') {
-    parsedFormulaText.value = ''
-    resetRules()
-  } else {
-    form.buyRule = emptyRule()
-    form.sellRule = emptyRule()
-  }
-}
-
-async function parseCustomFormula(): Promise<void> {
-  customParseError.value = ''
-  if (!form.formulaText.trim()) {
-    customParseError.value = '请输入通达信公式后再解析。'
-    return
-  }
-  customParseLoading.value = true
-  try {
-    const parsed = await parseFormula(form.formulaText.trim())
-    customMetadata.value = parsed
-    parsedFormulaText.value = form.formulaText.trim()
-    form.formulaParameters = Object.fromEntries(
-      parsed.parameters.map((parameter) => [
-        parameter.name,
-        form.formulaParameters[parameter.name] ?? parameter.default,
-      ]),
-    )
-    form.buyRule = initialRule('buy')
-    form.sellRule = initialRule('sell')
-    errors.value = {}
-  } catch (error) {
-    customMetadata.value = null
-    form.buyRule = emptyRule()
-    form.sellRule = emptyRule()
-    customParseError.value = describeError(error, { fallback: '公式解析失败，请检查语法。' })
-  } finally {
-    customParseLoading.value = false
-  }
-}
-
-function validate(): Record<string, string> {
-  const next: Record<string, string> = {}
-  if (!alwaysInMarket.value && !form.buyRule.conditions.length) {
-    next.buyRule = '请至少设置一个买入指标条件，或勾选「持续满仓」。'
-  }
-  if (!holdToEnd.value && !form.sellRule.conditions.length) {
-    next.sellRule = '请至少设置一个卖出指标条件，或勾选「持有到期末」。'
-  }
-  if (alwaysInMarket.value && holdToEnd.value) {
-    next.buyRule = '买入和卖出不能同时留空，至少要保留一侧条件作为研究基准。'
-  }
-  if (mode.value === 'custom') {
-    if (!form.formulaText.trim()) next.formulaText = '请输入自定义公式。'
-    else if (!customMetadata.value || parsedFormulaText.value !== form.formulaText.trim()) {
-      next.formulaText = '请先解析当前公式。'
-    }
-    if (!availableValues.value.length) next.formulaText = '公式需要包含至少一个数值输出供条件挖掘。'
-  }
-  if (form.dateMode === 'custom') {
-    if (!form.startDate) next.startDate = '请选择开始日期。'
-    if (!form.endDate) next.endDate = '请选择结束日期。'
-    if (form.startDate && form.endDate && form.startDate >= form.endDate) {
-      next.dateRange = '研究区间至少需要 3 天，结束日期必须晚于开始日期。'
-    }
-  }
-  if (!Number.isInteger(form.minTrades) || form.minTrades < 1) next.minTrades = '最少交易数必须是正整数。'
-  if (!Number.isInteger(form.minInstruments) || form.minInstruments < 1) next.minInstruments = '覆盖股票数必须是正整数。'
-  if (!Number.isInteger(form.candidateLimit) || form.candidateLimit < 1 || form.candidateLimit > 10) {
-    next.candidateLimit = '候选条件数量必须在 1 到 10 之间。'
-  }
-  if (!Number.isFinite(form.duplicateCorrelation) || form.duplicateCorrelation < 0.5 || form.duplicateCorrelation > 1) {
-    next.duplicateCorrelation = '同义条件合并门槛必须在 0.5 到 1 之间。'
-  }
-  if (!Number.isInteger(form.holdoutCandidates) || form.holdoutCandidates < 1 || form.holdoutCandidates > 3) {
-    next.holdoutCandidates = '最终留出候选数必须在 1 到 3 之间。'
-  }
-  if (!Number.isInteger(form.walkForwardWindows) || form.walkForwardWindows < 1 || form.walkForwardWindows > 5) {
-    next.walkForwardWindows = '滚动复验窗口数必须在 1 到 5 之间。'
-  }
-  if (
-    !Number.isInteger(form.significancePermutations)
-    || form.significancePermutations < 0
-    || form.significancePermutations > 500
-  ) {
-    next.significancePermutations = '噪声门槛检验次数必须在 0 到 500 之间（0 表示不检验）。'
-  }
-  return next
-}
-
-function buildPayload(): ConditionResearchPayload {
-  return {
-    universe: form.universe,
-    instrument_types: [form.instrumentType] as ConditionResearchPayload['instrument_types'],
-    ...(form.boards.length ? { boards: [...form.boards] as ConditionResearchPayload['boards'] } : {}),
-    // null 表示「不设基础买入条件」，后端据此按持续满仓处理。
-    buy_rule: alwaysInMarket.value ? null : form.buyRule,
-    // null 表示「不设基础卖出条件」，后端据此按持有到期末处理。
-    sell_rule: holdToEnd.value ? null : form.sellRule,
-    formula_text: mode.value === 'custom' ? form.formulaText.trim() : null,
-    formula_parameters: mode.value === 'custom' ? { ...form.formulaParameters } : {},
-    date_mode: form.dateMode,
-    ...(form.dateMode === 'custom'
-      ? { start_date: form.startDate, end_date: form.endDate }
-      : {}),
-    search_sides: form.searchSides,
-    initial_cash: form.initialCash,
-    commission: form.commission,
-    min_commission: form.minCommission,
-    stamp_tax: form.stampTax,
-    slippage: form.slippage,
-    execution: form.execution,
-    min_trades: form.minTrades,
-    min_instruments: form.minInstruments,
-    candidate_limit: form.candidateLimit,
-    duplicate_correlation: form.duplicateCorrelation,
-    holdout_candidates: form.holdoutCandidates,
-    walk_forward_windows: form.walkForwardWindows,
-    significance_permutations: form.significancePermutations,
-    ranking_value: rankingValue.value || null,
-    rank_order: rankingOrder.value,
-    ranking_top_n: rankingTopN.value,
-  }
-}
 
 function applyRecommendedRanking(): void {
   const recommended = rankingRecommendation.value
@@ -527,138 +302,6 @@ const {
   applyStoredRequest,
   apiMessage,
 })
-
-function finiteNumber(value: unknown, fallback: number): number {
-  return typeof value === 'number' && Number.isFinite(value) ? value : fallback
-}
-
-function storedBoards(value: unknown): InstrumentBoard[] {
-  if (!Array.isArray(value)) return []
-  const allowed = new Set<string>(STOCK_BOARD_OPTIONS.map((option) => option.key))
-  return value.filter(
-    (item): item is InstrumentBoard => typeof item === 'string' && allowed.has(item),
-  )
-}
-
-/**
- * 把历史记录里保存的请求回填进表单。
- *
- * 后端存的是解析后的请求：日期已经是具体区间，所以这里还原的就是"当时真正跑的
- * 那套配置"，而不是用户填的原始模式。回填期间置位 ``restoring``，避免证券范围
- * 的 watch 顺手改写费用和板块。
- */
-async function applyStoredRequest(raw: unknown): Promise<void> {
-  if (!raw || typeof raw !== 'object') return
-  const request = raw as Record<string, unknown>
-  restoring.value = true
-  try {
-    const types = Array.isArray(request.instrument_types) ? request.instrument_types : []
-    const type = types.find(
-      (item): item is InstrumentType => item === 'stock',
-    )
-    if (type) form.instrumentType = type
-    if (request.universe === 'all' || request.universe === 'sh' || request.universe === 'sz') {
-      form.universe = request.universe
-    }
-    form.boards = storedBoards(request.boards)
-
-    const start = typeof request.start_date === 'string' ? request.start_date : ''
-    const end = typeof request.end_date === 'string' ? request.end_date : ''
-    if (start && end) {
-      form.dateMode = 'custom'
-      form.startDate = start
-      form.endDate = end
-    } else if (
-      request.date_mode === 'recent5'
-      || request.date_mode === 'full'
-      || request.date_mode === 'custom'
-    ) {
-      form.dateMode = request.date_mode
-      form.startDate = ''
-      form.endDate = ''
-    }
-
-    if (
-      request.search_sides === 'buy'
-      || request.search_sides === 'sell'
-      || request.search_sides === 'both'
-    ) {
-      form.searchSides = request.search_sides
-    }
-    form.minTrades = finiteNumber(request.min_trades, form.minTrades)
-    form.minInstruments = finiteNumber(request.min_instruments, form.minInstruments)
-    form.candidateLimit = finiteNumber(request.candidate_limit, form.candidateLimit)
-    form.duplicateCorrelation = finiteNumber(
-      request.duplicate_correlation,
-      form.duplicateCorrelation,
-    )
-    form.holdoutCandidates = finiteNumber(request.holdout_candidates, form.holdoutCandidates)
-    form.walkForwardWindows = finiteNumber(
-      request.walk_forward_windows,
-      form.walkForwardWindows,
-    )
-    form.significancePermutations = finiteNumber(
-      request.significance_permutations,
-      form.significancePermutations,
-    )
-    // 排序规则：存的时候是 null 表示「当年没指定」，别把它变成一个空字符串。
-    rankingValue.value = typeof request.ranking_value === 'string' ? request.ranking_value : ''
-    rankingOrder.value = request.rank_order === 'asc' ? 'asc' : 'desc'
-    rankingTopN.value = finiteNumber(request.ranking_top_n, rankingTopN.value)
-    form.initialCash = finiteNumber(request.initial_cash, form.initialCash)
-    form.commission = finiteNumber(request.commission, form.commission)
-    form.minCommission = finiteNumber(request.min_commission, form.minCommission)
-    form.stampTax = finiteNumber(request.stamp_tax, form.stampTax)
-    form.slippage = finiteNumber(request.slippage, form.slippage)
-    if (request.execution === 'next_open' || request.execution === 'next_close') {
-      form.execution = request.execution
-    }
-
-    const formulaText = typeof request.formula_text === 'string' ? request.formula_text.trim() : ''
-    if (formulaText) {
-      form.formulaText = formulaText
-      if (mode.value !== 'custom') {
-        mode.value = 'custom'
-        customMetadata.value = null
-        customParseError.value = ''
-      }
-      // 解析成功后公式输出才会进 availableValues，规则才能还原出可读标签。
-      await parseCustomFormula()
-      const parameters = request.formula_parameters
-      if (parameters && typeof parameters === 'object') {
-        for (const [name, value] of Object.entries(parameters as Record<string, unknown>)) {
-          if (typeof value === 'number' && Number.isFinite(value)) {
-            form.formulaParameters[name] = value
-          }
-        }
-      }
-    } else if (mode.value !== 'preset') {
-      mode.value = 'preset'
-      customMetadata.value = null
-      parsedFormulaText.value = ''
-    }
-
-    // 规则放在最后：解析公式会把规则重置成默认值。
-    // 历史里 buy_rule / sell_rule 为 null 就表示当年用的是「持续满仓」/「持有到期末」。
-    const buyRule = parseStoredRuleGroup(request.buy_rule)
-    alwaysInMarket.value = request.buy_rule === null
-    if (buyRule) {
-      setBuyRule(buyRule)
-      alwaysInMarket.value = false
-    }
-    const sellRule = parseStoredRuleGroup(request.sell_rule)
-    holdToEnd.value = request.sell_rule === null
-    if (sellRule) {
-      setSellRule(sellRule)
-      holdToEnd.value = false
-    }
-    errors.value = {}
-  } finally {
-    // watch 是 pre-flush，同步赋值结束后才跑，所以等一个 tick 再解除屏蔽。
-    await nextTick()
-    restoring.value = false
-  }
-}
 
 function apiMessage(error: unknown): string {
   return describeError(error, { fallback: '买卖条件研究失败，请检查行情数据和配置后重试。' })
