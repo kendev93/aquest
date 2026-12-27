@@ -120,6 +120,28 @@ from .cache_keys import (
 from .cache_persistence import _CachePersistenceMixin
 
 
+def _group_preload_rows(
+    rows: Sequence[Mapping[str, object]],
+) -> dict[tuple[str, ...], list[dict[str, object]]]:
+    """按缓存键分组批量读回的持久化行。"""
+
+    grouped: dict[tuple[str, ...], list[dict[str, object]]] = {}
+    for row in rows:
+        grouped.setdefault(
+            (
+                str(row["market"]),
+                str(row["code"]),
+                str(row["timeframe"]),
+                str(row["price_basis"]),
+                str(row["formula_id"]),
+                str(row["formula_version"]),
+                str(row["data_fingerprint"]),
+            ),
+            [],
+        ).append(dict(row))
+    return grouped
+
+
 class IndicatorCache(_CachePersistenceMixin):
     """Cache built-in formula arrays in memory and, when available, PostgreSQL."""
 
@@ -429,22 +451,7 @@ class IndicatorCache(_CachePersistenceMixin):
             return 0
         self.warm_revisions(frames.keys())
         definitions = {formula_id: self._registry.formula(formula_id) for formula_id in requested}
-        pending: list[tuple[_CacheKey, FormulaDefinition, int | None]] = []
-        for (market, code), frame in frames.items():
-            revision = self._revision(str(market), str(code), frame)
-            price_basis = _price_basis(frame)
-            for formula_id in requested:
-                key = _CacheKey(
-                    market=str(market).strip().upper(),
-                    code=str(code).strip(),
-                    timeframe=timeframe,
-                    price_basis=price_basis,
-                    formula_id=formula_id,
-                    formula_version=definitions[formula_id].cache_version,
-                    data_revision=revision,
-                )
-                if self._memory_get(key) is None:
-                    pending.append((key, definitions[formula_id], _revision_bar_count(revision)))
+        pending = self._preload_pending(frames, requested, definitions, timeframe)
         if self._store is None or not pending:
             return 0
         try:
@@ -468,20 +475,43 @@ class IndicatorCache(_CachePersistenceMixin):
                 self._record_phase("_persistent_read_time_ms", started)
         except RuntimeError:
             return 0
-        grouped: dict[tuple[str, ...], list[dict[str, object]]] = {}
-        for row in rows:
-            grouped.setdefault(
-                (
-                    str(row["market"]),
-                    str(row["code"]),
-                    str(row["timeframe"]),
-                    str(row["price_basis"]),
-                    str(row["formula_id"]),
-                    str(row["formula_version"]),
-                    str(row["data_fingerprint"]),
-                ),
-                [],
-            ).append(row)
+        grouped = _group_preload_rows(rows)
+        return self._apply_preloaded_rows(pending, grouped)
+
+    def _preload_pending(
+        self,
+        frames: Mapping[tuple[str, str], pd.DataFrame],
+        requested: tuple[str, ...],
+        definitions: Mapping[str, FormulaDefinition],
+        timeframe: str,
+    ) -> list[tuple[_CacheKey, FormulaDefinition, int | None]]:
+        """构造内存未命中、需要持久化读取的缓存键列表。"""
+
+        pending: list[tuple[_CacheKey, FormulaDefinition, int | None]] = []
+        for (market, code), frame in frames.items():
+            revision = self._revision(str(market), str(code), frame)
+            price_basis = _price_basis(frame)
+            for formula_id in requested:
+                key = _CacheKey(
+                    market=str(market).strip().upper(),
+                    code=str(code).strip(),
+                    timeframe=timeframe,
+                    price_basis=price_basis,
+                    formula_id=formula_id,
+                    formula_version=definitions[formula_id].cache_version,
+                    data_revision=revision,
+                )
+                if self._memory_get(key) is None:
+                    pending.append((key, definitions[formula_id], _revision_bar_count(revision)))
+        return pending
+
+    def _apply_preloaded_rows(
+        self,
+        pending: Sequence[tuple[_CacheKey, FormulaDefinition, int | None]],
+        grouped: Mapping[tuple[str, ...], list[dict[str, object]]],
+    ) -> int:
+        """解码并写入内存缓存，返回成功加载的公式数量。"""
+
         loaded = 0
         for key, definition, expected_length in pending:
             chunk_rows = grouped.get(

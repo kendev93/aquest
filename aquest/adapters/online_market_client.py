@@ -410,6 +410,12 @@ class OnlineMarketClient:
         raw_klines = data.get("klines")
         if raw_klines is None:
             raise OnlineDataError("East Money 日线响应缺少 klines")
+        return self._parse_daily_klines(raw_klines)
+
+    @staticmethod
+    def _parse_daily_klines(raw_klines: object) -> pd.DataFrame:
+        """把东财日线 kline 字符串列表解析为数值化 DataFrame。"""
+
         if not isinstance(raw_klines, (list, tuple)):
             raise OnlineDataError("East Money 日线响应缺少有效 klines 列表")
         columns = [

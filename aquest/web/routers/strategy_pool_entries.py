@@ -6,6 +6,7 @@ import hashlib
 import json
 from collections.abc import Mapping
 from time import monotonic
+from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 
@@ -182,20 +183,14 @@ def _etag_matches(header: str | None, etag: str) -> bool:
     return any(part.strip() in {etag, "*"} for part in header.split(","))
 
 
-@router.get("/entries", response_model=None)
-def list_strategy_pool_entries(
-    request: Request,
-    response: Response,
-    objective: str = Query(default="annual_return"),
-) -> dict[str, object] | Response:
-    selected = _objective(objective)
-    items = _pool_store(request).list_entries(objective=selected)
-    # 列表只要摘要：candidate_json 读出来会在投影里整个丢掉，所以干脆不读、不解析。
-    tracks = PoolTrackingStore(_market_store(request)).current_versions(with_candidate=False)
-    track_index = {(v["market"], v["code"], v["objective"], v["source"]): v for v in tracks}
-    closes = _latest_closes(
-        request, frozenset((str(item["market"]), str(item["code"])) for item in items)
-    )
+def _entries_etag(
+    selected: str,
+    items: list[dict[str, object]],
+    tracks: list[dict[str, Any]],
+    closes: Mapping[tuple[str, str], tuple[Any, Any]],
+) -> str:
+    """按条目、跟踪版本与最新收盘价计算弱 ETag。"""
+
     # 弱 ETag：条目 updated_at + 跟踪版本 + 最新收盘价都参与，行情变了不能让
     # 浏览器继续拿旧价。只做条件请求，响应形状与分页行为都不变。
     fingerprint = {
@@ -215,71 +210,104 @@ def list_strategy_pool_entries(
     digest = hashlib.sha256(
         json.dumps(fingerprint, sort_keys=True, default=str).encode("utf-8")
     ).hexdigest()[:32]
-    etag = f'W/"{digest}"'
+    return f'W/"{digest}"'
+
+
+def _apply_fresh_summary(
+    item: dict[str, object],
+    active: object,
+    summary: object,
+) -> tuple[object, bool, Mapping[str, object] | None]:
+    """把跟踪摘要里的最新全区间指标与基准挂到条目上。"""
+
+    # 全区间指标与基准：跟踪摘要里那份是「当前策略回放到最新收盘」的口径，
+    # 每天跟着信号扫描刷新；没有这一块（升级前的老快照）就继续显示研究口径。
+    item["full_period_as_of_date"] = None
+    if not isinstance(summary, Mapping):
+        return active, False, None
+    benchmark_value = summary.get("benchmark")
+    fresh_benchmark = benchmark_value if isinstance(benchmark_value, Mapping) else None
+    fresh_value = summary.get("full_period")
+    if isinstance(active, Mapping) and isinstance(fresh_value, Mapping):
+        active = _with_fresh_full_period(active, fresh_value)
+        item["active_candidate"] = active
+        item["full_period_as_of_date"] = fresh_value.get("as_of_date")
+        return active, True, fresh_benchmark
+    return active, False, fresh_benchmark
+
+
+def _project_entry_item(
+    item: dict[str, object],
+    selected: str,
+    track_index: Mapping[tuple[Any, Any, Any, Any], Mapping[str, Any]],
+    closes: Mapping[tuple[str, str], tuple[Any, Any]],
+) -> dict[str, object]:
+    """投影单条策略池条目：活跃候选、跟踪摘要、最新价与基准。"""
+
+    automatic = item.get("automatic_candidates")
+    overrides = item.get("manual_overrides")
+    automatic_map = automatic if isinstance(automatic, Mapping) else {}
+    override_map = overrides if isinstance(overrides, Mapping) else {}
+    active = override_map.get(selected) or automatic_map.get(selected)
+    if isinstance(active, Mapping) and isinstance(active.get("candidate_ref"), str):
+        active = automatic_map.get(active["candidate_ref"])
+    item["active_candidate"] = active
+    item["active_source"] = "manual" if override_map.get(selected) is not None else "automatic"
+    tracking = track_index.get((item["market"], item["code"], selected, item["active_source"]))
+    summary = tracking["summary"] if tracking else {}
+    active, use_fresh, fresh_benchmark = _apply_fresh_summary(item, active, summary)
+    item["tracking"] = tracking
+    item["created_at"] = tracking["created_at"] if tracking else None
+    item["tracking_status"] = tracking["status"] if tracking else "unavailable"
+    item["tracking_as_of_date"] = summary.get("as_of_date")
+    item["created_return"] = summary.get("created_return")
+    # 上线后窗口（从这一版策略的 launch_data_date 起算）单独投影：收益榜要在一次读取里
+    # 同时比收益、同期买入持有基准和上线天数，靠这里给的就绪摘要，不去解压每个版本的
+    # checkpoint。没有上线时间的老版本给不出窗口，has_post_launch_data 为假，不进榜。
+    item["post_launch_return"] = summary.get("post_launch_return")
+    item["post_launch_benchmark_return"] = summary.get("post_launch_benchmark_return")
+    item["post_launch_days"] = summary.get("post_launch_days")
+    item["post_launch_has_data"] = summary.get("has_post_launch_data")
+    # 最新收盘：每一行都给，包括空仓、没有信号、甚至还没有跟踪版本的标的。价与日期
+    # 配套，日期就是这条数的时点；风控三档线自己带着判定日期，两个日期不一致就说明
+    # 跟踪落后于行情（停牌或落库失败），而不是这里算错了。
+    price = closes.get((str(item["market"]), str(item["code"])))
+    item["latest_close"] = price[0] if price else None
+    item["latest_close_date"] = price[1] if price else None
+    item["benchmark"] = _project_benchmark_for_list(
+        fresh_benchmark
+        if use_fresh and isinstance(fresh_benchmark, Mapping)
+        else item.get("benchmark")
+    )
+    return {
+        **{key: value for key, value in item.items() if key in _LIST_ENTRY_FIELDS},
+        "active_candidate": _project_candidate_for_list(active),
+        # 不再单回 automatic_candidates：active_candidate 已经是「手工覆盖优先于
+        # 自动最优」算完的那一份，页面切目标时会重新取列表，剩下那两处读它的地方
+        # 是永远走不到的兜底。这一整块在 2026-10-19 占 11.5 MB 响应的 31.3%。
+        "tracking": _project_tracking_for_list(tracking),
+    }
+
+
+@router.get("/entries", response_model=None)
+def list_strategy_pool_entries(
+    request: Request,
+    response: Response,
+    objective: str = Query(default="annual_return"),
+) -> dict[str, object] | Response:
+    selected = _objective(objective)
+    items = _pool_store(request).list_entries(objective=selected)
+    # 列表只要摘要：candidate_json 读出来会在投影里整个丢掉，所以干脆不读、不解析。
+    tracks = PoolTrackingStore(_market_store(request)).current_versions(with_candidate=False)
+    track_index = {(v["market"], v["code"], v["objective"], v["source"]): v for v in tracks}
+    closes = _latest_closes(
+        request, frozenset((str(item["market"]), str(item["code"])) for item in items)
+    )
+    etag = _entries_etag(selected, items, tracks, closes)
     response.headers["ETag"] = etag
     if _etag_matches(request.headers.get("if-none-match"), etag):
         return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers={"ETag": etag})
-    projected_items: list[dict[str, object]] = []
-    for item in items:
-        automatic = item.get("automatic_candidates")
-        overrides = item.get("manual_overrides")
-        automatic_map = automatic if isinstance(automatic, Mapping) else {}
-        override_map = overrides if isinstance(overrides, Mapping) else {}
-        active = override_map.get(selected) or automatic_map.get(selected)
-        if isinstance(active, Mapping) and isinstance(active.get("candidate_ref"), str):
-            active = automatic_map.get(active["candidate_ref"])
-        item["active_candidate"] = active
-        item["active_source"] = "manual" if override_map.get(selected) is not None else "automatic"
-        tracking = track_index.get((item["market"], item["code"], selected, item["active_source"]))
-        summary = tracking["summary"] if tracking else {}
-        # 全区间指标与基准：跟踪摘要里那份是「当前策略回放到最新收盘」的口径，
-        # 每天跟着信号扫描刷新；没有这一块（升级前的老快照）就继续显示研究口径。
-        use_fresh = False
-        fresh_benchmark: Mapping[str, object] | None = None
-        item["full_period_as_of_date"] = None
-        if isinstance(summary, Mapping):
-            benchmark_value = summary.get("benchmark")
-            fresh_benchmark = benchmark_value if isinstance(benchmark_value, Mapping) else None
-            fresh_value = summary.get("full_period")
-            if isinstance(active, Mapping) and isinstance(fresh_value, Mapping):
-                active = _with_fresh_full_period(active, fresh_value)
-                item["active_candidate"] = active
-                item["full_period_as_of_date"] = fresh_value.get("as_of_date")
-                use_fresh = True
-        item["tracking"] = tracking
-        item["created_at"] = tracking["created_at"] if tracking else None
-        item["tracking_status"] = tracking["status"] if tracking else "unavailable"
-        item["tracking_as_of_date"] = summary.get("as_of_date")
-        item["created_return"] = summary.get("created_return")
-        # 上线后窗口（从这一版策略的 launch_data_date 起算）单独投影：收益榜要在一次读取里
-        # 同时比收益、同期买入持有基准和上线天数，靠这里给的就绪摘要，不去解压每个版本的
-        # checkpoint。没有上线时间的老版本给不出窗口，has_post_launch_data 为假，不进榜。
-        item["post_launch_return"] = summary.get("post_launch_return")
-        item["post_launch_benchmark_return"] = summary.get("post_launch_benchmark_return")
-        item["post_launch_days"] = summary.get("post_launch_days")
-        item["post_launch_has_data"] = summary.get("has_post_launch_data")
-        # 最新收盘：每一行都给，包括空仓、没有信号、甚至还没有跟踪版本的标的。价与日期
-        # 配套，日期就是这条数的时点；风控三档线自己带着判定日期，两个日期不一致就说明
-        # 跟踪落后于行情（停牌或落库失败），而不是这里算错了。
-        price = closes.get((str(item["market"]), str(item["code"])))
-        item["latest_close"] = price[0] if price else None
-        item["latest_close_date"] = price[1] if price else None
-        item["benchmark"] = _project_benchmark_for_list(
-            fresh_benchmark
-            if use_fresh and isinstance(fresh_benchmark, Mapping)
-            else item.get("benchmark")
-        )
-        projected_items.append(
-            {
-                **{key: value for key, value in item.items() if key in _LIST_ENTRY_FIELDS},
-                "active_candidate": _project_candidate_for_list(active),
-                # 不再单回 automatic_candidates：active_candidate 已经是「手工覆盖优先于
-                # 自动最优」算完的那一份，页面切目标时会重新取列表，剩下那两处读它的地方
-                # 是永远走不到的兜底。这一整块在 2026-10-19 占 11.5 MB 响应的 31.3%。
-                "tracking": _project_tracking_for_list(tracking),
-            }
-        )
-
+    projected_items = [_project_entry_item(item, selected, track_index, closes) for item in items]
     return {"data": {"objective": selected, "items": projected_items}}
 
 

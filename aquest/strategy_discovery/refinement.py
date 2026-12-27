@@ -313,6 +313,64 @@ def _local_risk(
     )
 
 
+def _mutate_risk_fields(
+    parent: StrategyCandidate,
+    generator: object,
+) -> tuple[
+    RiskMode,
+    float | None,
+    float | None,
+    int,
+    RiskMode,
+    float | None,
+    float | None,
+    int,
+    RiskMode,
+    float | None,
+    float | None,
+    int,
+]:
+    """分别对止盈、止损、移动止盈做局部风险参数变异。"""
+
+    take_profit = _local_risk(
+        parent.take_profit_mode,
+        parent.take_profit_pct,
+        parent.take_profit_atr_multiplier,
+        parent.take_profit_cooldown_days,
+        generator,
+    )
+    stop_loss = _local_risk(
+        parent.stop_loss_mode,
+        parent.stop_loss_pct,
+        parent.stop_loss_atr_multiplier,
+        parent.stop_loss_cooldown_days,
+        generator,
+    )
+    trailing_stop = _local_risk(
+        parent.trailing_stop_mode,
+        parent.trailing_stop_pct,
+        parent.trailing_stop_atr_multiplier,
+        parent.trailing_stop_cooldown_days,
+        generator,
+    )
+    return (*take_profit, *stop_loss, *trailing_stop)
+
+
+def _refined_ranking_value(
+    parent: StrategyCandidate,
+    request: DiscoveryRequest,
+    generator: object,
+) -> str:
+    """选出父代/指标池中可排序的新排序值。"""
+
+    catalog = default_indicator_catalog()
+    indicators = tuple(catalog.canonical_id(value) for value in request.indicator_ids)
+    # 父代的排序值可能继承自一个有问题的历史候选（按股价排序），不能直接沿用，
+    # 要和指标池一起过 rankable 这道筛。筛完为空时退回父代取值，避免候选退化。
+    rankable = catalog.rankable_among((catalog.canonical_id(parent.ranking_value), *indicators))
+    return str(_choice(generator, rankable, parent.ranking_value))
+
+
 def build_refined_candidate(
     parent: StrategyCandidate,
     request: DiscoveryRequest,
@@ -351,40 +409,21 @@ def build_refined_candidate(
             parent.rebalance_frequency,
         ),
     )
-    risk_values = {
-        "take_profit": _local_risk(
-            parent.take_profit_mode,
-            parent.take_profit_pct,
-            parent.take_profit_atr_multiplier,
-            parent.take_profit_cooldown_days,
-            generator,
-        ),
-        "stop_loss": _local_risk(
-            parent.stop_loss_mode,
-            parent.stop_loss_pct,
-            parent.stop_loss_atr_multiplier,
-            parent.stop_loss_cooldown_days,
-            generator,
-        ),
-        "trailing_stop": _local_risk(
-            parent.trailing_stop_mode,
-            parent.trailing_stop_pct,
-            parent.trailing_stop_atr_multiplier,
-            parent.trailing_stop_cooldown_days,
-            generator,
-        ),
-    }
-    take_profit_mode, take_profit_pct, take_profit_atr, take_profit_cooldown = risk_values[
-        "take_profit"
-    ]
-    stop_loss_mode, stop_loss_pct, stop_loss_atr, stop_loss_cooldown = risk_values["stop_loss"]
-    trailing_mode, trailing_pct, trailing_atr, trailing_cooldown = risk_values["trailing_stop"]
-    catalog = default_indicator_catalog()
-    indicators = tuple(catalog.canonical_id(value) for value in request.indicator_ids)
-    # 父代的排序值可能继承自一个有问题的历史候选（按股价排序），不能直接沿用，
-    # 要和指标池一起过 rankable 这道筛。筛完为空时退回父代取值，避免候选退化。
-    rankable = catalog.rankable_among((catalog.canonical_id(parent.ranking_value), *indicators))
-    ranking_value = str(_choice(generator, rankable, parent.ranking_value))
+    (
+        take_profit_mode,
+        take_profit_pct,
+        take_profit_atr,
+        take_profit_cooldown,
+        stop_loss_mode,
+        stop_loss_pct,
+        stop_loss_atr,
+        stop_loss_cooldown,
+        trailing_mode,
+        trailing_pct,
+        trailing_atr,
+        trailing_cooldown,
+    ) = _mutate_risk_fields(parent, generator)
+    ranking_value = _refined_ranking_value(parent, request, generator)
     candidate = StrategyCandidate(
         buy_rule=buy_rule,
         sell_rule=sell_rule,
