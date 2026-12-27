@@ -210,7 +210,7 @@ def _atr_pct_value(
     ).max(axis=1)
     atr14 = true_range.ewm(alpha=1 / 14, adjust=False, min_periods=14).mean()
     # ATR is an absolute price span; only ATR/close survives a mixed universe.
-    return safe_divide(atr14.to_numpy(), close_values) * 100
+    return np.asarray(safe_divide(atr14.to_numpy(), close_values) * 100, dtype=float)
 
 
 def _volume_ratio_value(volume: pd.Series) -> np.ndarray:
@@ -230,12 +230,13 @@ def _position20_value(
     # the high. Bounded, so it is the friendliest target for mined thresholds.
     range_low = low.rolling(20, min_periods=20).min()
     range_high = high.rolling(20, min_periods=20).max()
-    return (
+    return np.asarray(
         safe_divide(
             close_values - range_low.to_numpy(),
             range_high.to_numpy() - range_low.to_numpy(),
         )
-        * 100
+        * 100,
+        dtype=float,
     )
 
 
@@ -298,8 +299,10 @@ def _wr14_value(close_values: np.ndarray, high: pd.Series, low: pd.Series) -> np
     # comparable with it.
     wr_low = low.rolling(_WR_PERIOD, min_periods=_WR_PERIOD).min()
     wr_high = high.rolling(_WR_PERIOD, min_periods=_WR_PERIOD).max()
-    return (
-        safe_divide(wr_high.to_numpy() - close_values, wr_high.to_numpy() - wr_low.to_numpy()) * 100
+    wr_high_values = wr_high.to_numpy()
+    return np.asarray(
+        safe_divide(wr_high_values - close_values, wr_high_values - wr_low.to_numpy()) * 100,
+        dtype=float,
     )
 
 
