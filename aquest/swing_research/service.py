@@ -10,7 +10,8 @@ segments, which is what would otherwise make a 5,000-stock scan fall over.
 from __future__ import annotations
 
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
 from tempfile import TemporaryDirectory
 
 import numpy as np
@@ -129,6 +130,55 @@ _SCORE_PAIR_WEIGHT = 0.00125
 _FAST_SCORE_WEIGHT = 0.00015
 
 
+@dataclass
+class _StudyProgress:
+    """波段指标研究的进度换算状态。"""
+
+    progress_callback: StudyProgressCallback
+    ref_total: int
+    scan_units: float
+    fill_units: float
+    score_units: float
+    total_steps: int
+    permutation_score_weight: float
+    fast_score_weight: float
+    pair_score_weight: float
+    score_done: float = 0.0
+
+    def report(self, current: int, total: int, stage: str) -> None:
+        if self.progress_callback is not None:
+            self.progress_callback(min(current, total), total, stage)
+
+    def panel_progress(self, current: int, _total: int) -> None:
+        if current <= self.ref_total:
+            done = float(current)
+            stage = "正在扫描交易日"
+        else:
+            done = self.scan_units + (current - self.ref_total) * _PANEL_FILL_WEIGHT
+            stage = "正在计算指标与切分波段"
+        self.report(int(round(done)), self.total_steps, stage)
+
+    def score_progress(self, units: float, stage: str) -> None:
+        self.score_done = min(self.score_done + units, self.score_units)
+        earned = self.scan_units + self.fill_units + self.score_done
+        self.report(int(round(earned)), self.total_steps, stage)
+
+
+@dataclass
+class _StudyResult:
+    """波段指标研究面板打分阶段的中间产物。"""
+
+    filled: int
+    split_metadata: dict[str, object] = field(default_factory=dict)
+    train_metrics: dict[tuple[str, str], dict[str, object]] = field(default_factory=dict)
+    validation_scores: list[IndicatorScore] = field(default_factory=list)
+    combination_scores: list[dict[str, object]] = field(default_factory=list)
+    combination_counts: dict[str, object] = field(default_factory=dict)
+    pair_holdout_scores: list[IndicatorScore] = field(default_factory=list)
+    single_finalists_by_label: dict[str, list[IndicatorScore]] = field(default_factory=dict)
+    single_holdout_scores: list[IndicatorScore] = field(default_factory=list)
+
+
 class SwingResearchService(_SwingScoringMixin):
     """Segment a universe and summarise the legs it produced."""
 
@@ -210,17 +260,71 @@ class SwingResearchService(_SwingScoringMixin):
     ) -> dict[str, object]:
         """Score indicators and bounded pair features on chronological splits."""
 
-        def report(current: int, total: int, stage: str) -> None:
-            if progress_callback is not None:
-                progress_callback(min(current, total), total, stage)
-
         resolved = config.normalized()
         value_ids = self._resolve_value_ids(resolved)
         refs = self._list_refs(resolved)
+        tradeable_labels = tuple(label for label in resolved.labels if label in TRADEABLE_LABELS)
+        progress = self._study_progress(
+            resolved,
+            value_ids,
+            refs,
+            tradeable_labels,
+            progress_callback,
+        )
+        empty = _empty_study_payload(resolved, value_ids, stock_count=len(refs))
+        if not refs or not value_ids:
+            empty["reason"] = "没有可研究的股票或指标"
+            progress.report(progress.total_steps, progress.total_steps, "没有可研究的对象")
+            return empty
+
+        calendar, rows = self._scan_calendar(refs, resolved, progress.panel_progress)
+        if calendar.size == 0 or not rows:
+            empty["reason"] = "选定区间内没有任何日线数据"
+            progress.report(progress.total_steps, progress.total_steps, "区间内没有数据")
+            return empty
+
+        _clear_stale_panels()
+        with TemporaryDirectory(prefix=PANEL_DIR_PREFIX) as directory:
+            panel, labels = self._open_study_panel(
+                directory,
+                resolved,
+                value_ids,
+                calendar,
+                rows,
+                tradeable_labels,
+            )
+            try:
+                study = self._score_study_panel(
+                    panel,
+                    labels,
+                    resolved,
+                    value_ids,
+                    refs,
+                    calendar,
+                    rows,
+                    tradeable_labels,
+                    progress,
+                )
+                if study.filled == 0:
+                    empty["reason"] = "没有股票能同时在区间内提供指标与波段标签"
+                    progress.report(progress.total_steps, progress.total_steps, "没有可用的样本")
+                    return empty
+            finally:
+                del panel
+        progress.report(progress.total_steps, progress.total_steps, "正在整理结论")
+        return self._build_study_payload(resolved, value_ids, refs, calendar, study)
+
+    def _study_progress(
+        self,
+        resolved: SwingIndicatorConfig,
+        value_ids: tuple[str, ...],
+        refs: list[StockRef],
+        tradeable_labels: tuple[str, ...],
+        progress_callback: StudyProgressCallback,
+    ) -> _StudyProgress:
         ref_total = len(refs)
         scan_units = float(ref_total)
         fill_units = scan_units * _PANEL_FILL_WEIGHT
-        tradeable_labels = tuple(label for label in resolved.labels if label in TRADEABLE_LABELS)
         validation_score_count = len(value_ids) * len(resolved.labels)
         training_scores = len(value_ids) * len(resolved.labels)
         unordered_component_pairs = PAIR_COMPONENT_LIMIT * (PAIR_COMPONENT_LIMIT - 1) // 2
@@ -240,192 +344,208 @@ class SwingResearchService(_SwingScoringMixin):
             + max_pair_scores * pair_score_weight,
             1.0,
         )
-        total_steps = max(int(round(scan_units + fill_units + score_units)), 1)
-        score_done = 0.0
+        return _StudyProgress(
+            progress_callback=progress_callback,
+            ref_total=ref_total,
+            scan_units=scan_units,
+            fill_units=fill_units,
+            score_units=score_units,
+            total_steps=max(int(round(scan_units + fill_units + score_units)), 1),
+            permutation_score_weight=permutation_score_weight,
+            fast_score_weight=fast_score_weight,
+            pair_score_weight=pair_score_weight,
+        )
 
-        def panel_progress(current: int, _total: int) -> None:
-            if current <= ref_total:
-                done = float(current)
-                stage = "正在扫描交易日"
-            else:
-                done = scan_units + (current - ref_total) * _PANEL_FILL_WEIGHT
-                stage = "正在计算指标与切分波段"
-            report(int(round(done)), total_steps, stage)
+    def _open_study_panel(
+        self,
+        directory: str,
+        resolved: SwingIndicatorConfig,
+        value_ids: tuple[str, ...],
+        calendar: np.ndarray,
+        rows: dict[str, int],
+        tradeable_labels: tuple[str, ...],
+    ) -> tuple[np.memmap, np.ndarray]:
+        path = os.path.join(directory, "panel.dat")
+        shape = (len(value_ids), len(rows), calendar.size)
+        cell = np.dtype(PANEL_DTYPE).itemsize
+        # The panel is a memmap, but the labels sit in RAM beside it, so a
+        # budget that only counted the file would understate what the run
+        # actually asks the machine for.
+        panel_cells = int(np.prod(shape))
+        label_cells = len(resolved.labels) * len(rows) * calendar.size
+        required = (panel_cells + label_cells) * cell
+        pair_scratch_cells = (
+            (PAIR_COMPONENT_LIMIT + 24) * len(rows) * calendar.size if tradeable_labels else 0
+        )
+        _check_panel_budget(required, memory_extra_bytes=pair_scratch_cells * cell)
+        panel = np.memmap(path, dtype=PANEL_DTYPE, mode="w+", shape=shape)
+        panel[:] = np.nan
+        labels = np.full(
+            (len(resolved.labels), len(rows), calendar.size),
+            np.nan,
+            dtype=PANEL_DTYPE,
+        )
+        return panel, labels
 
-        def score_progress(units: float, stage: str) -> None:
-            nonlocal score_done
-            score_done = min(score_done + units, score_units)
-            earned = scan_units + fill_units + score_done
-            report(int(round(earned)), total_steps, stage)
+    def _score_study_panel(
+        self,
+        panel: np.memmap,
+        labels: np.ndarray,
+        resolved: SwingIndicatorConfig,
+        value_ids: tuple[str, ...],
+        refs: list[StockRef],
+        calendar: np.ndarray,
+        rows: dict[str, int],
+        tradeable_labels: tuple[str, ...],
+        progress: _StudyProgress,
+    ) -> _StudyResult:
+        filled = self._fill_panel(
+            refs,
+            resolved,
+            value_ids,
+            calendar,
+            rows,
+            panel,
+            labels,
+            progress.panel_progress,
+        )
+        if filled == 0:
+            return _StudyResult(filled=0)
+        split_slices, split_metadata = split_trading_days(calendar, resolved.horizon)
+        split_metadata["method"] = "按交易日顺序固定切分 60/20/20，并在边界清除前视窗口"
+        split_metadata["holdout_policy"] = "只复核验证段选出的候选，不参与筛选或排序"
+        split_metadata["attribution_note"] = (
+            "波段高低点标签仅作事后归因；只有近期将启动上涨/下跌标签可交易"
+        )
+        train_slice = split_slices["train"]
+        validation_slice = split_slices["validation"]
+        holdout_slice = split_slices["holdout"]
+        train_metrics = self._rank_panel(
+            panel,
+            labels,
+            resolved,
+            value_ids,
+            train_slice,
+            lambda: progress.score_progress(progress.fast_score_weight, "正在计算训练段指标"),
+        )
+        validation_scores = self._score_panel(
+            panel,
+            labels,
+            resolved,
+            value_ids,
+            validation_slice,
+            lambda _done, _stage: progress.score_progress(
+                progress.permutation_score_weight, "正在逐日横截面打分"
+            ),
+        )
+        validation_scores = annotate_significance(validation_scores, alpha=resolved.alpha)
+        combination_scores, combination_counts, pair_holdout_scores = self._score_combinations(
+            panel,
+            labels,
+            resolved,
+            value_ids,
+            train_metrics,
+            train_slice,
+            validation_slice,
+            holdout_slice,
+            tradeable_labels,
+            progress.fast_score_weight,
+            progress.pair_score_weight,
+            progress.permutation_score_weight,
+            progress.score_progress,
+        )
+        single_finalists_by_label, single_holdout_scores = self._score_single_holdout(
+            panel,
+            labels,
+            resolved,
+            value_ids,
+            validation_scores,
+            train_metrics,
+            tradeable_labels,
+            holdout_slice,
+            progress,
+        )
+        return _StudyResult(
+            filled=filled,
+            split_metadata=split_metadata,
+            train_metrics=train_metrics,
+            validation_scores=validation_scores,
+            combination_scores=combination_scores,
+            combination_counts=combination_counts,
+            pair_holdout_scores=pair_holdout_scores,
+            single_finalists_by_label=single_finalists_by_label,
+            single_holdout_scores=single_holdout_scores,
+        )
 
-        empty = _empty_study_payload(resolved, value_ids, stock_count=len(refs))
-        if not refs or not value_ids:
-            empty["reason"] = "没有可研究的股票或指标"
-            report(total_steps, total_steps, "没有可研究的对象")
-            return empty
-
-        calendar, rows = self._scan_calendar(refs, resolved, panel_progress)
-        if calendar.size == 0 or not rows:
-            empty["reason"] = "选定区间内没有任何日线数据"
-            report(total_steps, total_steps, "区间内没有数据")
-            return empty
-
-        _clear_stale_panels()
+    def _score_single_holdout(
+        self,
+        panel: np.memmap,
+        labels: np.ndarray,
+        resolved: SwingIndicatorConfig,
+        value_ids: tuple[str, ...],
+        validation_scores: list[IndicatorScore],
+        train_metrics: dict[tuple[str, str], dict[str, object]],
+        tradeable_labels: tuple[str, ...],
+        holdout_slice: slice,
+        progress: _StudyProgress,
+    ) -> tuple[dict[str, list[IndicatorScore]], list[IndicatorScore]]:
         single_finalists_by_label: dict[str, list[IndicatorScore]] = {}
-        with TemporaryDirectory(prefix=PANEL_DIR_PREFIX) as directory:
-            path = os.path.join(directory, "panel.dat")
-            shape = (len(value_ids), len(rows), calendar.size)
-            cell = np.dtype(PANEL_DTYPE).itemsize
-            # The panel is a memmap, but the labels sit in RAM beside it, so a
-            # budget that only counted the file would understate what the run
-            # actually asks the machine for.
-            panel_cells = int(np.prod(shape))
-            label_cells = len(resolved.labels) * len(rows) * calendar.size
-            required = (panel_cells + label_cells) * cell
-            pair_scratch_cells = (
-                (PAIR_COMPONENT_LIMIT + 24) * len(rows) * calendar.size if tradeable_labels else 0
-            )
-            _check_panel_budget(required, memory_extra_bytes=pair_scratch_cells * cell)
-            panel = np.memmap(path, dtype=PANEL_DTYPE, mode="w+", shape=shape)
-            panel[:] = np.nan
-            labels = np.full(
-                (len(resolved.labels), len(rows), calendar.size),
-                np.nan,
-                dtype=PANEL_DTYPE,
-            )
-            try:
-                filled = self._fill_panel(
-                    refs,
-                    resolved,
-                    value_ids,
-                    calendar,
-                    rows,
-                    panel,
-                    labels,
-                    panel_progress,
-                )
-                if filled == 0:
-                    empty["reason"] = "没有股票能同时在区间内提供指标与波段标签"
-                    report(total_steps, total_steps, "没有可用的样本")
-                    return empty
-
-                split_slices, split_metadata = split_trading_days(calendar, resolved.horizon)
-                split_metadata["method"] = "按交易日顺序固定切分 60/20/20，并在边界清除前视窗口"
-                split_metadata["holdout_policy"] = "只复核验证段选出的候选，不参与筛选或排序"
-                split_metadata["attribution_note"] = (
-                    "波段高低点标签仅作事后归因；只有近期将启动上涨/下跌标签可交易"
-                )
-                train_slice = split_slices["train"]
-                validation_slice = split_slices["validation"]
-                holdout_slice = split_slices["holdout"]
-
-                train_metrics = self._rank_panel(
-                    panel,
-                    labels,
-                    resolved,
-                    value_ids,
-                    train_slice,
-                    lambda: score_progress(fast_score_weight, "正在计算训练段指标"),
-                )
-                validation_scores = self._score_panel(
-                    panel,
-                    labels,
-                    resolved,
-                    value_ids,
-                    validation_slice,
-                    lambda _done, _stage: score_progress(
-                        permutation_score_weight, "正在逐日横截面打分"
-                    ),
-                )
-                validation_scores = annotate_significance(validation_scores, alpha=resolved.alpha)
-
-                combination_scores, combination_counts, pair_holdout_scores = (
-                    self._score_combinations(
-                        panel,
-                        labels,
-                        resolved,
-                        value_ids,
-                        train_metrics,
-                        train_slice,
-                        validation_slice,
-                        holdout_slice,
-                        tradeable_labels,
-                        fast_score_weight,
-                        pair_score_weight,
-                        permutation_score_weight,
-                        score_progress,
+        single_holdout_scores: list[IndicatorScore] = []
+        value_index = {value_id: index for index, value_id in enumerate(value_ids)}
+        label_index: dict[str, int] = {label: index for index, label in enumerate(resolved.labels)}
+        for label in tradeable_labels:
+            finalists = _rank_single_comparison_candidates(
+                (
+                    score
+                    for score in validation_scores
+                    if score.label == label and score.ic_days > 0
+                ),
+                train_metrics,
+            )[:HOLDOUT_FINALIST_LIMIT_PER_LABEL]
+            single_finalists_by_label[label] = finalists
+            for score in finalists:
+                index = value_index[score.value_id]
+                single_holdout_scores.append(
+                    score_indicator(
+                        np.asarray(panel[index][:, holdout_slice], dtype=float),
+                        np.asarray(labels[label_index[label]][:, holdout_slice], dtype=float),
+                        value_id=score.value_id,
+                        display_name=score.display_name,
+                        label=label,
+                        min_cross_section=resolved.min_cross_section,
+                        block_size=resolved.block_size,
+                        permutations=resolved.permutations,
+                        seed=DEFAULT_SEED,
+                        alpha=resolved.alpha,
                     )
                 )
+                progress.score_progress(
+                    progress.permutation_score_weight, "正在留出段复核单指标候选"
+                )
+        return single_finalists_by_label, single_holdout_scores
 
-                single_holdout_scores: list[IndicatorScore] = []
-                value_index = {value_id: index for index, value_id in enumerate(value_ids)}
-                label_index = {label: index for index, label in enumerate(resolved.labels)}
-                for label in tradeable_labels:
-                    finalists = _rank_single_comparison_candidates(
-                        (
-                            score
-                            for score in validation_scores
-                            if score.label == label and score.ic_days > 0
-                        ),
-                        train_metrics,
-                    )[:HOLDOUT_FINALIST_LIMIT_PER_LABEL]
-                    single_finalists_by_label[label] = finalists
-                    for score in finalists:
-                        index = value_index[score.value_id]
-                        single_holdout_scores.append(
-                            score_indicator(
-                                np.asarray(panel[index][:, holdout_slice], dtype=float),
-                                np.asarray(
-                                    labels[label_index[label]][:, holdout_slice], dtype=float
-                                ),
-                                value_id=score.value_id,
-                                display_name=score.display_name,
-                                label=label,
-                                min_cross_section=resolved.min_cross_section,
-                                block_size=resolved.block_size,
-                                permutations=resolved.permutations,
-                                seed=DEFAULT_SEED,
-                                alpha=resolved.alpha,
-                            )
-                        )
-                        score_progress(permutation_score_weight, "正在留出段复核单指标候选")
-            finally:
-                del panel
-
-        report(total_steps, total_steps, "正在整理结论")
-
-        ordered = _rank_validation_scores(validation_scores)
+    def _build_study_payload(
+        self,
+        resolved: SwingIndicatorConfig,
+        value_ids: tuple[str, ...],
+        refs: list[StockRef],
+        calendar: np.ndarray,
+        study: _StudyResult,
+    ) -> dict[str, object]:
+        ordered = _rank_validation_scores(study.validation_scores)
         significant_count = sum(1 for item in ordered if item.significant)
-        all_holdout_scores = single_holdout_scores + pair_holdout_scores
+        all_holdout_scores = study.single_holdout_scores + study.pair_holdout_scores
         annotated_holdout = annotate_significance(all_holdout_scores, alpha=resolved.alpha)
         holdout_by_key = {(item.value_id, item.label): item for item in annotated_holdout}
         comparison_candidates = _build_comparison_board(
-            tradeable_labels,
-            single_finalists_by_label,
-            combination_scores,
-            train_metrics,
+            tuple(label for label in resolved.labels if label in TRADEABLE_LABELS),
+            study.single_finalists_by_label,
+            study.combination_scores,
+            study.train_metrics,
             holdout_by_key,
         )
-
-        score_payloads: list[dict[str, object]] = []
-        for score in ordered:
-            key = (score.value_id, score.label)
-            train = train_metrics.get(key)
-            holdout = holdout_by_key.get(key)
-            item = score.to_dict()
-            item.update(
-                {
-                    "train": train,
-                    "validation": _score_metrics(score),
-                    "holdout": _score_metrics(holdout) if holdout is not None else None,
-                    "holdout_evaluated": holdout is not None,
-                    "training_validation_direction_stable": _directions_match(train, score),
-                    "direction_stable": _direction_stable(train, score, holdout),
-                }
-            )
-            score_payloads.append(item)
-
-        for candidate in combination_scores:
+        score_payloads = self._study_score_payloads(ordered, study.train_metrics, holdout_by_key)
+        for candidate in study.combination_scores:
             holdout = holdout_by_key.get((str(candidate["candidate_id"]), str(candidate["label"])))
             candidate["holdout"] = _score_metrics(holdout) if holdout is not None else None
             candidate["direction_stable"] = _direction_stable(
@@ -435,13 +555,13 @@ class SwingResearchService(_SwingScoringMixin):
         payload = _empty_study_payload(resolved, value_ids, stock_count=len(refs))
         payload.update(
             {
-                "scanned_stocks": filled,
+                "scanned_stocks": study.filled,
                 "date_range": {
                     "start": str(calendar[0].astype("datetime64[D]")),
                     "end": str(calendar[-1].astype("datetime64[D]")),
                     "days": int(calendar.size),
                 },
-                "split_metadata": split_metadata,
+                "split_metadata": study.split_metadata,
                 "scores": score_payloads,
                 "comparison_candidates": comparison_candidates,
                 "comparison_summary": {
@@ -453,11 +573,11 @@ class SwingResearchService(_SwingScoringMixin):
                     "holdout_q_policy": ("对入围单指标与组合统一做多重检验校正，仅用于复核"),
                     "holdout_usage": "不参与候选筛选或排序",
                 },
-                "combination_scores": combination_scores,
+                "combination_scores": study.combination_scores,
                 "combination_summary": {
                     "component_limit_per_label": PAIR_COMPONENT_LIMIT,
                     "finalists_per_label": HOLDOUT_FINALIST_LIMIT_PER_LABEL,
-                    "candidate_counts": combination_counts,
+                    "candidate_counts": study.combination_counts,
                     "operations": dict(PAIR_OPERATION_NAMES),
                     "ranking_basis": (
                         "训练段选组件，训练/验证方向一致优先，再按验证段 |IC| 与 ICIR 排序"
@@ -475,6 +595,31 @@ class SwingResearchService(_SwingScoringMixin):
             }
         )
         return payload
+
+    @staticmethod
+    def _study_score_payloads(
+        ordered: list[IndicatorScore],
+        train_metrics: Mapping[tuple[str, str], dict[str, object]],
+        holdout_by_key: Mapping[tuple[str, str], IndicatorScore],
+    ) -> list[dict[str, object]]:
+        score_payloads: list[dict[str, object]] = []
+        for score in ordered:
+            key = (score.value_id, score.label)
+            train = train_metrics.get(key)
+            holdout = holdout_by_key.get(key)
+            item = score.to_dict()
+            item.update(
+                {
+                    "train": train,
+                    "validation": _score_metrics(score),
+                    "holdout": _score_metrics(holdout) if holdout is not None else None,
+                    "holdout_evaluated": holdout is not None,
+                    "training_validation_direction_stable": _directions_match(train, score),
+                    "direction_stable": _direction_stable(train, score, holdout),
+                }
+            )
+            score_payloads.append(item)
+        return score_payloads
 
     def _resolve_value_ids(self, config: SwingIndicatorConfig) -> tuple[str, ...]:
         """Rankable technical outputs plus the allow-listed custom ones.
