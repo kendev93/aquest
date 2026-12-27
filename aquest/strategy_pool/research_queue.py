@@ -310,29 +310,13 @@ class _ResearchQueueMixin(_ResearchBase):
         age = (_research_calendar_date(current) - _research_calendar_date(prior[4])).days
         automatic = _mapping(entry.get("automatic_candidates"))
         benchmark_return = benchmark_full_return(_mapping(entry.get("benchmark")))
-        weak = False
-        for objective in ("annual_return", "sharpe"):
-            candidate = _mapping(automatic.get(objective))
-            if candidate.get("candidate_ref"):
-                continue
-            summary = _mapping((post_launch or {}).get(objective))
-            metrics, objective_benchmark = fresh_quality_inputs(
-                summary,
-                candidate,
-                fallback_benchmark=benchmark_return,
-                research_end=prior[4].date(),
-            )
-            if not strategy_is_weak(metrics, objective_benchmark):
-                continue
-            if isinstance(summary.get("full_period"), Mapping):
-                # 每天评估之后，一天的跑输就把老条目录进重研会把队列搅乱：最新口径
-                # 要求连续满 WEAK_STRATEGY_CONFIRM_DAYS 个交易日才算数（老快照没有
-                # 交易日计数时退回自然日差）。
-                confirmed = weak_confirmation_days(summary, current)
-                if confirmed is None or confirmed < WEAK_STRATEGY_CONFIRM_DAYS:
-                    continue
-            weak = True
-            break
+        weak = _weak_strategy_due(
+            automatic,
+            post_launch=post_launch,
+            benchmark_return=benchmark_return,
+            research_end=prior[4].date(),
+            current=current,
+        )
         if weak:
             # 重研后的同签名候选仍会判弱；没有冷却，到期重研每天都会重跑它。
             return age >= weak_strategy_recheck_days()
@@ -350,3 +334,37 @@ class _ResearchQueueMixin(_ResearchBase):
             and symbol in bottom_symbols
             and age >= bottom_recheck_days()
         )
+
+
+def _weak_strategy_due(
+    automatic: Mapping[str, object],
+    *,
+    post_launch: Mapping[str, Mapping[str, object]] | None,
+    benchmark_return: float | None,
+    research_end: date,
+    current: datetime,
+) -> bool:
+    """判断自动候选是否满足弱策略重研条件（含连续确认天数）。"""
+
+    for objective in ("annual_return", "sharpe"):
+        candidate = _mapping(automatic.get(objective))
+        if candidate.get("candidate_ref"):
+            continue
+        summary = _mapping((post_launch or {}).get(objective))
+        metrics, objective_benchmark = fresh_quality_inputs(
+            summary,
+            candidate,
+            fallback_benchmark=benchmark_return,
+            research_end=research_end,
+        )
+        if not strategy_is_weak(metrics, objective_benchmark):
+            continue
+        if isinstance(summary.get("full_period"), Mapping):
+            # 每天评估之后，一天的跑输就把老条目录进重研会把队列搅乱：最新口径
+            # 要求连续满 WEAK_STRATEGY_CONFIRM_DAYS 个交易日才算数（老快照没有
+            # 交易日计数时退回自然日差）。
+            confirmed = weak_confirmation_days(summary, current)
+            if confirmed is None or confirmed < WEAK_STRATEGY_CONFIRM_DAYS:
+                continue
+        return True
+    return False

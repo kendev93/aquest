@@ -122,67 +122,26 @@ class _ResearchReplacementMixin(_ResearchBase):
         calculator = getattr(self._individual_service_for_thread(), "full_period_metrics", None)
         if not callable(calculator):
             return None
-        changed = False
         full_period_failures: list[str] = []
         # 两个目标可能选出完全相同的候选（同一套规则、同一个 candidate_id）：全区间指标
         # 只算一次，但必须复制给另一个目标。以前去重后直接跳过第二个目标，那个目标就
         # 永远缺 full_period，增量预估一直把它算作「待重算」，重跑多少次都清不掉。
         seen: dict[str, Mapping[str, object] | None] = {}
+        changed = False
         for objective in ("annual_return", "sharpe"):
-            candidate_value = automatic.get(objective)
-            if (
-                not isinstance(candidate_value, Mapping)
-                or isinstance(candidate_value.get("candidate_ref"), str)
-                or candidate_value.get("replayable") is False
-            ):
-                continue
-            candidate_key = str(
-                candidate_value.get("candidate_hash")
-                or candidate_value.get("candidate_id")
-                or objective
+            changed = (
+                self._backfill_objective_metrics(
+                    objective,
+                    automatic,
+                    calculator=calculator,
+                    seen=seen,
+                    full_period_failures=full_period_failures,
+                    ref=ref,
+                    start_date=start_date,
+                    end_date=end_date,
+                )
+                or changed
             )
-            needs_backfill = self._needs_full_period_backfill(
-                {"automatic_candidates": {objective: candidate_value}}
-            )
-            if candidate_key in seen:
-                cached = seen[candidate_key]
-                if needs_backfill and cached is not None:
-                    updated = dict(candidate_value)
-                    current_metrics = _mapping(updated.get("metrics"))
-                    updated["metrics"] = {**current_metrics, "full_period": dict(cached)}
-                    automatic[objective] = updated
-                    changed = True
-                continue
-            if not needs_backfill:
-                existing = _mapping(_mapping(candidate_value.get("metrics")).get("full_period"))
-                if existing:
-                    seen[candidate_key] = existing
-                continue
-            try:
-                full_metrics = calculator(candidate_value, start_date, end_date)
-            except Exception:  # noqa: BLE001 - display metric backfill must not discard cached winners
-                logger.exception("全区间策略收益补算失败: %s %s", ref.symbol, objective)
-                failed_candidate = dict(candidate_value)
-                _mark_full_period_error(failed_candidate, "replay_failed")
-                automatic[objective] = failed_candidate
-                full_period_failures.append(objective)
-                changed = True
-                seen[candidate_key] = None
-                continue
-            if not isinstance(full_metrics, Mapping):
-                failed_candidate = dict(candidate_value)
-                _mark_full_period_error(failed_candidate, "invalid_result")
-                automatic[objective] = failed_candidate
-                full_period_failures.append(objective)
-                changed = True
-                seen[candidate_key] = None
-                continue
-            seen[candidate_key] = full_metrics
-            updated = dict(candidate_value)
-            current_metrics = _mapping(updated.get("metrics"))
-            updated["metrics"] = {**current_metrics, "full_period": dict(full_metrics)}
-            automatic[objective] = updated
-            changed = True
         if not changed:
             return None
         return {
@@ -198,3 +157,70 @@ class _ResearchReplacementMixin(_ResearchBase):
             "config_fingerprint": str(entry.get("config_fingerprint") or ""),
             "source_job_id": source_job_id,
         }
+
+    def _backfill_objective_metrics(
+        self,
+        objective: str,
+        automatic: dict[str, object],
+        *,
+        calculator: Callable[[Mapping[str, object], date, date], Mapping[str, object]],
+        seen: dict[str, Mapping[str, object] | None],
+        full_period_failures: list[str],
+        ref: StockRef,
+        start_date: date,
+        end_date: date,
+    ) -> bool:
+        """补算单个目标的候选全区间指标，返回是否改动了条目。"""
+
+        candidate_value = automatic.get(objective)
+        if (
+            not isinstance(candidate_value, Mapping)
+            or isinstance(candidate_value.get("candidate_ref"), str)
+            or candidate_value.get("replayable") is False
+        ):
+            return False
+        candidate_key = str(
+            candidate_value.get("candidate_hash")
+            or candidate_value.get("candidate_id")
+            or objective
+        )
+        needs_backfill = self._needs_full_period_backfill(
+            {"automatic_candidates": {objective: candidate_value}}
+        )
+        if candidate_key in seen:
+            cached = seen[candidate_key]
+            if needs_backfill and cached is not None:
+                updated = dict(candidate_value)
+                current_metrics = _mapping(updated.get("metrics"))
+                updated["metrics"] = {**current_metrics, "full_period": dict(cached)}
+                automatic[objective] = updated
+                return True
+            return False
+        if not needs_backfill:
+            existing = _mapping(_mapping(candidate_value.get("metrics")).get("full_period"))
+            if existing:
+                seen[candidate_key] = existing
+            return False
+        try:
+            full_metrics = calculator(candidate_value, start_date, end_date)
+        except Exception:  # noqa: BLE001 - display metric backfill must not discard cached winners
+            logger.exception("全区间策略收益补算失败: %s %s", ref.symbol, objective)
+            failed_candidate = dict(candidate_value)
+            _mark_full_period_error(failed_candidate, "replay_failed")
+            automatic[objective] = failed_candidate
+            full_period_failures.append(objective)
+            seen[candidate_key] = None
+            return True
+        if not isinstance(full_metrics, Mapping):
+            failed_candidate = dict(candidate_value)
+            _mark_full_period_error(failed_candidate, "invalid_result")
+            automatic[objective] = failed_candidate
+            full_period_failures.append(objective)
+            seen[candidate_key] = None
+            return True
+        seen[candidate_key] = full_metrics
+        updated = dict(candidate_value)
+        current_metrics = _mapping(updated.get("metrics"))
+        updated["metrics"] = {**current_metrics, "full_period": dict(full_metrics)}
+        automatic[objective] = updated
+        return True

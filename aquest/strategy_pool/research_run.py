@@ -588,36 +588,56 @@ class _ResearchRunMixin(_ResearchQueueMixin, _ResearchReplacementMixin):
             )
             if len(active) >= target_workers:
                 break
-
-            config = _individual_config(
+            self._submit_research(
+                inputs,
+                executor,
                 ref,
-                inputs.calendar[0],
-                inputs.calendar[-1],
-                inputs.value_ids,
-                inputs.signal_ids,
-                inputs.settings,
-            )
-            ticker_progress = _TickerProgress(
                 index=index,
-                total=inputs.total_work,
                 symbol=symbol,
-                name=ref.name or "",
-                callback=None,
                 coordinator=coordinator,
+                active=active,
             )
-            # previous_market_fingerprint 刻意传空：守卫要求"提交时的指纹"
-            # 与"研究加载的指纹"同口径，而研究内部的指纹是**复权指标口径**
-            # （backtest/service._metric_frame，随事件补录自动失效），提交时
-            # 复算原始价口径必然对不上——有分红送转历史的股票会全部误报
-            # 「研究期间行情变化」（2026-10-07 实测）。研究加载的数据自身
-            # 就是一份一致快照，指纹随结果落库即可；中途同步的影响由跟踪
-            # 持续检验兜底。
-            future = executor.submit(
-                self._research_and_review, inputs, ref, config, ticker_progress
-            )
-            active[future] = (index, ref)
             next_index += 1
         return next_index
+
+    def _submit_research(
+        self,
+        inputs: _PoolRunInputs,
+        executor: ThreadPoolExecutor,
+        ref: StockRef,
+        *,
+        index: int,
+        symbol: str,
+        coordinator: _PoolProgressCoordinator,
+        active: dict[Future[tuple[dict[str, object], dict[str, object]]], tuple[int, StockRef]],
+    ) -> None:
+        """为一只待研究标的构造配置与进度并提交到线程池。"""
+
+        config = _individual_config(
+            ref,
+            inputs.calendar[0],
+            inputs.calendar[-1],
+            inputs.value_ids,
+            inputs.signal_ids,
+            inputs.settings,
+        )
+        ticker_progress = _TickerProgress(
+            index=index,
+            total=inputs.total_work,
+            symbol=symbol,
+            name=ref.name or "",
+            callback=None,
+            coordinator=coordinator,
+        )
+        # previous_market_fingerprint 刻意传空：守卫要求"提交时的指纹"
+        # 与"研究加载的指纹"同口径，而研究内部的指纹是**复权指标口径**
+        # （backtest/service._metric_frame，随事件补录自动失效），提交时
+        # 复算原始价口径必然对不上——有分红送转历史的股票会全部误报
+        # 「研究期间行情变化」（2026-10-07 实测）。研究加载的数据自身
+        # 就是一份一致快照，指纹随结果落库即可；中途同步的影响由跟踪
+        # 持续检验兜底。
+        future = executor.submit(self._research_and_review, inputs, ref, config, ticker_progress)
+        active[future] = (index, ref)
 
     def _drain_finished(
         self,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
 from typing import cast
@@ -21,6 +22,85 @@ from .store_base import (
     DEFAULT_PRICE_BASIS,
     _append_filter,
 )
+
+
+@dataclass(frozen=True)
+class _BarsQueryParts:
+    """组合全市场行情查询时复用的 SQL 片段。"""
+
+    selected_columns: str
+    output_columns: str
+    qualified_output_columns: str
+    join_clause: str
+    where: str
+    lateral_where: str
+    use_lateral: bool
+
+
+def _warmup_bars_query(
+    parts: _BarsQueryParts,
+    *,
+    symbols: bool,
+    include_provisional: bool,
+) -> str:
+    """构造带预热段的窗口查询（窗口行 + 起点之前最近 N 根）。"""
+
+    if parts.use_lateral:
+        window_query = (
+            f"SELECT {parts.qualified_output_columns} "
+            "FROM _requested_symbols AS requested CROSS JOIN LATERAL ("
+            f"SELECT {parts.selected_columns} FROM daily_bars AS bars "
+            f"WHERE {parts.lateral_where} ORDER BY bars.trade_date"
+            ") AS selected"
+        )
+    else:
+        window_query = (
+            f"SELECT {parts.selected_columns} FROM daily_bars AS bars"
+            f"{parts.join_clause}{parts.where}"
+        )
+    prior_conditions = ["bars.price_basis = ?", "bars.trade_date < ?"]
+    if not include_provisional:
+        prior_conditions.append("bars.bar_status = 'completed'")
+    prior_where = " WHERE " + " AND ".join(prior_conditions)
+    if symbols:
+        prior_query = (
+            f"SELECT {parts.qualified_output_columns} FROM _requested_symbols requested "
+            f"CROSS JOIN LATERAL (SELECT {parts.selected_columns} FROM daily_bars bars"
+            f"{prior_where} AND bars.market = requested.market "
+            "AND bars.code = requested.code "
+            "ORDER BY bars.trade_date DESC LIMIT ?) AS selected"
+        )
+    else:
+        prior_query = (
+            f"SELECT {parts.output_columns} FROM ("
+            f"SELECT {parts.selected_columns}, ROW_NUMBER() OVER ("
+            "PARTITION BY bars.market, bars.code ORDER BY bars.trade_date DESC"
+            f") AS warmup_rank FROM daily_bars AS bars{prior_where}"
+            ") AS ranked WHERE warmup_rank <= ?"
+        )
+    return (
+        f"SELECT {parts.qualified_output_columns} FROM ("
+        f"{window_query} UNION ALL {prior_query}"
+        ") AS selected ORDER BY selected.market, selected.code, selected.trade_date"
+    )
+
+
+def _plain_bars_query(parts: _BarsQueryParts) -> str:
+    """构造不带预热的窗口查询。"""
+
+    if parts.use_lateral:
+        return (
+            f"SELECT {parts.qualified_output_columns} "
+            "FROM _requested_symbols AS requested CROSS JOIN LATERAL ("
+            f"SELECT {parts.selected_columns} FROM daily_bars AS bars "
+            f"WHERE {parts.lateral_where} ORDER BY bars.trade_date"
+            ") AS selected "
+            "ORDER BY selected.market, selected.code, selected.trade_date"
+        )
+    return (
+        f"SELECT {parts.selected_columns} FROM daily_bars AS bars{parts.join_clause}"
+        f"{parts.where} ORDER BY bars.market, bars.code, bars.trade_date"
+    )
 
 
 class _BarsReadMixin(_BarsStoreBase):
@@ -302,21 +382,25 @@ class _BarsReadMixin(_BarsStoreBase):
         if not include_provisional:
             conditions.append("bars.bar_status = 'completed'")
         where = f" WHERE {' AND '.join(conditions)}" if conditions else ""
-        selected_columns = ", ".join(f"bars.{column}" for column in _BAR_COLUMNS)
-        output_columns = ", ".join(_BAR_COLUMNS)
-        qualified_output_columns = ", ".join(f"selected.{column}" for column in _BAR_COLUMNS)
-        join_clause = ""
-        use_lateral = False
-        if symbols:
-            use_lateral = len(symbol_frame) <= _BATCH_LATERAL_MAX_SYMBOLS
-            if not use_lateral:
-                join_clause = (
-                    " INNER JOIN _requested_symbols AS requested"
-                    " ON bars.market = requested.market AND bars.code = requested.code"
-                )
+        use_lateral = bool(symbols) and len(symbol_frame) <= _BATCH_LATERAL_MAX_SYMBOLS
+        join_clause = (
+            " INNER JOIN _requested_symbols AS requested"
+            " ON bars.market = requested.market AND bars.code = requested.code"
+            if symbols and not use_lateral
+            else ""
+        )
         condition_text = " AND ".join(conditions)
-        lateral_where = (
-            f"bars.market = requested.market AND bars.code = requested.code AND {condition_text}"
+        parts = _BarsQueryParts(
+            selected_columns=", ".join(f"bars.{column}" for column in _BAR_COLUMNS),
+            output_columns=", ".join(_BAR_COLUMNS),
+            qualified_output_columns=", ".join(f"selected.{column}" for column in _BAR_COLUMNS),
+            join_clause=join_clause,
+            where=where,
+            lateral_where=(
+                f"bars.market = requested.market AND bars.code = requested.code "
+                f"AND {condition_text}"
+            ),
+            use_lateral=use_lateral,
         )
         with self._store.read_session() as connection:
             if symbols:
@@ -324,58 +408,12 @@ class _BarsReadMixin(_BarsStoreBase):
             try:
                 if warmup_bars > 0:
                     assert start_date is not None
-                    if use_lateral:
-                        window_query = (
-                            f"SELECT {qualified_output_columns} "
-                            "FROM _requested_symbols AS requested CROSS JOIN LATERAL ("
-                            f"SELECT {selected_columns} FROM daily_bars AS bars "
-                            f"WHERE {lateral_where} ORDER BY bars.trade_date"
-                            ") AS selected"
-                        )
-                    else:
-                        window_query = (
-                            f"SELECT {selected_columns} FROM daily_bars AS bars{join_clause}{where}"
-                        )
-                    prior_conditions = ["bars.price_basis = ?", "bars.trade_date < ?"]
-                    if not include_provisional:
-                        prior_conditions.append("bars.bar_status = 'completed'")
-                    prior_where = " WHERE " + " AND ".join(prior_conditions)
-                    if symbols:
-                        prior_query = (
-                            f"SELECT {qualified_output_columns} FROM _requested_symbols requested "
-                            f"CROSS JOIN LATERAL (SELECT {selected_columns} FROM daily_bars bars"
-                            f"{prior_where} AND bars.market = requested.market "
-                            "AND bars.code = requested.code "
-                            "ORDER BY bars.trade_date DESC LIMIT ?) AS selected"
-                        )
-                    else:
-                        prior_query = (
-                            f"SELECT {output_columns} FROM ("
-                            f"SELECT {selected_columns}, ROW_NUMBER() OVER ("
-                            "PARTITION BY bars.market, bars.code ORDER BY bars.trade_date DESC"
-                            f") AS warmup_rank FROM daily_bars AS bars{prior_where}"
-                            ") AS ranked WHERE warmup_rank <= ?"
-                        )
-                    query = (
-                        f"SELECT {qualified_output_columns} FROM ("
-                        f"{window_query} UNION ALL {prior_query}"
-                        ") AS selected ORDER BY selected.market, selected.code, selected.trade_date"
+                    query = _warmup_bars_query(
+                        parts, symbols=bool(symbols), include_provisional=include_provisional
                     )
                     parameters.extend((DEFAULT_PRICE_BASIS, start_date, warmup_bars))
-                elif use_lateral:
-                    query = (
-                        f"SELECT {qualified_output_columns} "
-                        "FROM _requested_symbols AS requested CROSS JOIN LATERAL ("
-                        f"SELECT {selected_columns} FROM daily_bars AS bars "
-                        f"WHERE {lateral_where} ORDER BY bars.trade_date"
-                        ") AS selected "
-                        "ORDER BY selected.market, selected.code, selected.trade_date"
-                    )
                 else:
-                    query = (
-                        f"SELECT {selected_columns} FROM daily_bars AS bars{join_clause}"
-                        f"{where} ORDER BY bars.market, bars.code, bars.trade_date"
-                    )
+                    query = _plain_bars_query(parts)
                 if requested is None or len(symbol_frame) >= _BATCH_COPY_MIN_SYMBOLS:
                     result = _copy_daily_bars_frame(connection, query, parameters)
                 else:
