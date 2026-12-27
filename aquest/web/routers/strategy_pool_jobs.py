@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import date, datetime, time, timedelta
 from threading import Lock
 from time import monotonic
@@ -13,7 +13,8 @@ from fastapi import APIRouter, HTTPException, Query, Request, status
 
 from aquest.market_data.store import MarketDataStoreError
 from aquest.market_data.store_base import _WRITE_LOCK
-from aquest.strategy_pool.signal_session import resolve_signal_session
+from aquest.strategy_discovery.job_backend import StrategyJobBackend
+from aquest.strategy_pool.signal_session import SignalSession, resolve_signal_session
 from aquest.strategy_pool.tracking_scheduler import TRACKING_OPERATION
 from aquest.strategy_pool.tracking_store import PoolTrackingStore
 
@@ -144,9 +145,9 @@ def signal_gap(
         }
 
 
-@router.post("/jobs", status_code=status.HTTP_202_ACCEPTED)
-def create_strategy_pool_job(payload: PoolJobRequest, request: Request) -> dict[str, object]:
-    backend = _job_backend(request)
+def _validate_pool_job_target(payload: PoolJobRequest, request: Request) -> None:
+    """按任务模式校验本地行情是否具备可研究或可扫描的标的。"""
+
     if payload.mode == "single":
         try:
             ref = request.app.state.market_data_adapter.stock_ref(
@@ -185,79 +186,116 @@ def create_strategy_pool_job(payload: PoolJobRequest, request: Request) -> dict[
             ).fetchone()
         if not has_completed or not has_completed[0]:
             raise HTTPException(status_code=422, detail="本地行情没有已完成的 A 股日线")
-    else:
-        if not _pool_store(request).has_entries():
-            raise HTTPException(
-                status_code=422, detail="策略池还没有完成研究，暂时没有可扫描的策略"
-            )
-    if payload.mode == "signals":
-        if payload.automatic:
-            return {"data": {"job_id": "", "status": "completed", "skipped": True}}
-        session = resolve_signal_session(_market_store(request))
-        scanned = payload.as_of_date or session.scanned
-        replayed = payload.as_of_date is not None
-        if payload.as_of_date is not None:
-            if session.scanned is None or payload.as_of_date > session.scanned:
-                raise HTTPException(status_code=422, detail="回放日期晚于最新已完成行情")
-            with _market_store(request).read_session() as connection:
-                completed_day = connection.execute(
-                    "SELECT 1 FROM daily_bars"
-                    " WHERE trade_date = ? AND bar_status = 'completed' LIMIT 1",
-                    [payload.as_of_date],
-                ).fetchone()
-            if completed_day is None:
-                raise HTTPException(status_code=422, detail="该日期没有已完成的本地日线，无法回放")
-        active_tracking = [
-            j for j in backend.active_snapshots() if j.get("operation") == TRACKING_OPERATION
-        ]
-        target_ids = None
-        if payload.market and payload.code:
-            # 同一标的 + 目标的初始化任务已经在队列里时直接复用：连点几次按钮
-            # 不应该塞进多份一模一样的回放，去重由后端按策略版本兜底。
-            for job in active_tracking:
-                meta = job.get("metadata")
-                if not isinstance(meta, Mapping):
-                    continue
-                if (
-                    meta.get("market") == payload.market
-                    and meta.get("code") == payload.code
-                    and meta.get("objective") == payload.objective
-                ):
-                    return {
-                        "data": {
-                            "job_id": str(job.get("job_id") or ""),
-                            "status": str(job.get("status") or "queued"),
-                            "deduplicated": True,
-                        }
-                    }
-            target_ids = PoolTrackingStore(_market_store(request)).current_version_ids(
-                payload.market, payload.code
-            )
-        if active_tracking:
-            raise HTTPException(status_code=409, detail="已有策略池跟踪任务正在运行")
-        job_payload = payload.model_dump(exclude_none=True)
-        job_payload.pop("as_of_date", None)
-        job_id = backend.submit(
-            TRACKING_OPERATION,
-            {
-                **job_payload,
-                "as_of_date": scanned.isoformat() if scanned else None,
-                "data_lag": session.lag,
-                "replayed": replayed,
-                "version_ids": target_ids,
-            },
-            description="策略池双目标跟踪",
-            worker_count=1,
-            metadata={
-                "mode": "signals",
-                "phase_label": "排队等待跟踪通道",
-                "market": payload.market,
-                "code": payload.code,
-                "objective": payload.objective,
-                "version_ids": list(target_ids or []),
-            },
-        )
-        return {"data": {"job_id": job_id, "status": "queued"}}
+    elif not _pool_store(request).has_entries():
+        raise HTTPException(status_code=422, detail="策略池还没有完成研究，暂时没有可扫描的策略")
+
+
+def _validate_signal_replay(
+    payload: PoolJobRequest,
+    request: Request,
+    session: SignalSession,
+) -> None:
+    """校验回放日期不晚于最新已完成行情且当日有已完成日线。"""
+
+    if payload.as_of_date is None:
+        return
+    if session.scanned is None or payload.as_of_date > session.scanned:
+        raise HTTPException(status_code=422, detail="回放日期晚于最新已完成行情")
+    with _market_store(request).read_session() as connection:
+        completed_day = connection.execute(
+            "SELECT 1 FROM daily_bars WHERE trade_date = ? AND bar_status = 'completed' LIMIT 1",
+            [payload.as_of_date],
+        ).fetchone()
+    if completed_day is None:
+        raise HTTPException(status_code=422, detail="该日期没有已完成的本地日线，无法回放")
+
+
+def _find_active_tracking_job(
+    payload: PoolJobRequest,
+    active_tracking: Sequence[Mapping[str, object]],
+) -> dict[str, object] | None:
+    """同一标的 + 目标的初始化任务已在队列时返回复用响应。"""
+
+    if not (payload.market and payload.code):
+        return None
+    # 同一标的 + 目标的初始化任务已经在队列里时直接复用：连点几次按钮
+    # 不应该塞进多份一模一样的回放，去重由后端按策略版本兜底。
+    for job in active_tracking:
+        meta = job.get("metadata")
+        if not isinstance(meta, Mapping):
+            continue
+        if (
+            meta.get("market") == payload.market
+            and meta.get("code") == payload.code
+            and meta.get("objective") == payload.objective
+        ):
+            return {
+                "data": {
+                    "job_id": str(job.get("job_id") or ""),
+                    "status": str(job.get("status") or "queued"),
+                    "deduplicated": True,
+                }
+            }
+    return None
+
+
+def _submit_signal_tracking_job(
+    payload: PoolJobRequest,
+    request: Request,
+    backend: StrategyJobBackend,
+) -> dict[str, object]:
+    """提交策略池双目标跟踪（信号扫描）任务，必要时复用已有任务。"""
+
+    if payload.automatic:
+        return {"data": {"job_id": "", "status": "completed", "skipped": True}}
+    store = _market_store(request)
+    session = resolve_signal_session(store)
+    scanned = payload.as_of_date or session.scanned
+    replayed = payload.as_of_date is not None
+    _validate_signal_replay(payload, request, session)
+    active_tracking = [
+        j for j in backend.active_snapshots() if j.get("operation") == TRACKING_OPERATION
+    ]
+    deduplicated = _find_active_tracking_job(payload, active_tracking)
+    if deduplicated is not None:
+        return deduplicated
+    target_ids = None
+    if payload.market and payload.code:
+        target_ids = PoolTrackingStore(store).current_version_ids(payload.market, payload.code)
+    if active_tracking:
+        raise HTTPException(status_code=409, detail="已有策略池跟踪任务正在运行")
+    job_payload = payload.model_dump(exclude_none=True)
+    job_payload.pop("as_of_date", None)
+    job_id = backend.submit(
+        TRACKING_OPERATION,
+        {
+            **job_payload,
+            "as_of_date": scanned.isoformat() if scanned else None,
+            "data_lag": session.lag,
+            "replayed": replayed,
+            "version_ids": target_ids,
+        },
+        description="策略池双目标跟踪",
+        worker_count=1,
+        metadata={
+            "mode": "signals",
+            "phase_label": "排队等待跟踪通道",
+            "market": payload.market,
+            "code": payload.code,
+            "objective": payload.objective,
+            "version_ids": list(target_ids or []),
+        },
+    )
+    return {"data": {"job_id": job_id, "status": "queued"}}
+
+
+def _submit_market_pool_job(
+    payload: PoolJobRequest,
+    request: Request,
+    backend: StrategyJobBackend,
+) -> dict[str, object]:
+    """提交全市场/单股研究任务；同一时刻只允许一个研究任务排队或运行。"""
+
     # Serialize the durable daily check and submission, including simultaneous page entries.
     with _WRITE_LOCK:
         if payload.automatic:
@@ -292,6 +330,15 @@ def create_strategy_pool_job(payload: PoolJobRequest, request: Request) -> dict[
                 metadata={"mode": payload.mode, "phase_label": "排队等待策略 worker"},
             )
         return {"data": {"job_id": job_id, "status": "queued"}}
+
+
+@router.post("/jobs", status_code=status.HTTP_202_ACCEPTED)
+def create_strategy_pool_job(payload: PoolJobRequest, request: Request) -> dict[str, object]:
+    backend = _job_backend(request)
+    _validate_pool_job_target(payload, request)
+    if payload.mode == "signals":
+        return _submit_signal_tracking_job(payload, request, backend)
+    return _submit_market_pool_job(payload, request, backend)
 
 
 @router.get("/jobs")

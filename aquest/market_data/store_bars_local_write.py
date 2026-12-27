@@ -10,6 +10,7 @@ import pandas as pd
 
 from .classification import classify_board
 from .models import InstrumentBoard, InstrumentType
+from .postgres_state import PostgresStateSession
 from .store_bars_common import _BarsStoreBase
 from .store_base import (
     _BAR_COLUMNS,
@@ -19,6 +20,61 @@ from .store_base import (
     _append_filter,
     _now,
 )
+
+_LOCAL_UPSERT_REPLACED_SQL = """
+    SELECT COUNT(*)
+    FROM _incoming_local_upsert AS incoming
+    INNER JOIN daily_bars AS existing
+      ON existing.market = incoming.market
+     AND existing.code = incoming.code
+     AND existing.trade_date = incoming.trade_date
+     AND existing.price_basis = incoming.price_basis
+    """
+
+_LOCAL_UPSERT_CHANGED_KEYS_SQL = """
+    SELECT DISTINCT incoming.market, incoming.code
+    FROM _incoming_local_upsert AS incoming
+    LEFT JOIN daily_bars AS existing
+      ON existing.market = incoming.market
+     AND existing.code = incoming.code
+     AND existing.trade_date = incoming.trade_date
+     AND existing.price_basis = incoming.price_basis
+    WHERE existing.market IS NULL
+      OR incoming.instrument_type IS DISTINCT FROM existing.instrument_type
+      OR incoming.board IS DISTINCT FROM existing.board
+      OR incoming.open IS DISTINCT FROM existing.open
+      OR incoming.high IS DISTINCT FROM existing.high
+      OR incoming.low IS DISTINCT FROM existing.low
+      OR incoming.close IS DISTINCT FROM existing.close
+      OR incoming.volume IS DISTINCT FROM existing.volume
+      OR incoming.amount IS DISTINCT FROM existing.amount
+      OR incoming.bar_status IS DISTINCT FROM existing.bar_status
+    """
+
+_LOCAL_UPSERT_DELETE_SQL = """
+    DELETE FROM daily_bars AS existing
+    USING _incoming_local_upsert AS incoming
+    WHERE existing.market = incoming.market
+      AND existing.code = incoming.code
+      AND existing.trade_date = incoming.trade_date
+      AND existing.price_basis = incoming.price_basis
+    """
+
+_LOCAL_UPSERT_INSERT_SQL = f"""
+    INSERT INTO daily_bars ({", ".join(_BAR_COLUMNS)})
+    SELECT {", ".join(f"incoming.{column}" for column in _BAR_COLUMNS)}
+    FROM _incoming_local_upsert AS incoming
+    """
+
+
+def _local_upsert_changed_keys(connection: PostgresStateSession) -> set[tuple[str, str]]:
+    """找出发生会影响指标值改动的 (市场, 代码) 集合。"""
+
+    # 哪些标的发生了一次"会影响指标值"的改动。逐列比对的口径与在线写入侧
+    # 一致，``imported_at`` / ``source`` / ``provider`` 不参与（见
+    # ``_BAR_INDICATOR_COLUMNS``）。
+    rows = connection.execute(_LOCAL_UPSERT_CHANGED_KEYS_SQL).fetchall()
+    return {(str(market).strip().upper(), str(code).strip()) for market, code in rows}
 
 
 class _BarsLocalWriteMixin(_BarsStoreBase):
@@ -64,39 +120,9 @@ class _BarsLocalWriteMixin(_BarsStoreBase):
         with self._store.locked_write_connection() as connection:
             connection.execute("BEGIN")
             try:
-                compare_columns = ", ".join(_BAR_INDICATOR_COLUMNS)
-                if incoming.empty:
-                    # 空帧等于"删光这个标的在这个口径下的行"：只有本来就没有行才算没变。
-                    stored = connection.execute(
-                        "SELECT COUNT(*) FROM daily_bars "
-                        "WHERE market = ? AND code = ? AND price_basis = ?",
-                        [market, code, resolved_basis],
-                    ).fetchone()
-                    unchanged = int(stored[0] if stored else 0) == 0
-                else:
-                    connection.register("_incoming_local_bars", incoming)
-                    # 这一条路径会删掉该标的在这个口径下的全部行，所以"没变"必须是两侧集合
-                    # 互相相等，而不是只比对来行情覆盖的那些日期。必须在 DELETE 之前算。
-                    unchanged_row = connection.execute(
-                        f"""
-                        SELECT (
-                            (SELECT COUNT(*) FROM (
-                                SELECT {compare_columns} FROM daily_bars
-                                WHERE market = ? AND code = ? AND price_basis = ?
-                                EXCEPT ALL
-                                SELECT {compare_columns} FROM _incoming_local_bars
-                            )) + (
-                            SELECT COUNT(*) FROM (
-                                SELECT {compare_columns} FROM _incoming_local_bars
-                                EXCEPT ALL
-                                SELECT {compare_columns} FROM daily_bars
-                                WHERE market = ? AND code = ? AND price_basis = ?
-                            ))
-                        ) = 0
-                        """,
-                        [market, code, resolved_basis, market, code, resolved_basis],
-                    ).fetchone()
-                    unchanged = bool(unchanged_row and unchanged_row[0])
+                unchanged = self._local_rows_unchanged(
+                    connection, incoming, market=market, code=code, price_basis=resolved_basis
+                )
                 connection.execute(
                     "DELETE FROM daily_bars WHERE market = ? AND code = ? AND price_basis = ?",
                     [market, code, resolved_basis],
@@ -125,6 +151,49 @@ class _BarsLocalWriteMixin(_BarsStoreBase):
                 raise
         return len(incoming)
 
+    @staticmethod
+    def _local_rows_unchanged(
+        connection: PostgresStateSession,
+        incoming: pd.DataFrame,
+        *,
+        market: str,
+        code: str,
+        price_basis: str,
+    ) -> bool:
+        """判断替换后的本地行集合与现有行是否逐列一致（不计 updated_at）。"""
+
+        compare_columns = ", ".join(_BAR_INDICATOR_COLUMNS)
+        if incoming.empty:
+            # 空帧等于"删光这个标的在这个口径下的行"：只有本来就没有行才算没变。
+            stored = connection.execute(
+                "SELECT COUNT(*) FROM daily_bars WHERE market = ? AND code = ? AND price_basis = ?",
+                [market, code, price_basis],
+            ).fetchone()
+            return int(stored[0] if stored else 0) == 0
+        connection.register("_incoming_local_bars", incoming)
+        # 这一条路径会删掉该标的在这个口径下的全部行，所以"没变"必须是两侧集合
+        # 互相相等，而不是只比对来行情覆盖的那些日期。必须在 DELETE 之前算。
+        unchanged_row = connection.execute(
+            f"""
+            SELECT (
+                (SELECT COUNT(*) FROM (
+                    SELECT {compare_columns} FROM daily_bars
+                    WHERE market = ? AND code = ? AND price_basis = ?
+                    EXCEPT ALL
+                    SELECT {compare_columns} FROM _incoming_local_bars
+                )) + (
+                SELECT COUNT(*) FROM (
+                    SELECT {compare_columns} FROM _incoming_local_bars
+                    EXCEPT ALL
+                    SELECT {compare_columns} FROM daily_bars
+                    WHERE market = ? AND code = ? AND price_basis = ?
+                ))
+            ) = 0
+            """,
+            [market, code, price_basis, market, code, price_basis],
+        ).fetchone()
+        return bool(unchanged_row and unchanged_row[0])
+
     def upsert_local_bars(
         self, frame: pd.DataFrame, *, price_basis: str | None = None
     ) -> tuple[int, int]:
@@ -142,8 +211,34 @@ class _BarsLocalWriteMixin(_BarsStoreBase):
         """
 
         self._store._require_writer()
-        if frame.empty:
+        incoming = self._prepare_local_upsert_frame(frame, price_basis)
+        if incoming is None:
             return (0, 0)
+        with self._store.locked_write_connection() as connection:
+            connection.execute("BEGIN")
+            try:
+                connection.register("_incoming_local_upsert", incoming)
+                replaced_row = connection.execute(_LOCAL_UPSERT_REPLACED_SQL).fetchone()
+                changed_keys = _local_upsert_changed_keys(connection)
+                connection.execute(_LOCAL_UPSERT_DELETE_SQL)
+                connection.execute(_LOCAL_UPSERT_INSERT_SQL)
+                self._refresh_upserted_instruments(connection, incoming, changed_keys)
+                connection.unregister("_incoming_local_upsert")
+                connection.execute("COMMIT")
+            except Exception:
+                connection.execute("ROLLBACK")
+                raise
+        return (len(incoming), int(replaced_row[0] if replaced_row else 0))
+
+    def _prepare_local_upsert_frame(
+        self,
+        frame: pd.DataFrame,
+        price_basis: str | None,
+    ) -> pd.DataFrame | None:
+        """校验并规范化本地行情帧，按唯一键去重后返回待写入帧。"""
+
+        if frame.empty:
+            return None
         incoming_frame = frame.copy(deep=True)
         if "board" not in incoming_frame.columns:
             incoming_frame["board"] = [
@@ -174,95 +269,37 @@ class _BarsLocalWriteMixin(_BarsStoreBase):
                 )
             )
         if not normalized_parts:
-            return (0, 0)
+            return None
         incoming = pd.concat(normalized_parts, ignore_index=True)
         incoming = incoming.drop_duplicates(
             subset=["market", "code", "trade_date", "price_basis"], keep="last"
         )
-        incoming = incoming.sort_values(
-            ["market", "code", "trade_date"], kind="stable"
-        ).reset_index(drop=True)
-        with self._store.locked_write_connection() as connection:
-            connection.execute("BEGIN")
-            try:
-                connection.register("_incoming_local_upsert", incoming)
-                replaced_row = connection.execute(
-                    """
-                    SELECT COUNT(*)
-                    FROM _incoming_local_upsert AS incoming
-                    INNER JOIN daily_bars AS existing
-                      ON existing.market = incoming.market
-                     AND existing.code = incoming.code
-                     AND existing.trade_date = incoming.trade_date
-                     AND existing.price_basis = incoming.price_basis
-                    """
-                ).fetchone()
-                # 哪些标的发生了一次"会影响指标值"的改动。逐列比对的口径与在线写入侧
-                # 一致，``imported_at`` / ``source`` / ``provider`` 不参与（见
-                # ``_BAR_INDICATOR_COLUMNS``）。
-                changed_key_rows = connection.execute(
-                    """
-                    SELECT DISTINCT incoming.market, incoming.code
-                    FROM _incoming_local_upsert AS incoming
-                    LEFT JOIN daily_bars AS existing
-                      ON existing.market = incoming.market
-                     AND existing.code = incoming.code
-                     AND existing.trade_date = incoming.trade_date
-                     AND existing.price_basis = incoming.price_basis
-                    WHERE existing.market IS NULL
-                      OR incoming.instrument_type IS DISTINCT FROM existing.instrument_type
-                      OR incoming.board IS DISTINCT FROM existing.board
-                      OR incoming.open IS DISTINCT FROM existing.open
-                      OR incoming.high IS DISTINCT FROM existing.high
-                      OR incoming.low IS DISTINCT FROM existing.low
-                      OR incoming.close IS DISTINCT FROM existing.close
-                      OR incoming.volume IS DISTINCT FROM existing.volume
-                      OR incoming.amount IS DISTINCT FROM existing.amount
-                      OR incoming.bar_status IS DISTINCT FROM existing.bar_status
-                    """
-                ).fetchall()
-                changed_keys = {
-                    (str(market).strip().upper(), str(code).strip())
-                    for market, code in changed_key_rows
-                }
-                connection.execute(
-                    """
-                    DELETE FROM daily_bars AS existing
-                    USING _incoming_local_upsert AS incoming
-                    WHERE existing.market = incoming.market
-                      AND existing.code = incoming.code
-                      AND existing.trade_date = incoming.trade_date
-                      AND existing.price_basis = incoming.price_basis
-                    """
-                )
-                connection.execute(
-                    f"""
-                    INSERT INTO daily_bars ({", ".join(_BAR_COLUMNS)})
-                    SELECT {", ".join(f"incoming.{column}" for column in _BAR_COLUMNS)}
-                    FROM _incoming_local_upsert AS incoming
-                    """
-                )
-                for market, code, instrument_type, board in (
-                    incoming[["market", "code", "instrument_type", "board"]]
-                    .drop_duplicates()
-                    .itertuples(index=False, name=None)
-                ):
-                    self._store._refresh_instrument(
-                        connection,
-                        market,
-                        code,
-                        instrument_type,
-                        board,
-                        provider="local",
-                        force_updated_at=(str(market).strip().upper(), str(code).strip())
-                        in changed_keys,
-                    )
-                connection.unregister("_incoming_local_upsert")
-                connection.execute("COMMIT")
-            except Exception:
-                connection.execute("ROLLBACK")
-                raise
-        return (len(incoming), int(replaced_row[0] if replaced_row else 0))
+        return incoming.sort_values(["market", "code", "trade_date"], kind="stable").reset_index(
+            drop=True
+        )
+
+    def _refresh_upserted_instruments(
+        self,
+        connection: PostgresStateSession,
+        incoming: pd.DataFrame,
+        changed_keys: set[tuple[str, str]],
+    ) -> None:
+        """逐标的刷新覆盖区间，只有指标列真的变化时才 bump updated_at。"""
+
+        for market, code, instrument_type, board in (
+            incoming[["market", "code", "instrument_type", "board"]]
+            .drop_duplicates()
+            .itertuples(index=False, name=None)
+        ):
+            self._store._refresh_instrument(
+                connection,
+                market,
+                code,
+                instrument_type,
+                board,
+                provider="local",
+                force_updated_at=(str(market).strip().upper(), str(code).strip()) in changed_keys,
+            )
 
     def delete_bars(
         self,
