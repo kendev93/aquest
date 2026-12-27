@@ -6,8 +6,8 @@ import inspect
 import logging
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
+from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 from typing import Protocol, cast
@@ -122,6 +122,83 @@ def _reader_accepts_window(reader: Callable[..., pd.DataFrame]) -> bool:
     return {"start_date", "end_date", "warmup_bars"} <= set(parameters)
 
 
+@dataclass
+class _PrecomputeTotals:
+    """一次预计算运行的累计计数与失败原因。"""
+
+    processed: int = 0
+    skipped: int = 0
+    computed: int = 0
+    cache_hits: int = 0
+    failures: Counter[str] = field(default_factory=Counter)
+
+
+def _validate_precompute_args(years: int, warmup_bars: int, end_year: int | None) -> None:
+    """校验预计算年份、预热根数与年份锚点参数。"""
+
+    if isinstance(years, bool) or not isinstance(years, int) or years < 1:
+        raise ValueError("预计算年份范围必须是正整数")
+    if isinstance(warmup_bars, bool) or not isinstance(warmup_bars, int) or warmup_bars < 0:
+        raise ValueError("预计算预热根数必须是非负整数")
+    if end_year is not None and (
+        isinstance(end_year, bool) or not isinstance(end_year, int) or end_year < 1
+    ):
+        raise ValueError("预计算年份锚点必须是正整数")
+
+
+def _matched_cached_chunk(
+    candidates: Sequence[Mapping[str, object]],
+    *,
+    formula_version: str,
+    chunk_start: date,
+    chunk_end: date,
+    year_bars: int,
+    source_hash: str,
+) -> Mapping[str, object] | None:
+    """在缓存索引里查找与当前年份块完全匹配的条目。"""
+
+    return next(
+        (
+            row
+            for row in candidates
+            if str(row.get("formula_version")) == formula_version
+            and _cache_date(row.get("data_start")) == chunk_start
+            and _cache_date(row.get("data_end")) == chunk_end
+            and _cache_int(row.get("data_length")) == year_bars
+            and chunk_source_hash(row.get("data_fingerprint")) == source_hash
+        ),
+        None,
+    )
+
+
+def _retag_entry(
+    key: tuple[str, str],
+    prepared: pd.DataFrame,
+    *,
+    formula_id: str,
+    formula_version: str,
+    matched: Mapping[str, object],
+    current_fingerprint: str,
+    old_offset: int,
+    bar_offset: int,
+) -> dict[str, object]:
+    """构造需要原地更新指纹/偏移的缓存块描述。"""
+
+    return {
+        "market": key[0],
+        "code": key[1],
+        "timeframe": "daily",
+        "price_basis": _frame_price_basis(prepared),
+        "formula_id": formula_id,
+        "formula_version": formula_version,
+        "old_data_fingerprint": str(matched["data_fingerprint"]),
+        "old_bar_offset": old_offset,
+        "data_fingerprint": current_fingerprint,
+        "bar_offset": bar_offset,
+        "data_start": matched.get("data_start"),
+    }
+
+
 class IndicatorPrecomputeService:
     """Warm every built-in formula cache entry for a selected instrument set."""
 
@@ -151,14 +228,7 @@ class IndicatorPrecomputeService:
         progress_callback: ProgressCallback | None = None,
         abort_check: AbortCheck | None = None,
     ) -> IndicatorPrecomputeReport:
-        if isinstance(years, bool) or not isinstance(years, int) or years < 1:
-            raise ValueError("预计算年份范围必须是正整数")
-        if isinstance(warmup_bars, bool) or not isinstance(warmup_bars, int) or warmup_bars < 0:
-            raise ValueError("预计算预热根数必须是非负整数")
-        if end_year is not None and (
-            isinstance(end_year, bool) or not isinstance(end_year, int) or end_year < 1
-        ):
-            raise ValueError("预计算年份锚点必须是正整数")
+        _validate_precompute_args(years, warmup_bars, end_year)
         refs = self._adapter.list_stock_refs(
             vipdoc_path,
             universe,
@@ -175,215 +245,343 @@ class IndicatorPrecomputeService:
             for formula_id in formula_ids
         }
         windows = _year_windows(years, end_year)
-        failures: Counter[str] = Counter()
-        processed = 0
-        skipped = 0
-        computed = 0
-        cache_hits = 0
+        totals = _PrecomputeTotals()
         progress_count = 0
-
-        def report_progress() -> None:
-            nonlocal progress_count
-            progress_count += 1
-            if progress_callback is not None:
-                progress_callback(progress_count, len(refs))
-
         for offset in range(0, len(refs), _PRECOMPUTE_CHUNK_SIZE):
             if abort_check is not None and abort_check():
                 raise PrecomputeCancelledError("指标预计算已取消")
             batch = refs[offset : offset + _PRECOMPUTE_CHUNK_SIZE]
-            batch_keys = {(str(ref.market).strip().upper(), str(ref.code).strip()) for ref in batch}
-            cached_index = self._cache.cached_chunk_index(batch_keys, formula_ids)
-            offsets_by_key: dict[tuple[str, str], int] = self._initial_offsets(
-                batch, batch_keys, windows
+            self._precompute_batch(
+                batch,
+                formula_ids=formula_ids,
+                minimum_bars=minimum_bars,
+                windows=windows,
+                warmup_bars=warmup_bars,
+                abort_check=abort_check,
+                totals=totals,
             )
-            failed_keys: set[tuple[str, str]] = set()
-            seen_keys: set[tuple[str, str]] = set()
-            retags: list[dict[str, object]] = []
-            for year_start, year_end in windows:
-                if abort_check is not None and abort_check():
-                    raise PrecomputeCancelledError("指标预计算已取消")
-                year_frames = self._batch_frames(
-                    batch,
-                    start_date=year_start,
-                    end_date=year_end,
-                    warmup_bars=warmup_bars,
-                )
-                if not year_frames:
-                    continue
-                work: dict[
-                    tuple[str, str],
-                    tuple[pd.DataFrame, str, str, int, tuple[str, ...]],
-                ] = {}
-                for raw_key, frame in year_frames.items():
-                    key = (str(raw_key[0]).strip().upper(), str(raw_key[1]).strip())
-                    if key not in batch_keys:
-                        continue
-                    prepared = _prepare_frame(frame)
-                    if prepared.empty:
-                        continue
-                    dates = pd.to_datetime(prepared["date"], errors="coerce")
-                    in_year = dates >= pd.Timestamp(year_start)
-                    year_bars = int(in_year.sum())
-                    if year_bars <= 0:
-                        continue
-                    output_frame = prepared.loc[in_year].reset_index(drop=True)
-                    chunk_start = pd.Timestamp(output_frame["date"].iloc[0]).date()
-                    chunk_end = pd.Timestamp(output_frame["date"].iloc[-1]).date()
-                    bar_offset = offsets_by_key.get(key, 0)
-                    offsets_by_key[key] = bar_offset + year_bars
-                    seen_keys.add(key)
-
-                    source_hash = frame_fingerprint(prepared)
-                    revision = self._cache.revision_for(key[0], key[1], prepared)
-                    current_fingerprint = chunk_data_fingerprint(
-                        revision, prepared, source_hash=source_hash
-                    )
-                    stale_formulas: list[str] = []
-                    for formula_id in formula_ids:
-                        if abort_check is not None and abort_check():
-                            raise PrecomputeCancelledError("指标预计算已取消")
-                        definition = self._registry.formula(formula_id)
-                        candidates = cached_index.get((key[0], key[1], formula_id), ())
-                        matched = next(
-                            (
-                                row
-                                for row in candidates
-                                if str(row.get("formula_version")) == definition.cache_version
-                                and _cache_date(row.get("data_start")) == chunk_start
-                                and _cache_date(row.get("data_end")) == chunk_end
-                                and _cache_int(row.get("data_length")) == year_bars
-                                and chunk_source_hash(row.get("data_fingerprint")) == source_hash
-                            ),
-                            None,
-                        )
-                        if matched is None:
-                            stale_formulas.append(formula_id)
-                            continue
-                        cache_hits += 1
-                        old_offset = _cache_int(matched.get("bar_offset"))
-                        if (
-                            str(matched.get("data_fingerprint")) != current_fingerprint
-                            or old_offset != bar_offset
-                        ):
-                            retags.append(
-                                {
-                                    "market": key[0],
-                                    "code": key[1],
-                                    "timeframe": "daily",
-                                    "price_basis": _frame_price_basis(prepared),
-                                    "formula_id": formula_id,
-                                    "formula_version": definition.cache_version,
-                                    "old_data_fingerprint": str(matched["data_fingerprint"]),
-                                    "old_bar_offset": old_offset,
-                                    "data_fingerprint": current_fingerprint,
-                                    "bar_offset": bar_offset,
-                                    "data_start": matched.get("data_start"),
-                                }
-                            )
-                    if stale_formulas:
-                        work[key] = (
-                            prepared,
-                            source_hash,
-                            current_fingerprint,
-                            bar_offset,
-                            tuple(stale_formulas),
-                        )
-
-                if not work:
-                    continue
-                write_frames: dict[tuple[str, str], pd.DataFrame] = {}
-                write_results: dict[tuple[str, str], dict[str, FormulaResult]] = {}
-                chunks_by_key: dict[tuple[str, str], tuple[Chunk, ...]] = {}
-                fingerprints_by_key: dict[tuple[str, str], str] = {}
-                with ThreadPoolExecutor(
-                    max_workers=min(MAX_WORKERS, len(work)),
-                    thread_name_prefix="indicator-precompute",
-                ) as executor:
-                    futures = {
-                        executor.submit(
-                            self._compute_year,
-                            frame,
-                            year_start,
-                            stale_formulas,
-                            minimum_bars,
-                            abort_check,
-                        ): (key, source_hash, current_fingerprint, bar_offset)
-                        for key, (
-                            frame,
-                            source_hash,
-                            current_fingerprint,
-                            bar_offset,
-                            stale_formulas,
-                        ) in work.items()
-                    }
-                    cancellation_observed = False
-                    for future in as_completed(futures):
-                        if abort_check is not None and abort_check() and not cancellation_observed:
-                            cancellation_observed = True
-                            for pending in futures:
-                                pending.cancel()
-                        if future.cancelled():
-                            continue
-                        key, _source_hash, current_fingerprint, bar_offset = futures[future]
-                        try:
-                            outcome = future.result()
-                        except Exception as exc:  # noqa: BLE001 - isolate one instrument
-                            reason = error_reason(exc)
-                            failures[reason] += 1
-                            failed_keys.add(key)
-                            logger.warning("指标预计算 %s 失败，已跳过", key[1], exc_info=True)
-                            continue
-                        if outcome is None:
-                            continue
-                        year_frame, year_results = outcome
-                        if not year_results:
-                            continue
-                        write_frames[key] = year_frame
-                        write_results[key] = year_results
-                        start, end = _frame_bounds(year_frame)
-                        chunks_by_key[key] = (
-                            Chunk(
-                                offset=0,
-                                length=len(year_frame),
-                                start=start,
-                                end=end,
-                                bar_offset=bar_offset,
-                            ),
-                        )
-                        fingerprints_by_key[key] = current_fingerprint
-                        computed += len(year_results)
-                if abort_check is not None and abort_check():
-                    raise PrecomputeCancelledError("指标预计算已取消")
-                if write_results:
-                    try:
-                        self._cache.persist_results(
-                            write_frames,
-                            write_results,
-                            chunks_by_key=chunks_by_key,
-                            data_fingerprint_overrides=fingerprints_by_key,
-                            preserve_other_chunks=True,
-                        )
-                    except (OSError, RuntimeError, ValueError) as exc:
-                        reason = error_reason(exc)
-                        failures[reason] += 1
-                        logger.warning("指标缓存写入失败，本批跳过", exc_info=True)
-                        failed_keys.update(write_results)
-            self._cache.retag_cached_chunks(retags)
-            processed += len(seen_keys - failed_keys)
-            skipped += len(batch_keys - seen_keys) + len(failed_keys & seen_keys)
             for _ in batch:
-                report_progress()
-
+                progress_count += 1
+                if progress_callback is not None:
+                    progress_callback(progress_count, len(refs))
         return IndicatorPrecomputeReport(
             total_candidates=len(refs),
-            processed=processed,
-            skipped=skipped,
-            errors=sum(failures.values()),
-            computed=computed,
-            cache_hits=cache_hits,
-            failure_reasons=failures,
+            processed=totals.processed,
+            skipped=totals.skipped,
+            errors=sum(totals.failures.values()),
+            computed=totals.computed,
+            cache_hits=totals.cache_hits,
+            failure_reasons=totals.failures,
         )
+
+    def _precompute_batch(
+        self,
+        batch: list[StockRef],
+        *,
+        formula_ids: tuple[str, ...],
+        minimum_bars: Mapping[str, int],
+        windows: Sequence[tuple[date, date]],
+        warmup_bars: int,
+        abort_check: AbortCheck | None,
+        totals: _PrecomputeTotals,
+    ) -> None:
+        """处理一批标的：按年份窗口收集过期公式、并行计算并落库。"""
+
+        batch_keys = {(str(ref.market).strip().upper(), str(ref.code).strip()) for ref in batch}
+        cached_index = self._cache.cached_chunk_index(batch_keys, formula_ids)
+        offsets_by_key = self._initial_offsets(batch, batch_keys, windows)
+        failed_keys: set[tuple[str, str]] = set()
+        seen_keys: set[tuple[str, str]] = set()
+        retags: list[dict[str, object]] = []
+        for year_start, year_end in windows:
+            if abort_check is not None and abort_check():
+                raise PrecomputeCancelledError("指标预计算已取消")
+            work = self._collect_year_work(
+                batch,
+                batch_keys=batch_keys,
+                cached_index=cached_index,
+                offsets_by_key=offsets_by_key,
+                formula_ids=formula_ids,
+                year_start=year_start,
+                year_end=year_end,
+                warmup_bars=warmup_bars,
+                seen_keys=seen_keys,
+                retags=retags,
+                totals=totals,
+                abort_check=abort_check,
+            )
+            if not work:
+                continue
+            failed_keys.update(
+                self._compute_and_persist_year(
+                    work,
+                    year_start=year_start,
+                    minimum_bars=minimum_bars,
+                    abort_check=abort_check,
+                    totals=totals,
+                )
+            )
+        self._cache.retag_cached_chunks(retags)
+        totals.processed += len(seen_keys - failed_keys)
+        totals.skipped += len(batch_keys - seen_keys) + len(failed_keys & seen_keys)
+
+    def _collect_year_work(
+        self,
+        batch: list[StockRef],
+        *,
+        batch_keys: set[tuple[str, str]],
+        cached_index: Mapping[tuple[str, str, str], Sequence[Mapping[str, object]]],
+        offsets_by_key: dict[tuple[str, str], int],
+        formula_ids: tuple[str, ...],
+        year_start: date,
+        year_end: date,
+        warmup_bars: int,
+        seen_keys: set[tuple[str, str]],
+        retags: list[dict[str, object]],
+        totals: _PrecomputeTotals,
+        abort_check: AbortCheck | None,
+    ) -> dict[tuple[str, str], tuple[pd.DataFrame, str, str, int, tuple[str, ...]]]:
+        """读取该年份窗口的行情并筛出仍需计算的标的与公式。"""
+
+        year_frames = self._batch_frames(
+            batch,
+            start_date=year_start,
+            end_date=year_end,
+            warmup_bars=warmup_bars,
+        )
+        work: dict[tuple[str, str], tuple[pd.DataFrame, str, str, int, tuple[str, ...]]] = {}
+        for raw_key, frame in year_frames.items():
+            key = (str(raw_key[0]).strip().upper(), str(raw_key[1]).strip())
+            if key not in batch_keys:
+                continue
+            item = self._prepare_year_work(
+                key,
+                frame,
+                cached_index=cached_index,
+                offsets_by_key=offsets_by_key,
+                formula_ids=formula_ids,
+                year_start=year_start,
+                seen_keys=seen_keys,
+                retags=retags,
+                totals=totals,
+                abort_check=abort_check,
+            )
+            if item is not None:
+                work[key] = item
+        return work
+
+    def _prepare_year_work(
+        self,
+        key: tuple[str, str],
+        frame: pd.DataFrame,
+        *,
+        cached_index: Mapping[tuple[str, str, str], Sequence[Mapping[str, object]]],
+        offsets_by_key: dict[tuple[str, str], int],
+        formula_ids: tuple[str, ...],
+        year_start: date,
+        seen_keys: set[tuple[str, str]],
+        retags: list[dict[str, object]],
+        totals: _PrecomputeTotals,
+        abort_check: AbortCheck | None,
+    ) -> tuple[pd.DataFrame, str, str, int, tuple[str, ...]] | None:
+        """规范化单只标的的年份帧，比对缓存并返回待计算工作项。"""
+
+        prepared = _prepare_frame(frame)
+        if prepared.empty:
+            return None
+        dates = pd.to_datetime(prepared["date"], errors="coerce")
+        in_year = dates >= pd.Timestamp(year_start)
+        year_bars = int(in_year.sum())
+        if year_bars <= 0:
+            return None
+        output_frame = prepared.loc[in_year].reset_index(drop=True)
+        chunk_start = pd.Timestamp(output_frame["date"].iloc[0]).date()
+        chunk_end = pd.Timestamp(output_frame["date"].iloc[-1]).date()
+        bar_offset = offsets_by_key.get(key, 0)
+        offsets_by_key[key] = bar_offset + year_bars
+        seen_keys.add(key)
+        source_hash = frame_fingerprint(prepared)
+        revision = self._cache.revision_for(key[0], key[1], prepared)
+        current_fingerprint = chunk_data_fingerprint(revision, prepared, source_hash=source_hash)
+        stale_formulas: list[str] = []
+        for formula_id in formula_ids:
+            if abort_check is not None and abort_check():
+                raise PrecomputeCancelledError("指标预计算已取消")
+            definition = self._registry.formula(formula_id)
+            matched = _matched_cached_chunk(
+                cached_index.get((key[0], key[1], formula_id), ()),
+                formula_version=definition.cache_version,
+                chunk_start=chunk_start,
+                chunk_end=chunk_end,
+                year_bars=year_bars,
+                source_hash=source_hash,
+            )
+            if matched is None:
+                stale_formulas.append(formula_id)
+                continue
+            totals.cache_hits += 1
+            old_offset = _cache_int(matched.get("bar_offset"))
+            if (
+                str(matched.get("data_fingerprint")) != current_fingerprint
+                or old_offset != bar_offset
+            ):
+                retags.append(
+                    _retag_entry(
+                        key,
+                        prepared,
+                        formula_id=formula_id,
+                        formula_version=definition.cache_version,
+                        matched=matched,
+                        current_fingerprint=current_fingerprint,
+                        old_offset=old_offset,
+                        bar_offset=bar_offset,
+                    )
+                )
+        if not stale_formulas:
+            return None
+        return (prepared, source_hash, current_fingerprint, bar_offset, tuple(stale_formulas))
+
+    def _compute_and_persist_year(
+        self,
+        work: Mapping[
+            tuple[str, str],
+            tuple[pd.DataFrame, str, str, int, tuple[str, ...]],
+        ],
+        *,
+        year_start: date,
+        minimum_bars: Mapping[str, int],
+        abort_check: AbortCheck | None,
+        totals: _PrecomputeTotals,
+    ) -> set[tuple[str, str]]:
+        """并行计算该年份窗口的过期公式并落库，返回失败标的集合。"""
+
+        write_frames: dict[tuple[str, str], pd.DataFrame] = {}
+        write_results: dict[tuple[str, str], dict[str, FormulaResult]] = {}
+        chunks_by_key: dict[tuple[str, str], tuple[Chunk, ...]] = {}
+        fingerprints_by_key: dict[tuple[str, str], str] = {}
+        failed_keys: set[tuple[str, str]] = set()
+        with ThreadPoolExecutor(
+            max_workers=min(MAX_WORKERS, len(work)),
+            thread_name_prefix="indicator-precompute",
+        ) as executor:
+            futures = self._submit_year_computations(
+                executor,
+                work,
+                year_start=year_start,
+                minimum_bars=minimum_bars,
+                abort_check=abort_check,
+            )
+            cancellation_observed = False
+            for future in as_completed(futures):
+                if abort_check is not None and abort_check() and not cancellation_observed:
+                    cancellation_observed = True
+                    for pending in futures:
+                        pending.cancel()
+                if future.cancelled():
+                    continue
+                key, current_fingerprint, bar_offset = futures[future]
+                try:
+                    outcome = future.result()
+                except Exception as exc:  # noqa: BLE001 - isolate one instrument
+                    reason = error_reason(exc)
+                    totals.failures[reason] += 1
+                    failed_keys.add(key)
+                    logger.warning("指标预计算 %s 失败，已跳过", key[1], exc_info=True)
+                    continue
+                if outcome is None:
+                    continue
+                year_frame, year_results = outcome
+                if not year_results:
+                    continue
+                write_frames[key] = year_frame
+                write_results[key] = year_results
+                start, end = _frame_bounds(year_frame)
+                chunks_by_key[key] = (
+                    Chunk(
+                        offset=0,
+                        length=len(year_frame),
+                        start=start,
+                        end=end,
+                        bar_offset=bar_offset,
+                    ),
+                )
+                fingerprints_by_key[key] = current_fingerprint
+                totals.computed += len(year_results)
+        if abort_check is not None and abort_check():
+            raise PrecomputeCancelledError("指标预计算已取消")
+        failed_keys.update(
+            self._persist_year_results(
+                write_frames,
+                write_results,
+                chunks_by_key=chunks_by_key,
+                fingerprints_by_key=fingerprints_by_key,
+                totals=totals,
+            )
+        )
+        return failed_keys
+
+    def _submit_year_computations(
+        self,
+        executor: ThreadPoolExecutor,
+        work: Mapping[
+            tuple[str, str],
+            tuple[pd.DataFrame, str, str, int, tuple[str, ...]],
+        ],
+        *,
+        year_start: date,
+        minimum_bars: Mapping[str, int],
+        abort_check: AbortCheck | None,
+    ) -> dict[
+        Future[tuple[pd.DataFrame, dict[str, FormulaResult]] | None],
+        tuple[tuple[str, str], str, int],
+    ]:
+        """把每个待计算工作项提交到线程池，返回 future -> (key, 指纹, 偏移)。"""
+
+        return {
+            executor.submit(
+                self._compute_year,
+                frame,
+                year_start,
+                stale_formulas,
+                minimum_bars,
+                abort_check,
+            ): (key, current_fingerprint, bar_offset)
+            for key, (
+                frame,
+                _source_hash,
+                current_fingerprint,
+                bar_offset,
+                stale_formulas,
+            ) in work.items()
+        }
+
+    def _persist_year_results(
+        self,
+        write_frames: Mapping[tuple[str, str], pd.DataFrame],
+        write_results: Mapping[tuple[str, str], Mapping[str, FormulaResult]],
+        *,
+        chunks_by_key: Mapping[tuple[str, str], tuple[Chunk, ...]],
+        fingerprints_by_key: Mapping[tuple[str, str], str],
+        totals: _PrecomputeTotals,
+    ) -> set[tuple[str, str]]:
+        """写入本年度的指标缓存；写入失败时按标记录入失败计数。"""
+
+        if not write_results:
+            return set()
+        try:
+            self._cache.persist_results(
+                dict(write_frames),
+                {key: dict(value) for key, value in write_results.items()},
+                chunks_by_key=dict(chunks_by_key),
+                data_fingerprint_overrides=dict(fingerprints_by_key),
+                preserve_other_chunks=True,
+            )
+        except (OSError, RuntimeError, ValueError) as exc:
+            reason = error_reason(exc)
+            totals.failures[reason] += 1
+            logger.warning("指标缓存写入失败，本批跳过", exc_info=True)
+            return set(write_results)
+        return set()
 
     def _initial_offsets(
         self,

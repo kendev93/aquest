@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import time
 from collections.abc import Mapping, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timezone
 from typing import Any
 
@@ -19,7 +19,7 @@ from aquest.market_data.models import StockRef
 from aquest.market_data.store_base import RESEARCH_START
 from aquest.portfolio_backtest.checkpoint import SimulationCheckpoint
 from aquest.portfolio_backtest.context import _StockSeries
-from aquest.portfolio_backtest.models import HOLDING_RISK_FIELDS
+from aquest.portfolio_backtest.models import HOLDING_RISK_FIELDS, PortfolioBacktestConfig
 from aquest.portfolio_backtest.report import _portfolio_fingerprint
 from aquest.portfolio_backtest.service import PortfolioBacktestService
 from aquest.web.schemas import PortfolioBacktestRequest
@@ -197,28 +197,28 @@ def _full_period_projection(
     }
 
 
-def replay_account(
-    service: PortfolioBacktestService,
-    ref: StockRef,
-    version: Mapping[str, Any],
-    previous: Mapping[str, Any] | None = None,
-    timings: dict[str, float] | None = None,
-) -> dict[str, Any]:
-    # 阶段归因计时：每天全市场重放只多处理一个交易日，但单只耗时是按历史长度付的，
-    # 只有一个总时长就分不清该动「读行情+建上下文」「前缀校验」「全历史报告」哪一段。
-    # 只在调用方传字典时记账，其它调用方（研究、复核）行为不变。
-    phase_started = time.perf_counter()
+@dataclass(frozen=True)
+class _ReplayState:
+    """单只标的跟踪回放过程中的输入、上下文与阶段产物。"""
 
-    def mark(key: str) -> None:
-        nonlocal phase_started
-        now = time.perf_counter()
-        if timings is not None:
-            timings[key] = timings.get(key, 0.0) + now - phase_started
-        phase_started = now
+    service: PortfolioBacktestService
+    ref: StockRef
+    version: Mapping[str, Any]
+    raw: pd.DataFrame
+    config: PortfolioBacktestConfig
+    captured: SimulationCheckpoint
+    packed: dict[str, Any]
+    simulation: Mapping[str, Any]
+    context: _StockSeries
+    mode: str
+    dates: list[int]
+    checkpoint: SimulationCheckpoint | None
+    fingerprint: str
 
-    service._refresh_corporate_action_cache()
-    candidate = version["candidate"]
-    source_frame = service._adapter.read_stock(ref)
+
+def _replay_window_frame(source_frame: pd.DataFrame, version: Mapping[str, Any]) -> pd.DataFrame:
+    """截取回放窗口：已完成 bar、目标数据日，以及与研究对象对齐的预热段。"""
+
     raw = source_frame
     if "bar_status" in raw:
         raw = raw.loc[raw["bar_status"].eq("completed")].reset_index(drop=True)
@@ -245,7 +245,17 @@ def replay_account(
         raw = raw.loc[in_window].reset_index(drop=True)
         if window_rows - shift >= MIN_RESEARCH_BARS:
             raw = raw.iloc[shift:].reset_index(drop=True)
-    mark("bars_s")
+    return raw
+
+
+def _replay_config(
+    service: PortfolioBacktestService,
+    candidate: Mapping[str, Any],
+    ref: StockRef,
+    raw: pd.DataFrame,
+) -> PortfolioBacktestConfig:
+    """按版本候选与回放窗口组装并校验组合回测配置。"""
+
     config_payload = dict(candidate.get("config") or {})
     config_payload.update(
         vipdoc_path="",
@@ -269,13 +279,19 @@ def replay_account(
         {key: value for key, value in config_payload.items() if key in fields}
     ).to_config()
     service._validate_outputs(config, None)
-    # Use this replay's full input, including warmup, even on a reused service.
-    context = service._build_context(ref, config, None, frame=source_frame)
-    if context is None:
-        raise ValueError("股票没有可用于跟踪的行情")
-    dates = service._global_dates([context])
-    fingerprint = _portfolio_fingerprint([context])
-    mark("context_s")
+    return config
+
+
+def _incremental_checkpoint(
+    previous: Mapping[str, Any] | None,
+    version: Mapping[str, Any],
+    raw: pd.DataFrame,
+    context: _StockSeries,
+    dates: list[int],
+    fingerprint: str,
+) -> tuple[SimulationCheckpoint | None, str | None, str]:
+    """校验上一份检查点能否续跑，返回（检查点, 最终 raw 指纹, 模式）。"""
+
     checkpoint = None
     final_raw_fingerprint: str | None = None
     mode = "initialized"
@@ -301,34 +317,42 @@ def replay_account(
                     mode = "incremental"
         except (KeyError, TypeError, ValueError):
             checkpoint = None
-    mark("prefix_s")
-    simulation = service._simulate(
-        [context],
-        dates,
-        config,
-        include_details=True,
-        checkpoint=checkpoint,
-        data_fingerprint=fingerprint,
-    )
-    captured = simulation["checkpoint"]
-    if not isinstance(captured, SimulationCheckpoint):
-        raise ValueError("跟踪没有生成可恢复账户状态")
-    mark("simulate_s")
-    packed = captured.to_dict()
-    current_state = simulation.get("current_state")
+    return checkpoint, final_raw_fingerprint, mode
+
+
+def _base_replay_summary(state: _ReplayState) -> dict[str, Any]:
+    """生成账户摘要并写入检查点哈希。"""
+
+    current_state = state.simulation.get("current_state")
     summary = account_summary(
-        packed,
-        version.get("launch_data_date"),
-        config.initial_cash,
+        state.packed,
+        state.version.get("launch_data_date"),
+        state.config.initial_cash,
         current_state if isinstance(current_state, Mapping) else None,
     )
-    summary["checkpoint_hash"] = hashlib.sha256(dumps(packed).encode()).hexdigest()
+    summary["checkpoint_hash"] = hashlib.sha256(dumps(state.packed).encode()).hexdigest()
+    return summary
+
+
+def _close_on_or_before(
+    close: pd.Series,
+    bar_dates: pd.Series,
+    day: date,
+) -> float | None:
+    values = close[bar_dates <= day].dropna()
+    return float(values.iloc[-1]) if not values.empty else None
+
+
+def _apply_post_launch_metrics(state: _ReplayState, summary: dict[str, Any]) -> None:
+    """计算上线后累计基准与近期滚动窗口的超额指标。"""
+
+    version = state.version
     # 上线后窗口的对照基准：同区间买入持有（复权收盘价口径），与 post_launch_return
     # 同一起点（上线日），供「上线后衰减」判定使用（2026-10-09 用户决策）。没有
     # 上线时间的老版本没有窗口，两个结论都无从谈起，置空即可。只算基准、不动
     # 回放用的 raw——prefix 校验指纹吃的是 raw，换复权价会让全部 checkpoint 失配。
     boundary = version.get("launch_data_date") or summary["as_of_date"]
-    equity_rows = packed.get("equity")
+    equity_rows = state.packed.get("equity")
     equity_list: list[Mapping[str, Any]] = [
         row
         for row in (equity_rows if isinstance(equity_rows, list) else [])
@@ -346,16 +370,11 @@ def replay_account(
     recent_return = None
     recent_benchmark = None
     if version.get("launch_data_date") is not None:
-        actions_reader = getattr(service._adapter, "read_corporate_actions", None)
-        actions = actions_reader(ref) if callable(actions_reader) else ()
-        adjusted = mark_adjusted(raw, actions if isinstance(actions, Sequence) else ())
+        actions_reader = getattr(state.service._adapter, "read_corporate_actions", None)
+        actions = actions_reader(state.ref) if callable(actions_reader) else ()
+        adjusted = mark_adjusted(state.raw, actions if isinstance(actions, Sequence) else ())
         close = pd.to_numeric(adjusted["close"], errors="coerce")
         bar_dates = pd.to_datetime(adjusted["date"]).dt.date
-
-        def close_on_or_before(day: date) -> float | None:
-            values = close[bar_dates <= day].dropna()
-            return float(values.iloc[-1]) if not values.empty else None
-
         try:
             boundary_date = pd.Timestamp(str(boundary)).date()
         except ValueError:
@@ -382,18 +401,26 @@ def replay_account(
             if start_day is not None and end_day is not None and start_equity > 0:
                 recent_days = len(recent_rows) - 1
                 recent_return = end_equity / start_equity - 1.0
-                start_close = close_on_or_before(start_day)
-                end_close = close_on_or_before(end_day)
+                start_close = _close_on_or_before(close, bar_dates, start_day)
+                end_close = _close_on_or_before(close, bar_dates, end_day)
                 if start_close is not None and start_close > 0 and end_close is not None:
                     recent_benchmark = end_close / start_close - 1.0
     summary["post_launch_benchmark_return"] = post_launch_benchmark
     summary["recent_days"] = recent_days
     summary["recent_return"] = recent_return
     summary["recent_benchmark_return"] = recent_benchmark
+
+
+def _append_replay_status(state: _ReplayState, summary: dict[str, Any]) -> None:
+    """补充回放模式、当日信号、挂单与买入阻断原因。"""
+
+    captured = state.captured
+    context = state.context
     summary.update(
-        processed_new_days=len(dates) - (len(checkpoint.processed_dates) if checkpoint else 0),
-        mode=mode,
-        recomputed_at=(datetime.now(timezone.utc).isoformat() if mode == "rebuilt" else None),
+        processed_new_days=len(state.dates)
+        - (len(state.checkpoint.processed_dates) if state.checkpoint else 0),
+        mode=state.mode,
+        recomputed_at=(datetime.now(timezone.utc).isoformat() if state.mode == "rebuilt" else None),
         signal_buy=bool(context.buy_mask[-1]),
         signal_sell=bool(context.sell_mask[-1]),
         pending_buys=len(captured.pending_buys),
@@ -425,27 +452,124 @@ def replay_account(
         if context.symbol not in captured.positions and cooldown_until > last_index
         else None
     )
+
+
+def _build_replay_report(state: _ReplayState, summary: dict[str, Any]) -> dict[str, Any]:
+    """构建并裁剪跟踪报告，同时把全区间口径投影回摘要。"""
+
     # The checkpoint already stores the full series used by the curve and trade APIs.
-    report = service._build_report(
-        config, dates, 1, 1, 0, {}, simulation, fingerprint, None, [context], include_history=False
+    report = state.service._build_report(
+        state.config,
+        state.dates,
+        1,
+        1,
+        0,
+        {},
+        state.simulation,
+        state.fingerprint,
+        None,
+        [state.context],
+        include_history=False,
     )
     detail = report.to_dict()
     # 绩效与同窗口基准就地从报告投影：这是「当前策略回放到最新收盘」的口径，
     # 每天跟着信号扫描刷新，不再等于研究那一刻冻结的数字。
-    full_period, benchmark = _full_period_projection(detail, captured.trades)
+    full_period, benchmark = _full_period_projection(detail, state.captured.trades)
     if full_period:
         summary["full_period"] = full_period
     if benchmark is not None:
         summary["benchmark"] = benchmark
     for key in ("equity_curve", "trades", "states", "ranking_events"):
         detail.pop(key, None)
-    mark("summary_s")
+    return detail
+
+
+def _finalize_replay_prefix(
+    raw: pd.DataFrame,
+    context: _StockSeries,
+    dates: list[int],
+    final_raw_fingerprint: str | None,
+) -> str:
+    """返回最终前缀哈希；老格式缺少 raw 指纹时按完整窗口补算。"""
+
     # Keep the existing fingerprint format so pre-upgrade checkpoints still resume.
     if final_raw_fingerprint is None:
         (final_raw_fingerprint,) = _raw_prefix_fingerprints(
             raw, (int(context.dates[len(dates) - 1]),)
         )
-    prefix_hash = _context_prefix(context, len(dates), final_raw_fingerprint)
+    return _context_prefix(context, len(dates), final_raw_fingerprint)
+
+
+def replay_account(
+    service: PortfolioBacktestService,
+    ref: StockRef,
+    version: Mapping[str, Any],
+    previous: Mapping[str, Any] | None = None,
+    timings: dict[str, float] | None = None,
+) -> dict[str, Any]:
+    # 阶段归因计时：每天全市场重放只多处理一个交易日，但单只耗时是按历史长度付的，
+    # 只有一个总时长就分不清该动「读行情+建上下文」「前缀校验」「全历史报告」哪一段。
+    # 只在调用方传字典时记账，其它调用方（研究、复核）行为不变。
+    phase_started = time.perf_counter()
+
+    def mark(key: str) -> None:
+        nonlocal phase_started
+        now = time.perf_counter()
+        if timings is not None:
+            timings[key] = timings.get(key, 0.0) + now - phase_started
+        phase_started = now
+
+    service._refresh_corporate_action_cache()
+    candidate = version["candidate"]
+    source_frame = service._adapter.read_stock(ref)
+    raw = _replay_window_frame(source_frame, version)
+    mark("bars_s")
+    config = _replay_config(service, candidate, ref, raw)
+    # Use this replay's full input, including warmup, even on a reused service.
+    context = service._build_context(ref, config, None, frame=source_frame)
+    if context is None:
+        raise ValueError("股票没有可用于跟踪的行情")
+    dates = service._global_dates([context])
+    fingerprint = _portfolio_fingerprint([context])
+    mark("context_s")
+    checkpoint, final_raw_fingerprint, mode = _incremental_checkpoint(
+        previous, version, raw, context, dates, fingerprint
+    )
+    mark("prefix_s")
+    simulation = service._simulate(
+        [context],
+        dates,
+        config,
+        include_details=True,
+        checkpoint=checkpoint,
+        data_fingerprint=fingerprint,
+    )
+    captured = simulation["checkpoint"]
+    if not isinstance(captured, SimulationCheckpoint):
+        raise ValueError("跟踪没有生成可恢复账户状态")
+    mark("simulate_s")
+    packed = captured.to_dict()
+    state = _ReplayState(
+        service=service,
+        ref=ref,
+        version=version,
+        raw=raw,
+        config=config,
+        captured=captured,
+        packed=packed,
+        simulation=simulation,
+        context=context,
+        mode=mode,
+        dates=dates,
+        checkpoint=checkpoint,
+        fingerprint=fingerprint,
+    )
+    summary = _base_replay_summary(state)
+    _apply_post_launch_metrics(state, summary)
+    _append_replay_status(state, summary)
+    detail = _build_replay_report(state, summary)
+    mark("summary_s")
+    prefix_hash = _finalize_replay_prefix(raw, context, dates, final_raw_fingerprint)
     mark("finalize_s")
     return dict(
         engine=ENGINE_VERSION,
