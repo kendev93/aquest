@@ -160,47 +160,17 @@ class _ResearchEvaluationMixin(_IndividualResearchBase):
             row_indices = np.flatnonzero(valid)
             groups = (row_indices // max(1, config.horizon)).astype(str)
             previous = side_features.shift(1).iloc[valid].reset_index(drop=True)
-            mined = mine_binary_conditions(
+            candidates, candidate_masks = self._mine_side_candidates(
+                config,
+                side,
                 x,
                 y,
-                [config.symbol] * len(y),
-                sample_groups=groups,
-                min_support=5,
-                min_instruments=1,
-                limit=config.candidate_limit * 4,
-                permutations=0,
-                duplicate_correlation=0.9,
-                previous_features=previous,
-                allow_price_scale_features=True,
+                groups,
+                previous,
+                signals,
+                train_slice,
+                valid,
             )
-            candidates = [
-                _condition_candidate(side, index, item) for index, item in enumerate(mined, start=1)
-            ]
-            candidate_masks = [_condition_mask(item.condition, x, previous) for item in mined]
-            baseline_rate = float(np.mean(y)) if len(y) else 0.0
-            for signal_id, signal_values in signals.items():
-                signal_train = np.asarray(signal_values[train_slice], dtype=bool)[valid]
-                support = int(signal_train.sum())
-                if support < 5 or support == len(y) or baseline_rate <= 0 or baseline_rate >= 1:
-                    continue
-                outcome_rate = float(np.mean(y[signal_train]))
-                if outcome_rate <= baseline_rate:
-                    continue
-                rule = RuleGroup(signals=(signal_id,), combine_mode="all")
-                candidates.append(
-                    {
-                        "candidate_id": f"{side}-signal-{signal_id}",
-                        "side": side,
-                        "kind": "signal",
-                        "display": signal_id,
-                        "support_count": support,
-                        "outcome_rate": outcome_rate,
-                        "baseline_rate": baseline_rate,
-                        "lift": outcome_rate / baseline_rate,
-                        "rule": rule,
-                    }
-                )
-                candidate_masks.append(signal_train)
             candidates.extend(
                 _combine_condition_candidates(
                     side,
@@ -211,28 +181,99 @@ class _ResearchEvaluationMixin(_IndividualResearchBase):
                     candidate_limit=config.candidate_limit,
                 )
             )
-            trigger_masks: dict[str, np.ndarray] = {}
-            for candidate in candidates:
-                rule = cast(RuleGroup, candidate["rule"])
-                parts = [
-                    np.asarray(signals[signal][train_slice], dtype=bool)[valid]
-                    for signal in rule.signals
-                ]
-                parts.extend(
-                    _condition_mask(condition, x, previous) for condition in rule.conditions
-                )
-                if parts:
-                    trigger_masks[_rule_signature(rule)] = (
-                        np.logical_and.reduce(parts)
-                        if rule.combine_mode == "all"
-                        else np.logical_or.reduce(parts)
-                    )
+            trigger_masks = self._side_trigger_masks(
+                signals, train_slice, valid, x, previous, candidates
+            )
             result[side] = _select_condition_candidates(
                 candidates,
                 config.candidate_limit,
                 trigger_masks=trigger_masks if config.search_policy == SEARCH_POLICY_ID else None,
             )
         return result
+
+    def _mine_side_candidates(
+        self,
+        config: IndividualResearchConfig,
+        side: str,
+        x: pd.DataFrame,
+        y: np.ndarray,
+        groups: np.ndarray,
+        previous: pd.DataFrame,
+        signals: Mapping[str, np.ndarray],
+        train_slice: slice,
+        valid: np.ndarray,
+    ) -> tuple[list[dict[str, object]], list[np.ndarray]]:
+        """挖掘单侧的条件候选与信号候选，返回候选列表和掩码列表。"""
+
+        mined = mine_binary_conditions(
+            x,
+            y,
+            [config.symbol] * len(y),
+            sample_groups=groups,
+            min_support=5,
+            min_instruments=1,
+            limit=config.candidate_limit * 4,
+            permutations=0,
+            duplicate_correlation=0.9,
+            previous_features=previous,
+            allow_price_scale_features=True,
+        )
+        candidates: list[dict[str, object]] = [
+            _condition_candidate(side, index, item) for index, item in enumerate(mined, start=1)
+        ]
+        candidate_masks = [_condition_mask(item.condition, x, previous) for item in mined]
+        baseline_rate = float(np.mean(y)) if len(y) else 0.0
+        for signal_id, signal_values in signals.items():
+            signal_train = np.asarray(signal_values[train_slice], dtype=bool)[valid]
+            support = int(signal_train.sum())
+            if support < 5 or support == len(y) or baseline_rate <= 0 or baseline_rate >= 1:
+                continue
+            outcome_rate = float(np.mean(y[signal_train]))
+            if outcome_rate <= baseline_rate:
+                continue
+            rule = RuleGroup(signals=(signal_id,), combine_mode="all")
+            candidates.append(
+                {
+                    "candidate_id": f"{side}-signal-{signal_id}",
+                    "side": side,
+                    "kind": "signal",
+                    "display": signal_id,
+                    "support_count": support,
+                    "outcome_rate": outcome_rate,
+                    "baseline_rate": baseline_rate,
+                    "lift": outcome_rate / baseline_rate,
+                    "rule": rule,
+                }
+            )
+            candidate_masks.append(signal_train)
+        return candidates, candidate_masks
+
+    def _side_trigger_masks(
+        self,
+        signals: Mapping[str, np.ndarray],
+        train_slice: slice,
+        valid: np.ndarray,
+        x: pd.DataFrame,
+        previous: pd.DataFrame,
+        candidates: Sequence[dict[str, object]],
+    ) -> dict[str, np.ndarray]:
+        """按规则签名汇总每个候选在训练段上的触发掩码。"""
+
+        trigger_masks: dict[str, np.ndarray] = {}
+        for candidate in candidates:
+            rule = cast(RuleGroup, candidate["rule"])
+            parts = [
+                np.asarray(signals[signal][train_slice], dtype=bool)[valid]
+                for signal in rule.signals
+            ]
+            parts.extend(_condition_mask(condition, x, previous) for condition in rule.conditions)
+            if parts:
+                trigger_masks[_rule_signature(rule)] = (
+                    np.logical_and.reduce(parts)
+                    if rule.combine_mode == "all"
+                    else np.logical_or.reduce(parts)
+                )
+        return trigger_masks
 
     def _rule_pair_metrics(
         self,

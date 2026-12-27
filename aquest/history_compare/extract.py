@@ -479,11 +479,12 @@ def _fitness_metrics(
     return values, notes, native
 
 
-def _condition_metrics(
-    result: Mapping[str, object],
-) -> tuple[dict[str, float | None], dict[str, str], list[CompareMetric]]:
-    candidates = _rows(result.get("candidates"))
-    qualified = [item for item in candidates if item.get("passed_constraints") is True]
+def _best_condition_candidate(
+    candidates: Sequence[Mapping[str, object]],
+    qualified: Sequence[Mapping[str, object]],
+) -> Mapping[str, object] | None:
+    """选出提升倍数最高的候选，优先在合格候选里挑。"""
+
     best: Mapping[str, object] | None = None
     best_lift = 0.0
     for item in qualified or candidates:
@@ -492,6 +493,16 @@ def _condition_metrics(
             continue
         if best is None or lift > best_lift:
             best, best_lift = item, lift
+    return best
+
+
+def _condition_base_metrics(
+    result: Mapping[str, object],
+    candidates: Sequence[Mapping[str, object]],
+    qualified: Sequence[Mapping[str, object]],
+) -> tuple[dict[str, float | None], dict[str, str], list[CompareMetric]]:
+    """构造条件研究的通用指标行（不依赖最强候选）。"""
+
     notes = _no_equity_notes("condition_research", SOURCE_CONDITION)
     notes[METRIC_SAMPLE_DAYS] = "条件研究未记录交易日数"
     values: dict[str, float | None] = {
@@ -517,8 +528,17 @@ def _condition_metrics(
             unit=UNIT_COUNT,
         ),
     ]
-    if best is None:
-        return values, notes, native
+    return values, notes, native
+
+
+def _condition_best_metrics(
+    best: Mapping[str, object],
+    qualified: Sequence[Mapping[str, object]],
+    values: dict[str, float | None],
+    native: list[CompareMetric],
+) -> None:
+    """把最强候选的挖掘与验证段指标追加到通用指标上。"""
+
     mining = _mapping(best.get("mining"))
     # 一条都没过约束时，下面这些数字取自「全部候选」而不是「合格候选」。不写明的话
     # 「合格 0 条」配一个「最强提升 1.8 倍」会被读成"有 1.8 倍的合格条件"。
@@ -571,6 +591,18 @@ def _condition_metrics(
             note="这是逐标的全仓回测的中位数，不是组合资金曲线收益",
         )
     )
+
+
+def _condition_metrics(
+    result: Mapping[str, object],
+) -> tuple[dict[str, float | None], dict[str, str], list[CompareMetric]]:
+    candidates = _rows(result.get("candidates"))
+    qualified = [item for item in candidates if item.get("passed_constraints") is True]
+    best = _best_condition_candidate(candidates, qualified)
+    values, notes, native = _condition_base_metrics(result, candidates, qualified)
+    if best is None:
+        return values, notes, native
+    _condition_best_metrics(best, qualified, values, native)
     return values, notes, native
 
 

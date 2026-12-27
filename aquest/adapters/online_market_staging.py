@@ -18,7 +18,7 @@ from aquest.market_data.staging import (
 from aquest.market_data.sync_session import latest_completed_session, range_display_bound
 
 from .market_sync import AbortCheck, MarketSyncConfig
-from .online_market_bars import _OnlineMarketSyncBase
+from .online_market_bars import _FetchedTarget, _OnlineMarketSyncBase
 from .online_market_selection import (
     _ExistingBars,
     _frame_date_range,
@@ -32,6 +32,68 @@ from .online_provider import (
     _as_shanghai,
     _check_cancelled,
 )
+
+
+def _empty_stage_result(
+    fetched: _FetchedTarget,
+    existing: _ExistingBars,
+    target: StageTarget,
+) -> StageTargetResult:
+    """处理抓取结果为空时的「未更新」判定与已有区间回填。"""
+
+    if fetched.history_source == "no_new_data":
+        unchanged = _unchanged_result(
+            existing,
+            retries=fetched.retries,
+            history_source="no_new_data",
+        )
+        return StageTargetResult(
+            status="unchanged",
+            frame=pd.DataFrame(),
+            written_bars=0,
+            range_start=unchanged.range_start,
+            range_end=unchanged.range_end,
+            retries=unchanged.retries,
+            history_source=unchanged.history_source,
+        )
+    if existing.latest.empty:
+        raise OnlineDataError(f"在线行情 {target.code} 没有可用日线")
+    return StageTargetResult(
+        status="unchanged",
+        frame=pd.DataFrame(),
+        range_start=(
+            target.existing_first_date.isoformat()
+            if target.existing_first_date is not None
+            else None
+        ),
+        range_end=(
+            target.existing_last_date.isoformat() if target.existing_last_date is not None else None
+        ),
+        retries=fetched.retries,
+        history_source=fetched.history_source,
+    )
+
+
+def _no_change_stage_result(
+    fetched: _FetchedTarget,
+    existing: _ExistingBars,
+) -> StageTargetResult:
+    """已有行情覆盖了抓取结果时返回未更新结果。"""
+
+    unchanged = _unchanged_result(
+        existing,
+        retries=fetched.retries,
+        history_source=fetched.history_source,
+    )
+    return StageTargetResult(
+        status="unchanged",
+        frame=pd.DataFrame(),
+        written_bars=0,
+        range_start=unchanged.range_start,
+        range_end=unchanged.range_end,
+        retries=unchanged.retries,
+        history_source=unchanged.history_source,
+    )
 
 
 class _OnlineStagingMixin(_OnlineMarketSyncBase):
@@ -141,58 +203,13 @@ class _OnlineStagingMixin(_OnlineMarketSyncBase):
             rate_gate=rate_gate,
         )
         if fetched.frame.empty:
-            if fetched.history_source == "no_new_data":
-                unchanged = _unchanged_result(
-                    existing,
-                    retries=fetched.retries,
-                    history_source="no_new_data",
-                )
-                return StageTargetResult(
-                    status="unchanged",
-                    frame=pd.DataFrame(),
-                    written_bars=0,
-                    range_start=unchanged.range_start,
-                    range_end=unchanged.range_end,
-                    retries=unchanged.retries,
-                    history_source=unchanged.history_source,
-                )
-            if existing.latest.empty:
-                raise OnlineDataError(f"在线行情 {target.code} 没有可用日线")
-            return StageTargetResult(
-                status="unchanged",
-                frame=pd.DataFrame(),
-                range_start=(
-                    target.existing_first_date.isoformat()
-                    if target.existing_first_date is not None
-                    else None
-                ),
-                range_end=(
-                    target.existing_last_date.isoformat()
-                    if target.existing_last_date is not None
-                    else None
-                ),
-                retries=fetched.retries,
-                history_source=fetched.history_source,
-            )
+            return _empty_stage_result(fetched, existing, target)
         if (
             not config.full_history
             and not existing.latest.empty
             and not _has_new_data(existing.latest, fetched.frame)
         ):
-            unchanged = _unchanged_result(
-                existing,
-                retries=fetched.retries,
-                history_source=fetched.history_source,
-            )
-            return StageTargetResult(
-                status="unchanged",
-                frame=pd.DataFrame(),
-                written_bars=0,
-                range_start=unchanged.range_start,
-                range_end=unchanged.range_end,
-                retries=unchanged.retries,
-                history_source=unchanged.history_source,
-            )
+            return _no_change_stage_result(fetched, existing)
         range_start, range_end = _frame_date_range(fetched.frame)
         return StageTargetResult(
             status="updated",

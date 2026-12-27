@@ -227,32 +227,28 @@ class _OnlineBarsMixin(_OnlineMarketSyncBase):
         )
         return frame
 
-    def _fetch_target(
+    def _fetch_range_parts(
         self,
         module: OnlineModule,
+        ranges: Sequence[tuple[date, date]],
+        *,
         market: MarketCode,
         code: str,
         instrument_type: InstrumentType,
         board: InstrumentBoard,
         name: str | None,
         config: MarketSyncConfig,
-        *,
-        existing: _ExistingBars,
-        requested_ranges: Sequence[tuple[date, date]] | None = None,
-        abort_check: AbortCheck | None = None,
-        rate_gate: Any | None = None,
-    ) -> _FetchedTarget:
-        ranges = list(
-            requested_ranges
-            if requested_ranges is not None
-            else _requested_ranges(
-                existing,
-                config,
-                _sync_end_date(config, _as_shanghai(self._clock()).date()),
-            )
-        )
-        if not ranges:
-            return _FetchedTarget(pd.DataFrame(), 0, "already_complete")
+        abort_check: AbortCheck | None,
+        rate_gate: Any | None,
+    ) -> tuple[
+        list[pd.DataFrame],
+        list[str],
+        list[tuple[date, date]],
+        list[tuple[date, date]],
+        int,
+    ]:
+        """按请求区间逐个抓取并归一化，返回各部分与空区间统计。"""
+
         normalized_parts: list[pd.DataFrame] = []
         history_sources: list[str] = []
         empty_ranges: list[tuple[date, date]] = []
@@ -295,6 +291,52 @@ class _OnlineBarsMixin(_OnlineMarketSyncBase):
                 continue
             normalized_parts.append(normalized)
             history_sources.append(history_source)
+        return normalized_parts, history_sources, empty_ranges, valid_empty_ranges, retries
+
+    def _fetch_target(
+        self,
+        module: OnlineModule,
+        market: MarketCode,
+        code: str,
+        instrument_type: InstrumentType,
+        board: InstrumentBoard,
+        name: str | None,
+        config: MarketSyncConfig,
+        *,
+        existing: _ExistingBars,
+        requested_ranges: Sequence[tuple[date, date]] | None = None,
+        abort_check: AbortCheck | None = None,
+        rate_gate: Any | None = None,
+    ) -> _FetchedTarget:
+        ranges = list(
+            requested_ranges
+            if requested_ranges is not None
+            else _requested_ranges(
+                existing,
+                config,
+                _sync_end_date(config, _as_shanghai(self._clock()).date()),
+            )
+        )
+        if not ranges:
+            return _FetchedTarget(pd.DataFrame(), 0, "already_complete")
+        (
+            normalized_parts,
+            history_sources,
+            empty_ranges,
+            valid_empty_ranges,
+            retries,
+        ) = self._fetch_range_parts(
+            module,
+            ranges,
+            market=market,
+            code=code,
+            instrument_type=instrument_type,
+            board=board,
+            name=name,
+            config=config,
+            abort_check=abort_check,
+            rate_gate=rate_gate,
+        )
         if not normalized_parts:
             if valid_empty_ranges and not empty_ranges:
                 return _FetchedTarget(pd.DataFrame(), retries, "no_new_data")
@@ -313,11 +355,7 @@ class _OnlineBarsMixin(_OnlineMarketSyncBase):
             .drop_duplicates(subset=["date"], keep="last")
             .reset_index(drop=True)
         )
-        return _FetchedTarget(
-            normalized,
-            retries,
-            _combine_history_sources(history_sources),
-        )
+        return _FetchedTarget(normalized, retries, _combine_history_sources(history_sources))
 
     def _fetch_source_with_retries(
         self,
