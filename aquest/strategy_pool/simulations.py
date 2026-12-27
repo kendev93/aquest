@@ -30,6 +30,7 @@ from aquest.market_data.risk_warning import is_risk_warning_name
 from aquest.market_data.store import MarketDataStore
 from aquest.market_data.store_base import STATE_WRITE_LOCK
 from aquest.market_data.sync_session import shanghai_now
+from aquest.portfolio_backtest.context import _StockSeries
 from aquest.portfolio_backtest.models import PortfolioBacktestConfig
 from aquest.portfolio_backtest.risk import _risk_trigger, _risk_trigger_label
 from aquest.portfolio_backtest.service import PortfolioBacktestService
@@ -961,20 +962,36 @@ class PoolSimulations:
             buy_slippage=0,
             applied_corporate_actions=set(row["applied_corporate_actions"]),
         )
-        trigger = (
-            None
-            if str(row.get("entry_date")) == str(signal_day)
-            else _risk_trigger(context, idx, position, pinned)
+        reason, _ = self._position_exit(
+            context,
+            idx,
+            position,
+            pinned,
+            opened_today=str(row.get("entry_date")) == str(signal_day),
         )
-        if trigger:
-            return _risk_trigger_label(trigger[0])
+        return reason
+
+    def _position_exit(
+        self,
+        context: _StockSeries,
+        idx: int,
+        position: _Position,
+        pinned: PortfolioBacktestConfig,
+        *,
+        opened_today: bool,
+    ) -> tuple[str | None, int]:
+        # A position opened today can match its sell rule, but cannot trigger risk exits yet.
+        if not opened_today:
+            trigger = _risk_trigger(context, idx, position, pinned)
+            if trigger:
+                return _risk_trigger_label(trigger[0]), trigger[1]
         if bool(context.sell_mask[idx]):
-            return "卖出条件"
+            return "卖出条件", 0
         if pinned.max_hold_days and self.engine._held_enough_bars(
             context, position, idx, pinned.max_hold_days
         ):
-            return "持有到期"
-        return None
+            return "持有到期", 0
+        return None, 0
 
     def _late_versions(
         self,
@@ -1117,41 +1134,24 @@ class PoolSimulations:
                 day_number, {symbol: position}, {symbol: context}, state["cash"], {}
             )
             if symbol not in state["pending"]:
-                trigger = None
-                reason: str | None = None
-                if symbol in archived_exits:
-                    # 策略池账户当日已判定卖出（规则、风控或持有到期）：模拟盘按同
-                    # 一信号在下一交易日开盘执行，不再用自己不同的持仓起点重算。
-                    reason = archived_exits[symbol]
-                elif _strategy_replaced(symbol, row, snapshot, archived_versions, late_versions):
-                    # 策略池当日收盘已不再持有，且归档里的版本也变了（或彻底不再提
-                    # 这只票）：换策后新版本会直接清掉旧持仓，模拟盘只能按快照离场。
-                    reason = STRATEGY_REPLACED_REASON
-                elif idx is not None:
-                    # 与跟踪回放引擎一致：当天开盘买入的仓位当天不做风控判定（引擎先判
-                    # 风控、再执行买入）；规则卖出与持有到期照常按收盘判定。
-                    trigger = (
-                        None
-                        if str(row["entry_date"]) == str(signal_day)
-                        else _risk_trigger(context, idx, position, pinned)
-                    )
-                    reason = (
-                        _risk_trigger_label(trigger[0])
-                        if trigger
-                        else "卖出条件"
-                        if bool(context.sell_mask[idx])
-                        else "持有到期"
-                        if pinned.max_hold_days
-                        and self.engine._held_enough_bars(
-                            context, position, idx, pinned.max_hold_days
+                cooldown = 0
+                reason = archived_exits.get(symbol)
+                if reason is None:
+                    if _strategy_replaced(symbol, row, snapshot, archived_versions, late_versions):
+                        reason = STRATEGY_REPLACED_REASON
+                    elif idx is not None:
+                        reason, cooldown = self._position_exit(
+                            context,
+                            idx,
+                            position,
+                            pinned,
+                            opened_today=str(row["entry_date"]) == str(signal_day),
                         )
-                        else None
-                    )
                 if reason:
                     state["pending"][symbol] = {
                         "signal_date": str(signal_day),
                         "reason": reason,
-                        "cooldown": trigger[1] if trigger else 0,
+                        "cooldown": cooldown,
                     }
             # 开盘除权只用于成交和记账，买卖决策的指标帧止于信号日。
             if quote(symbol):
