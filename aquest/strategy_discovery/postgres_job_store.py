@@ -2,20 +2,14 @@
 
 from __future__ import annotations
 
-import json
-import statistics
 import time
-from collections.abc import Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
-from datetime import datetime, timezone
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import cast
 
 from aquest.market_data.pool_simulation_schema import ARCHIVE_DDL
 from aquest.market_data.postgres_state import PostgresStateSession
 from aquest.market_data.store import MarketDataStore
-from aquest.market_data.store_base import STATE_WRITE_LOCK
-from aquest.market_data.sync_session import shanghai_now
 from aquest.strategy_pool.simulation_archive import (
     archive_simulation_signals,
     backfill_simulation_signals,
@@ -30,37 +24,85 @@ from .job_store import (
     _initial_state,
     is_job_operation,
 )
-
-_TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled"})
-_VALID_STATUSES = frozenset({"queued", "running", *_TERMINAL_STATUSES})
-#: 「认领后从未续租」的任务最多退回队列几次。超过就按原来的方式判死：连续几次都拿不到
-#: 心跳说明 worker 与后端之间的通道一直坏着，继续重排只会让队列里堆一堆没人能跑的任务。
-MAX_CLAIM_REQUEUES = 3
-#: 任务时长统计每个模式最多采样多少条终态任务。跟踪轮询每十分钟写一条信号扫描
-#: 记录，全市场研究跑几小时也只有几条，不限窗口就会把样本全花在信号扫描上。
-POOL_STATS_SAMPLE_LIMIT = 60
-#: 信号扫描结果保留多少个交易日。跟踪通道每十分钟就写一次全量结果，实测一次约 2 MB：
-#: 2026-10-19 库里 3,063 条已完成的跟踪结果共 2.58 GB，占整库（4.1 GB）的 62%，而回看只需要
-#: 每个交易日那一份，留 10 个交易日也就 20 MB。任务行本身不动，耗时与历史统计照旧。
-POOL_SIGNAL_HISTORY_DAYS = 10
-POOL_STATS_MODES = ("full", "single", "signals", "portfolio")
-_WORKER_PROGRESS_FIELDS = frozenset(
-    {
-        "phase",
-        "progress",
-        "total_candidates",
-        "total_scanned",
-        "total_signals",
-        "errors",
-        "skipped",
-        "metadata",
-        "heartbeat_at",
-        "status",
-    }
+from .job_store_codec import (
+    _TERMINAL_STATUSES as _TERMINAL_STATUSES,
+)
+from .job_store_codec import (
+    _VALID_STATUSES as _VALID_STATUSES,
+)
+from .job_store_codec import (
+    _WORKER_PROGRESS_FIELDS as _WORKER_PROGRESS_FIELDS,
+)
+from .job_store_codec import (
+    MAX_CLAIM_REQUEUES as MAX_CLAIM_REQUEUES,
+)
+from .job_store_codec import (
+    POOL_SIGNAL_HISTORY_DAYS as POOL_SIGNAL_HISTORY_DAYS,
+)
+from .job_store_codec import (
+    POOL_STATS_MODES as POOL_STATS_MODES,
+)
+from .job_store_codec import (
+    POOL_STATS_SAMPLE_LIMIT as POOL_STATS_SAMPLE_LIMIT,
+)
+from .job_store_codec import (
+    _candidate_metric as _candidate_metric,
+)
+from .job_store_codec import (
+    _dump_json as _dump_json,
+)
+from .job_store_codec import (
+    _duration_between as _duration_between,
+)
+from .job_store_codec import (
+    _iso_timestamp as _iso_timestamp,
+)
+from .job_store_codec import (
+    _load_object as _load_object,
+)
+from .job_store_codec import (
+    _mapping_or_empty as _mapping_or_empty,
+)
+from .job_store_codec import (
+    _number as _number,
+)
+from .job_store_codec import (
+    _optional_float as _optional_float,
+)
+from .job_store_codec import (
+    _optional_int as _optional_int,
+)
+from .job_store_codec import (
+    _sequence_of_mappings as _sequence_of_mappings,
+)
+from .job_store_codec import (
+    _validate_worker_id as _validate_worker_id,
+)
+from .job_store_pool_queries import _JobPoolQueriesMixin
+from .job_store_summaries import (
+    _pool_history_summary as _pool_history_summary,
+)
+from .job_store_summaries import (
+    _pool_mode_stats as _pool_mode_stats,
+)
+from .job_store_summaries import (
+    _risk_optimization_history_summary as _risk_optimization_history_summary,
+)
+from .job_store_summaries import (
+    _round_mean as _round_mean,
+)
+from .job_store_summaries import (
+    _round_median as _round_median,
+)
+from .job_store_summaries import (
+    _round_weighted_mean as _round_weighted_mean,
+)
+from .job_store_summaries import (
+    _round_weighted_median as _round_weighted_median,
 )
 
 
-class PostgresStrategyJobStore:
+class PostgresStrategyJobStore(_JobPoolQueriesMixin):
     """Persist job envelopes, progress, cancellation and results in the app DB."""
 
     def __init__(self, store: MarketDataStore) -> None:
@@ -207,224 +249,6 @@ class PostgresStrategyJobStore:
                 "SELECT result_json FROM strategy_jobs WHERE job_id = ?", [job_id]
             ).fetchone()
         return _load_object(row[0]) if row and row[0] is not None else None
-
-    def list_risk_optimization_history(
-        self,
-        *,
-        limit: int = 20,
-        offset: int = 0,
-    ) -> dict[str, object]:
-        """List completed risk searches while leaving their full results in job rows."""
-
-        if isinstance(limit, bool) or not 1 <= limit <= 100:
-            raise ValueError("风险寻优历史每页数量必须在 1 到 100 之间")
-        if isinstance(offset, bool) or offset < 0:
-            raise ValueError("风险寻优历史偏移量不能小于 0")
-        with self._read_connection() as connection:
-            total_row = connection.execute(
-                """
-                SELECT COUNT(*) FROM strategy_jobs
-                WHERE operation = 'risk_optimization'
-                  AND status = 'completed'
-                  AND result_json IS NOT NULL
-                """
-            ).fetchone()
-            rows = connection.execute(
-                """
-                SELECT job_id, request_json, state_json, result_json
-                FROM strategy_jobs
-                WHERE operation = 'risk_optimization'
-                  AND status = 'completed'
-                  AND result_json IS NOT NULL
-                ORDER BY created_at DESC, job_id DESC
-                LIMIT ? OFFSET ?
-                """,
-                [limit, offset],
-            ).fetchall()
-        items = [
-            _risk_optimization_history_summary(
-                str(row[0]),
-                _load_object(row[1]),
-                _load_object(row[2]),
-                _load_object(row[3]),
-            )
-            for row in rows
-        ]
-        return {
-            "items": items,
-            "total": int(total_row[0]) if total_row else 0,
-            "limit": limit,
-            "offset": offset,
-        }
-
-    def latest_full_research_payload(self) -> dict[str, object] | None:
-        """最近一次成功的手动全市场研究请求，供自动增量沿用研究参数。
-
-        自动任务固定用默认参数的话，用户用非默认 ``risk_trials`` / ``max_hold_days``
-        建出来的池会因为配置指纹不符而整池重研，等于悄悄换掉研究口径。这里只读
-        任务信封，不解析结果；auto 任务自己带 ``automatic=true``，必须排除，否则
-        第一次自动研究之后就会把默认参数固化下来。
-        """
-
-        with self._read_connection() as connection:
-            row = connection.execute(
-                """
-                SELECT request_json FROM strategy_jobs
-                WHERE operation = 'market_strategy_pool'
-                  AND status = 'completed'
-                  AND json_extract_string(request_json, '$.payload.mode') = 'full'
-                  AND COALESCE(
-                        TRY_CAST(
-                            json_extract_string(request_json, '$.payload.automatic') AS BOOLEAN
-                        ),
-                        FALSE
-                      ) = FALSE
-                ORDER BY created_at DESC, job_id DESC
-                LIMIT 1
-                """
-            ).fetchone()
-        if row is None:
-            return None
-        request = _load_object(row[0])
-        payload = request.get("payload") if isinstance(request, Mapping) else None
-        return dict(payload) if isinstance(payload, Mapping) else None
-
-    def latest_pool_signal_attempt(self, start: float, end: float) -> dict[str, object] | None:
-        """Read any persisted signal attempt in a Shanghai calendar day, regardless of status."""
-
-        with self._read_connection() as connection:
-            row = connection.execute(
-                """
-                SELECT job_id, state_json FROM strategy_jobs
-                WHERE operation IN ('market_strategy_pool','market_strategy_pool_tracking')
-                  AND json_extract_string(request_json, '$.payload.mode') = 'signals'
-                  AND created_at >= ? AND created_at < ?
-                ORDER BY created_at DESC, job_id DESC LIMIT 1
-                """,
-                [start, end],
-            ).fetchone()
-        if row is None:
-            return None
-        return {"job_id": str(row[0]), "status": _load_object(row[1]).get("status")}
-
-    def pool_signal_days(self, *, days: int = POOL_SIGNAL_HISTORY_DAYS) -> list[dict[str, object]]:
-        """有信号结果可看的交易日：每个交易日取最后一次成功扫描，最多 ``days`` 天。
-
-        给的是 ``as_of_date``（信号判定的那一天），不是任务提交时间——同一个交易日里跑的
-        多轮扫描都归到同一天，页面上选到的日期和「买卖规则在那一天收盘后判定」是同一件事。
-        日期取自提交时的 payload（回放的目标日），不解析结果本身：结果一份约 2 MB，全表
-        2.58 GB，线上按结果解析会直接把查询内存吃爆。
-
-        列表只收交易日：未来日期与周末是旧版本写入留下的脏行，放进下拉会被
-        当成「最新」那一天，连带把默认视图和后续刷新都指错日子。
-        """
-
-        today = shanghai_now().date()
-        with STATE_WRITE_LOCK, self._read_connection() as connection:
-            rows = connection.execute(
-                """
-                WITH candidates AS (
-                    SELECT job_id,
-                        TRY_CAST(
-                            json_extract_string(request_json, '$.payload.as_of_date') AS DATE
-                        ) AS signal_date,
-                        updated_at
-                    FROM strategy_jobs
-                    WHERE operation = 'market_strategy_pool_tracking'
-                      AND status = 'completed'
-                      AND has_result
-                      AND json_extract_string(request_json, '$.payload.mode') = 'signals'
-                      AND json_extract_string(request_json, '$.payload.market') IS NULL
-                ), ranked AS (
-                    SELECT job_id, signal_date,
-                        ROW_NUMBER() OVER (
-                            PARTITION BY signal_date ORDER BY updated_at DESC, job_id DESC
-                        ) AS within_day
-                    FROM candidates
-                    WHERE signal_date IS NOT NULL
-                      AND signal_date <= ?
-                      AND isodow(signal_date) BETWEEN 1 AND 5
-                )
-                SELECT signal_date, job_id FROM ranked
-                WHERE within_day = 1
-                ORDER BY signal_date DESC LIMIT ?
-                """,
-                [today, days],
-            ).fetchall()
-        return [
-            {
-                "as_of_date": row[0].isoformat() if hasattr(row[0], "isoformat") else str(row[0]),
-                "job_id": str(row[1]),
-            }
-            for row in rows
-        ]
-
-    def list_market_strategy_pool_history(
-        self,
-        *,
-        limit: int = 20,
-        offset: int = 0,
-    ) -> dict[str, object]:
-        if isinstance(limit, bool) or not 1 <= limit <= 100:
-            raise ValueError("策略池任务历史每页数量必须在 1 到 100 之间")
-        if isinstance(offset, bool) or offset < 0:
-            raise ValueError("策略池任务历史偏移量不能小于 0")
-        with self._read_connection() as connection:
-            total_row = connection.execute(
-                "SELECT COUNT(*) FROM strategy_jobs WHERE operation "
-                "IN ('market_strategy_pool','market_strategy_pool_tracking')"
-            ).fetchone()
-            # 跟踪轮询每十分钟就写一条记录，纯按时间倒序的第一页很快全是
-            # tracking 记录，跑了几小时的全市场研究会被挤出窗口。前端靠这份
-            # 列表恢复运行中任务的进度，找不到就整个进度面板都不渲染。所以
-            # 第一页先把非终态任务全部带上，剩余名额再按时间补终态历史。
-            rows: list[tuple[object, ...]] = []
-            history_limit = limit
-            if offset == 0:
-                active_rows = connection.execute(
-                    """
-                    SELECT job_id, request_json, state_json
-                    FROM strategy_jobs WHERE operation
-                    IN ('market_strategy_pool','market_strategy_pool_tracking')
-                    AND status IN ('queued', 'running')
-                    ORDER BY created_at DESC, job_id DESC LIMIT ?
-                    """,
-                    [limit],
-                ).fetchall()
-                rows.extend(active_rows)
-                history_limit = limit - len(active_rows)
-            if history_limit > 0:
-                terminal_filter = " AND status NOT IN ('queued', 'running')" if offset == 0 else ""
-                rows.extend(
-                    connection.execute(
-                        """
-                        SELECT job_id, request_json, state_json
-                        FROM strategy_jobs WHERE operation
-                        IN ('market_strategy_pool','market_strategy_pool_tracking')
-                        """
-                        + terminal_filter
-                        + """
-                        ORDER BY created_at DESC, job_id DESC LIMIT ? OFFSET ?
-                        """,
-                        [history_limit, offset],
-                    ).fetchall()
-                )
-        items = [
-            _pool_history_summary(str(job_id), _load_object(raw_request), _load_object(raw_state))
-            for job_id, raw_request, raw_state in rows
-        ]
-        return {
-            "items": items,
-            "total": int(total_row[0]) if total_row else 0,
-            "limit": limit,
-            "offset": offset,
-        }
-
-    def market_pool_job_stats(self) -> dict[str, object]:
-        """Average and median durations of recent pool tasks, grouped by mode."""
-
-        with self._read_connection() as connection:
-            return _pool_mode_stats(connection)
 
     def claim_next(
         self, worker_id: str | None = None, operations: list[str] | None = None
@@ -844,60 +668,6 @@ class PostgresStrategyJobStore:
             self._prune_signal_results(job_id)
         return self.read_state(job_id) if worker_id is not None else None
 
-    def _prune_signal_results(
-        self, keep_job_id: str, *, days: int = POOL_SIGNAL_HISTORY_DAYS
-    ) -> int:
-        """把每个交易日重复的信号结果压到只剩最后一次，并且只留最近 ``days`` 个交易日。
-
-        只摘 ``result_json``：任务行、状态与耗时统计全部留着，历史列表和平均值不受影响。
-        ``keep_job_id`` 是刚写完的那一条，无论它落在哪个档位都保住，不会自裁。
-        """
-
-        with self._transaction() as connection:
-            rows = connection.execute(
-                """
-                WITH candidates AS (
-                    -- 交易日从提交时的 payload 读：那里写的就是这次回放的目标日，而且只有
-                    -- 几十字节。早先版本这里解析 result_json（一份约 2 MB、全表 2.58 GB），
-                    -- 线上第一次查询就把数据库内存吃爆了（500）。
-                    SELECT job_id,
-                        TRY_CAST(
-                            json_extract_string(request_json, '$.payload.as_of_date') AS DATE
-                        ) AS signal_date,
-                        updated_at
-                    FROM strategy_jobs
-                    WHERE operation = 'market_strategy_pool_tracking'
-                      AND status = 'completed'
-                      AND result_json IS NOT NULL
-                      AND json_extract_string(request_json, '$.payload.mode') = 'signals'
-                      -- 只裁全市场那一份：个股级增量结果才几 KB，而且当天面板要把它们合并
-                      -- 到全市场结果上，裁掉就把最新一天的显示弄坏了。
-                      AND json_extract_string(request_json, '$.payload.market') IS NULL
-                ), ranked AS (
-                    SELECT job_id, signal_date,
-                        DENSE_RANK() OVER (ORDER BY signal_date DESC NULLS LAST) AS day_rank,
-                        ROW_NUMBER() OVER (
-                            PARTITION BY signal_date ORDER BY updated_at DESC, job_id DESC
-                        ) AS within_day,
-                        ROW_NUMBER() OVER (ORDER BY updated_at DESC, job_id DESC) AS newest_rank
-                    FROM candidates
-                )
-                UPDATE strategy_jobs AS jobs
-                SET result_json = NULL, has_result = FALSE
-                FROM ranked
-                WHERE jobs.job_id = ranked.job_id
-                  AND jobs.job_id <> ?
-                  -- 最新那一条永远不裁：当天面板就靠它（它也刚被写进来，这道判断是兜底）。
-                  AND ranked.newest_rank > 1
-                  -- 解析不出目标日的记录不进列表也不裁（日期为空时 day_rank 也是空，
-                  -- 下面的比较不成立），宁可留着也不误伤当天那份。
-                  AND (ranked.day_rank > ? OR ranked.within_day > 1)
-                RETURNING jobs.job_id
-                """,
-                [keep_job_id, days],
-            ).fetchall()
-        return len(rows)
-
     def _select_state(
         self,
         connection: PostgresStateSession,
@@ -958,316 +728,6 @@ class PostgresStrategyJobStore:
         )
         if guarded and cursor.fetchone() is None:
             raise ValueError("策略任务 owner 或状态已变化，已丢弃本次写入")
-
-    @contextmanager
-    def _read_connection(self) -> Iterator[PostgresStateSession]:
-        """读策略只有一份：市场库的 `read_session`（只读优先 + 被自己打回就退回读写）。
-
-        以前这里只重试、不退路：研究进程占着库时，池表读能退回读写继续服务，而任务
-        表读等满预算直接抛错——同一个锁压力下两种行为。
-        """
-
-        with self._store.state_read_session() as connection:
-            yield connection
-
-    @contextmanager
-    def _transaction(self) -> Iterator[PostgresStateSession]:
-        with self._store.state_write_transaction() as connection:
-            yield connection
-
-
-def _dump_json(value: Mapping[str, object]) -> str:
-    try:
-        return json.dumps(
-            dict(value),
-            ensure_ascii=False,
-            allow_nan=False,
-            separators=(",", ":"),
-        )
-    except (TypeError, ValueError) as exc:
-        raise ValueError("策略任务内容无法序列化") from exc
-
-
-def _load_object(raw: object) -> dict[str, object]:
-    try:
-        value = json.loads(str(raw))
-    except (TypeError, json.JSONDecodeError) as exc:
-        raise ValueError("策略任务 JSON 无效") from exc
-    if not isinstance(value, Mapping):
-        raise ValueError("策略任务 JSON 格式无效")
-    return {str(key): cast(object, item) for key, item in value.items()}
-
-
-def _pool_history_summary(
-    job_id: str,
-    request: Mapping[str, object],
-    state: Mapping[str, object],
-) -> dict[str, object]:
-    """Flatten one pool task row into the fields the task history list shows."""
-
-    payload = _mapping_or_empty(request.get("payload"))
-    progress = _mapping_or_empty(state.get("metadata"))
-    completed = _optional_int(progress.get("completed_symbols")) or 0
-    skipped = _optional_int(progress.get("skipped_symbols")) or 0
-    started_at = _optional_float(state.get("started_at"))
-    # started_at 由 worker 认领时写入；更早入库的任务没有它，只能从创建时间起算，
-    # 于是时长里含排队。duration_includes_queue 让页面能把这个口径说清楚。
-    duration = _duration_between(
-        started_at if started_at is not None else _optional_float(state.get("created_at")),
-        _optional_float(state.get("finished_at")),
-    )
-    return {
-        "job_id": job_id,
-        "status": state.get("status"),
-        "mode": payload.get("mode", "full"),
-        "rebuild": payload.get("rebuild") is True,
-        "automatic": payload.get("automatic") is True,
-        "dual_objectives": payload.get("mode") == "signals"
-        and request.get("operation") == "market_strategy_pool_tracking"
-        and payload.get("dual_objectives") is not False,
-        "objective": payload.get("objective"),
-        "market": payload.get("market"),
-        "code": payload.get("code"),
-        "created_at": state.get("created_at"),
-        "started_at": started_at,
-        "finished_at": state.get("finished_at"),
-        "duration_seconds": duration,
-        "duration_includes_queue": started_at is None,
-        "completed_symbols": completed,
-        "skipped_symbols": skipped,
-        "failed_symbols": _optional_int(progress.get("failed_symbols")) or 0,
-        # completed_symbols 把复用标的也算进去了，真正研究了几个要自己减。
-        "newly_researched_symbols": max(0, completed - skipped),
-        "finished_symbols": _optional_int(progress.get("finished_symbols")),
-        "strategy_changes": progress.get("strategy_changes"),
-        "unpersisted_entries": _optional_int(progress.get("unpersisted_entries")),
-        "total_symbols": _optional_int(progress.get("total_symbols")) or 0,
-        "maximum_parallelism": _optional_int(progress.get("maximum_parallelism")),
-        "phase_label": progress.get("phase_label"),
-        "error": state.get("error"),
-        "error_code": state.get("error_code"),
-    }
-
-
-def _pool_mode_stats(connection: PostgresStateSession) -> dict[str, object]:
-    """Summarize recent terminal pool tasks per mode without loading every result blob."""
-
-    modes: dict[str, object] = {}
-    for mode in POOL_STATS_MODES:
-        rows = connection.execute(
-            """
-            SELECT status, created_at, updated_at,
-                   TRY_CAST(json_extract_string(state_json, '$.started_at') AS DOUBLE),
-                   TRY_CAST(json_extract_string(state_json, '$.finished_at') AS DOUBLE),
-                   TRY_CAST(
-                       json_extract_string(state_json, '$.metadata.completed_symbols') AS BIGINT),
-                   TRY_CAST(
-                       json_extract_string(state_json, '$.metadata.skipped_symbols') AS BIGINT),
-                   TRY_CAST(
-                       json_extract_string(state_json, '$.metadata.maximum_parallelism') AS BIGINT)
-            FROM strategy_jobs
-            WHERE operation IN ('market_strategy_pool', 'market_strategy_pool_tracking')
-              AND status IN ('completed', 'failed', 'cancelled')
-              AND json_extract_string(request_json, '$.payload.mode') = ?
-            ORDER BY created_at DESC, job_id DESC
-            LIMIT ?
-            """,
-            [mode, POOL_STATS_SAMPLE_LIMIT],
-        ).fetchall()
-        durations: list[float] = []
-        started_samples = 0
-        per_symbol: list[float] = []
-        per_symbol_weights: list[int] = []
-        parallelism: list[float] = []
-        for (
-            status,
-            created_at,
-            updated_at,
-            raw_started_at,
-            raw_finished_at,
-            raw_completed,
-            raw_skipped,
-            raw_parallelism,
-        ) in rows:
-            started = _optional_float(raw_started_at)
-            # 终态行的 updated_at 就是写下终态的那一刻；早期从 JSON 文件导入的行没有 finished_at。
-            finished = _optional_float(raw_finished_at)
-            if finished is None:
-                finished = _optional_float(updated_at)
-            elapsed = _duration_between(
-                started if started is not None else _optional_float(created_at), finished
-            )
-            terminal = str(status)
-            if terminal == "completed" and elapsed is not None:
-                durations.append(elapsed)
-                if started is not None:
-                    started_samples += 1
-            # 被取消的轮次只跑了一半，总时长没有意义，但「每只新研究标的花了多久」
-            # 仍然是这一轮吞吐量的实测值，所以放进吞吐量样本而不是时长样本。
-            # 失败任务两者都不进：它可能在第一只标的就断了，样本没有代表性。
-            if terminal not in {"completed", "cancelled"}:
-                continue
-            workers = _optional_int(raw_parallelism)
-            if workers:
-                parallelism.append(float(workers))
-            researched = (_optional_int(raw_completed) or 0) - (_optional_int(raw_skipped) or 0)
-            if elapsed is not None and researched > 0:
-                per_symbol.append(elapsed / researched)
-                # 按这一轮真正研究的只数加权：只研究 1 只的小任务会把「平均每只」
-                # 拉成整轮墙钟，全市场重建的真实边际被它盖掉。
-                per_symbol_weights.append(researched)
-        modes[mode] = {
-            "samples": len(durations),
-            "avg_duration_seconds": _round_mean(durations),
-            "median_duration_seconds": _round_median(durations),
-            "started_at_samples": started_samples,
-            "throughput_samples": len(per_symbol),
-            "avg_seconds_per_symbol": _round_weighted_mean(per_symbol, per_symbol_weights),
-            "median_seconds_per_symbol": _round_weighted_median(per_symbol, per_symbol_weights),
-            "avg_parallelism": _round_mean(parallelism),
-        }
-    return {"sample_limit": POOL_STATS_SAMPLE_LIMIT, "modes": modes}
-
-
-def _round_mean(values: Sequence[float]) -> float | None:
-    if not values:
-        return None
-    return round(sum(values) / len(values), 1)
-
-
-def _round_median(values: Sequence[float]) -> float | None:
-    if not values:
-        return None
-    return round(float(statistics.median(values)), 1)
-
-
-def _round_weighted_mean(values: Sequence[float], weights: Sequence[int]) -> float | None:
-    total = sum(weights)
-    if not values or total <= 0:
-        return None
-    return round(sum(value * weight for value, weight in zip(values, weights)) / total, 1)
-
-
-def _round_weighted_median(values: Sequence[float], weights: Sequence[int]) -> float | None:
-    """按权重取中位：每个任务的比值按它研究的只数计入。"""
-
-    total = sum(weights)
-    if not values or total <= 0:
-        return None
-    cumulative = 0
-    for value, weight in sorted(zip(values, weights)):
-        cumulative += weight
-        if cumulative * 2 >= total:
-            return round(float(value), 1)
-    return None
-
-
-def _risk_optimization_history_summary(
-    job_id: str,
-    request_envelope: Mapping[str, object],
-    state: Mapping[str, object],
-    result: Mapping[str, object],
-) -> dict[str, object]:
-    payload = _mapping_or_empty(request_envelope.get("payload"))
-    discovery_request = _mapping_or_empty(payload.get("request"))
-    result_request = _mapping_or_empty(result.get("request"))
-    base_config = _mapping_or_empty(
-        result_request.get("base_config") or discovery_request.get("base_config")
-    )
-    search_metadata = _mapping_or_empty(result.get("search_metadata"))
-    state_metadata = _mapping_or_empty(state.get("metadata"))
-    sharpe_rows = _sequence_of_mappings(result.get("results_by_sharpe"))
-    return_rows = _sequence_of_mappings(result.get("results_by_return"))
-    duration = _optional_float(result.get("duration_seconds"))
-    if duration is None:
-        duration = _duration_between(state.get("created_at"), state.get("finished_at"))
-    return {
-        "job_id": job_id,
-        "status": "completed",
-        "started_at": _iso_timestamp(result.get("started_at") or state.get("created_at")),
-        "finished_at": _iso_timestamp(result.get("finished_at") or state.get("finished_at")),
-        "duration_seconds": duration,
-        "start_date": base_config.get("start_date"),
-        "end_date": base_config.get("end_date"),
-        "requested_trials": _optional_int(
-            search_metadata.get("requested_trials")
-            or state_metadata.get("requested_trials")
-            or discovery_request.get("max_trials")
-        ),
-        "evaluated_trials": _optional_int(
-            search_metadata.get("evaluated_trials") or state_metadata.get("evaluated_trials")
-        ),
-        "candidate_count": max(len(sharpe_rows), len(return_rows)),
-        "validation_best_sharpe": _candidate_metric(sharpe_rows, "sharpe"),
-        "validation_best_annual_return": _candidate_metric(return_rows, "annual_return"),
-    }
-
-
-def _mapping_or_empty(value: object) -> Mapping[str, object]:
-    return value if isinstance(value, Mapping) else {}
-
-
-def _sequence_of_mappings(value: object) -> list[Mapping[str, object]]:
-    if not isinstance(value, (list, tuple)):
-        return []
-    return [item for item in value if isinstance(item, Mapping)]
-
-
-def _candidate_metric(candidates: list[Mapping[str, object]], metric: str) -> float | None:
-    if not candidates:
-        return None
-    metrics = _mapping_or_empty(candidates[0].get("metrics"))
-    validation = _mapping_or_empty(metrics.get("validation"))
-    return _optional_float(validation.get(metric))
-
-
-def _optional_float(value: object) -> float | None:
-    if isinstance(value, bool):
-        return None
-    try:
-        parsed = float(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return None
-    return parsed if parsed == parsed and abs(parsed) != float("inf") else None
-
-
-def _optional_int(value: object) -> int | None:
-    parsed = _optional_float(value)
-    return int(parsed) if parsed is not None else None
-
-
-def _duration_between(start: object, end: object) -> float | None:
-    start_value = _optional_float(start)
-    end_value = _optional_float(end)
-    if start_value is None or end_value is None or end_value < start_value:
-        return None
-    return end_value - start_value
-
-
-def _iso_timestamp(value: object) -> str | None:
-    if isinstance(value, str):
-        return value
-    timestamp = _optional_float(value)
-    if timestamp is None:
-        return None
-    return (
-        datetime.fromtimestamp(timestamp, timezone.utc)
-        .isoformat(timespec="seconds")
-        .replace("+00:00", "Z")
-    )
-
-
-def _number(value: object, fallback: float) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return fallback
-    return float(value)
-
-
-def _validate_worker_id(value: str) -> str:
-    selected = str(value).strip()
-    if not selected or len(selected) > 128:
-        raise ValueError("策略 worker ID 无效")
-    return selected
 
 
 __all__ = ["PostgresStrategyJobStore"]
