@@ -471,7 +471,7 @@ def test_security_list_rejects_eastmoney_soft_failure(monkeypatch) -> None:
     broken sync look like a successful one with zero targets.
     """
 
-    from aquest.adapters import online_market_sync as module
+    from aquest.adapters import online_market_client as module
 
     monkeypatch.setattr(module.time, "sleep", lambda _seconds: None)
     # 单页重试是"时间预算 + 次数上限"；测试把上限压到 3，预算给足以免提前退出。
@@ -487,7 +487,7 @@ def test_security_list_rejects_eastmoney_soft_failure(monkeypatch) -> None:
 
 
 def test_security_list_retries_soft_failure_then_succeeds(monkeypatch) -> None:
-    from aquest.adapters import online_market_sync as module
+    from aquest.adapters import online_market_client as module
 
     monkeypatch.setattr(module.time, "sleep", lambda _seconds: None)
     transport = FakeTransport(
@@ -505,7 +505,7 @@ def test_security_list_retries_soft_failure_then_succeeds(monkeypatch) -> None:
 def test_security_list_rotates_hosts_when_one_node_is_throttled(monkeypatch) -> None:
     """East Money 的 clist 节点各自独立限流，重试必须换节点而不是打同一个。"""
 
-    from aquest.adapters import online_market_sync as module
+    from aquest.adapters import online_market_client as module
 
     monkeypatch.setattr(module.time, "sleep", lambda _seconds: None)
     transport = FakeTransport(
@@ -540,7 +540,7 @@ def test_ssl_context_falls_back_to_system_ca_bundle(monkeypatch, tmp_path) -> No
 
     from types import SimpleNamespace
 
-    from aquest.adapters import online_market_sync as module
+    from aquest.adapters import online_provider as module
 
     bundle = tmp_path / "cert.pem"
     bundle.write_text("dummy", encoding="utf-8")
