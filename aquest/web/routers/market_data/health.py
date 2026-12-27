@@ -12,6 +12,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timezone
 from time import perf_counter
+from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request, status
 from fastapi.responses import JSONResponse
@@ -77,6 +78,95 @@ def create_health_check_job(request: Request) -> JSONResponse:
     return _submit(request, run_check, description=HEALTH_CHECK_DESCRIPTION)
 
 
+def _repair_target_pairs(
+    store: Any,
+    explicit_codes: tuple[str, ...],
+    keys: tuple[str, ...],
+) -> tuple[tuple[str, str], ...]:
+    """按显式代码或检查项名单解析待修复的（市场, 代码）列表。"""
+
+    try:
+        if explicit_codes:
+            return tuple(("", code) for code in explicit_codes)
+        return tuple(store.health.codes_for(keys))
+    except (MarketDataStoreError, OSError, RuntimeError) as exc:
+        raise TaskUserError(_storage_error_message(exc)) from exc
+
+
+def _empty_repair_result(
+    keys: tuple[str, ...],
+    start: int,
+    flagged_total: int,
+) -> dict[str, object]:
+    """没有可修复标的时返回的空结果与说明。"""
+
+    return {
+        "checked_keys": list(keys),
+        "requested_codes": 0,
+        "truncated": False,
+        "offset": start,
+        "flagged_total": flagged_total,
+        "remaining": 0,
+        "deleted_bars": 0,
+        "written_bars": 0,
+        "errors": 0,
+        "failure_reasons": {},
+        "empty_after_repair": [],
+        "message": (
+            "没有需要修复的标的。"
+            if not flagged_total
+            else f"名单只有 {flagged_total} 只，第 {start + 1} 只之后没有更多了。"
+        ),
+    }
+
+
+def _empty_after_repair(request: Request, codes: tuple[str, ...]) -> list[str]:
+    try:
+        return list(_store(request).health.codes_without_bars(codes))
+    except (MarketDataStoreError, OSError, RuntimeError):
+        return []
+
+
+def _run_repair_sync(
+    request: Request,
+    codes: tuple[str, ...],
+    progress: ProgressReporter,
+    abort_check: Callable[[], bool],
+) -> object:
+    """按全历史口径重新同步待修复标的，并把取消/存储错误映射为任务错误。"""
+
+    config = MarketSyncConfig(
+        universe="all",
+        provider="eastmoney",
+        full_history=True,
+        codes=codes,
+        # 从库里已有的标的取目标，而不是拉一遍在线证券列表：修复只关心库里的票，
+        # 退市票在线列表里往往已经没有，但它们的数据同样要修。
+        prefer_store_targets=True,
+        refresh_names=False,
+    )
+    try:
+        if abort_check():
+            raise MarketDataCancelledError("行情修复已取消")
+        result = call_market_sync(
+            _service(request),
+            config,
+            progress,
+            detail_callback=lambda detail: report_progress_detail(progress, detail),
+            abort_check=abort_check,
+        )
+        if abort_check():
+            raise MarketDataCancelledError("行情修复已取消")
+    except MarketDataCancelledError as exc:
+        raise TaskCancelledError(str(exc)) from exc
+    except OnlineProviderError as exc:
+        raise TaskUserError(str(exc)) from exc
+    except MarketDataStoreError as exc:
+        raise TaskUserError(_storage_error_message(exc)) from exc
+    _invalidate_indicator_cache(request)
+    return result
+
+
 @router.post("/health/repair", status_code=status.HTTP_202_ACCEPTED)
 def create_health_repair_job(
     payload: HealthRepairRequest,
@@ -105,14 +195,7 @@ def create_health_repair_job(
 
     def run_repair(progress: ProgressReporter) -> dict[str, object]:
         store = _store(request)
-        try:
-            pairs = (
-                tuple(("", code) for code in explicit_codes)
-                if explicit_codes
-                else store.health.codes_for(keys)
-            )
-        except (MarketDataStoreError, OSError, RuntimeError) as exc:
-            raise TaskUserError(_storage_error_message(exc)) from exc
+        pairs = _repair_target_pairs(store, explicit_codes, keys)
         flagged_total = len(pairs)
         # 指定代码时没有"名单"可推进，offset 只对按检查项扫出来的名单有意义。越界不夹紧，
         # 让它自然切成空批——报的是用户点的那一位，比报一个被改过的序号更好核对。
@@ -120,24 +203,7 @@ def create_health_repair_job(
         batch = pairs[start : start + limit]
         remaining = max(flagged_total - start - len(batch), 0)
         if not batch:
-            return {
-                "checked_keys": list(keys),
-                "requested_codes": 0,
-                "truncated": False,
-                "offset": start,
-                "flagged_total": flagged_total,
-                "remaining": 0,
-                "deleted_bars": 0,
-                "written_bars": 0,
-                "errors": 0,
-                "failure_reasons": {},
-                "empty_after_repair": [],
-                "message": (
-                    "没有需要修复的标的。"
-                    if not flagged_total
-                    else f"名单只有 {flagged_total} 只，第 {start + 1} 只之后没有更多了。"
-                ),
-            }
+            return _empty_repair_result(keys, start, flagged_total)
         codes = tuple(code for _market, code in batch)
         progress(0, len(codes))
         # 删除整段没有任何可报的中间量：不点名就只剩一条钉在 0% 的进度条，
@@ -158,36 +224,7 @@ def create_health_repair_job(
         _invalidate_indicator_cache(request)
         if abort_check():
             raise TaskCancelledError("行情修复已取消，已删除的历史请重新同步补回。")
-        config = MarketSyncConfig(
-            universe="all",
-            provider="eastmoney",
-            full_history=True,
-            codes=codes,
-            # 从库里已有的标的取目标，而不是拉一遍在线证券列表：修复只关心库里的票，
-            # 退市票在线列表里往往已经没有，但它们的数据同样要修。
-            prefer_store_targets=True,
-            refresh_names=False,
-        )
-        try:
-            if abort_check():
-                raise MarketDataCancelledError("行情修复已取消")
-            result = call_market_sync(
-                _service(request),
-                config,
-                progress,
-                detail_callback=lambda detail: report_progress_detail(progress, detail),
-                abort_check=abort_check,
-            )
-            if abort_check():
-                raise MarketDataCancelledError("行情修复已取消")
-        except MarketDataCancelledError as exc:
-            raise TaskCancelledError(str(exc)) from exc
-        except OnlineProviderError as exc:
-            raise TaskUserError(str(exc)) from exc
-        except MarketDataStoreError as exc:
-            raise TaskUserError(_storage_error_message(exc)) from exc
-        _invalidate_indicator_cache(request)
-        empty = _empty_after_repair(codes)
+        result = _run_repair_sync(request, codes, progress, abort_check)
         return {
             "checked_keys": list(keys),
             "requested_codes": len(codes),
@@ -199,14 +236,8 @@ def create_health_repair_job(
             "written_bars": _sync_value(result, "written_bars"),
             "errors": _sync_value(result, "errors"),
             "failure_reasons": _failure_reasons(result),
-            "empty_after_repair": empty,
+            "empty_after_repair": _empty_after_repair(request, codes),
         }
-
-    def _empty_after_repair(codes: tuple[str, ...]) -> list[str]:
-        try:
-            return list(_store(request).health.codes_without_bars(codes))
-        except (MarketDataStoreError, OSError, RuntimeError):
-            return []
 
     return _submit(
         request,

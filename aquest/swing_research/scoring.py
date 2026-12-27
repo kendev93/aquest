@@ -206,6 +206,97 @@ def benjamini_hochberg(pvalues: Sequence[float | None]) -> list[float | None]:
     return result
 
 
+def _empty_indicator_score(value_id: str, display_name: str, label: str) -> IndicatorScore:
+    """没有可用横截面样本时的空评分。"""
+
+    return IndicatorScore(
+        value_id=value_id,
+        display_name=display_name,
+        label=label,
+        order="high",
+        ic_mean=float("nan"),
+        icir=None,
+        ic_days=0,
+        ic_threshold=None,
+        top_lift=None,
+        threshold_hint=None,
+        pvalue=None,
+        qvalue=None,
+        significant=False,
+        note="没有任何可用的横截面样本",
+    )
+
+
+def _daily_rank_correlation(
+    matrix: np.ndarray,
+    target: np.ndarray,
+    mask: np.ndarray,
+    min_cross_section: int,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """计算逐日截面秩相关矩阵、对角序列、可用日掩码与每日样本数。"""
+
+    counts = mask.sum(axis=0).astype(float)
+    usable = counts >= max(2, min_cross_section)
+    value_rank = tie_average_rank(matrix, mask)
+    label_rank = tie_average_rank(target, mask)
+    left = _centered(value_rank, mask, counts)
+    right = _centered(label_rank, mask, counts)
+    row_norms = (left * left).sum(axis=0)
+    col_norms = (right * right).sum(axis=0)
+    overlap = mask.astype(float).T @ mask.astype(float)
+    gram = left.T @ right
+    # r[t, u] is the rank correlation between day t's indicators and day u's
+    # labels, so the observed series is the diagonal and a permuted run reads
+    # off the permutation instead.
+    safe = np.where(counts > 0, counts, 1)
+    # Variances, not sums of squares: a day with twice the stocks is not twice
+    # as correlated, and leaving the counts out silently shrinks every IC by
+    # roughly the cross-section size.
+    row_scale = row_norms / safe
+    col_scale = col_norms / safe
+    with np.errstate(divide="ignore", invalid="ignore"):
+        shared = np.where(overlap > 0, overlap, np.nan)
+        scale = np.sqrt(np.outer(row_scale, col_scale))
+        scale = np.where(scale > 0, scale, np.nan)
+        correlation = (gram / shared) / scale
+    diagonal = np.where(usable, np.diag(correlation), np.nan)
+    return correlation, diagonal, usable, counts
+
+
+def _permutation_evidence(
+    correlation: np.ndarray,
+    diagonal: np.ndarray,
+    usable: np.ndarray,
+    *,
+    ic_mean: float,
+    block_size: int,
+    permutations: int,
+    seed: int,
+) -> tuple[float | None, float | None]:
+    """块置换检验：返回（p 值, 95% 分位阈值）。"""
+
+    if permutations <= 0:
+        return None, None
+    observed = abs(ic_mean)
+    exceed = 0
+    shuffled: list[float] = []
+    for permutation in block_permutations(
+        diagonal.size, block_size=block_size, count=permutations, seed=seed
+    ):
+        shifted = np.where(usable, correlation[np.arange(diagonal.size), permutation], np.nan)
+        if not np.isfinite(shifted).any():
+            continue
+        magnitude = abs(float(np.nanmean(shifted)))
+        shuffled.append(magnitude)
+        if magnitude >= observed:
+            exceed += 1
+    if not shuffled:
+        return None, None
+    # Invalid date pairings are skipped above. Use the number that
+    # actually formed a null statistic, or the p-value is biased low.
+    return (1 + exceed) / (1 + len(shuffled)), float(np.quantile(np.asarray(shuffled), 0.95))
+
+
 def score_indicator(
     values: np.ndarray,
     labels: np.ndarray,
@@ -230,82 +321,27 @@ def score_indicator(
     matrix = np.asarray(values, dtype=float)
     target = np.asarray(labels, dtype=float)
     mask = np.isfinite(matrix) & np.isfinite(target)
-    empty = IndicatorScore(
-        value_id=value_id,
-        display_name=display_name,
-        label=label,
-        order="high",
-        ic_mean=float("nan"),
-        icir=None,
-        ic_days=0,
-        ic_threshold=None,
-        top_lift=None,
-        threshold_hint=None,
-        pvalue=None,
-        qvalue=None,
-        significant=False,
-        note="没有任何可用的横截面样本",
-    )
+    empty = _empty_indicator_score(value_id, display_name, label)
     if matrix.size == 0 or not mask.any():
         return empty
-
-    counts = mask.sum(axis=0).astype(float)
-    usable = counts >= max(2, min_cross_section)
-    value_rank = tie_average_rank(matrix, mask)
-    label_rank = tie_average_rank(target, mask)
-    left = _centered(value_rank, mask, counts)
-    right = _centered(label_rank, mask, counts)
-
-    row_norms = (left * left).sum(axis=0)
-    col_norms = (right * right).sum(axis=0)
-    overlap = mask.astype(float).T @ mask.astype(float)
-    gram = left.T @ right
-
-    # r[t, u] is the rank correlation between day t's indicators and day u's
-    # labels, so the observed series is the diagonal and a permuted run reads
-    # off the permutation instead.
-    safe = np.where(counts > 0, counts, 1)
-    # Variances, not sums of squares: a day with twice the stocks is not twice
-    # as correlated, and leaving the counts out silently shrinks every IC by
-    # roughly the cross-section size.
-    row_scale = row_norms / safe
-    col_scale = col_norms / safe
-    with np.errstate(divide="ignore", invalid="ignore"):
-        shared = np.where(overlap > 0, overlap, np.nan)
-        scale = np.sqrt(np.outer(row_scale, col_scale))
-        scale = np.where(scale > 0, scale, np.nan)
-        correlation = (gram / shared) / scale
-    diagonal = np.where(usable, np.diag(correlation), np.nan)
+    correlation, diagonal, usable, counts = _daily_rank_correlation(
+        matrix, target, mask, min_cross_section
+    )
     finite = np.isfinite(diagonal)
     if not finite.any():
         return empty
-
     ic_mean = float(np.nanmean(diagonal))
     ic_std = float(np.nanstd(diagonal, ddof=1)) if int(finite.sum()) > 1 else 0.0
     icir = float(ic_mean / ic_std) if ic_std > 1e-12 else None
-
-    pvalue: float | None = None
-    threshold: float | None = None
-    if permutations > 0:
-        observed = abs(ic_mean)
-        exceed = 0
-        shuffled: list[float] = []
-        for permutation in block_permutations(
-            diagonal.size, block_size=block_size, count=permutations, seed=seed
-        ):
-            shifted = np.where(usable, correlation[np.arange(diagonal.size), permutation], np.nan)
-            if not np.isfinite(shifted).any():
-                continue
-            magnitude = abs(float(np.nanmean(shifted)))
-            shuffled.append(magnitude)
-            if magnitude >= observed:
-                exceed += 1
-        if shuffled:
-            # Invalid date pairings are skipped above. Use the number that
-            # actually formed a null statistic, or the p-value is biased low.
-            pvalue = (1 + exceed) / (1 + len(shuffled))
-            threshold = float(np.quantile(np.asarray(shuffled), 0.95))
-
+    pvalue, threshold = _permutation_evidence(
+        correlation,
+        diagonal,
+        usable,
+        ic_mean=ic_mean,
+        block_size=block_size,
+        permutations=permutations,
+        seed=seed,
+    )
     order: ScoreOrder = "high" if ic_mean >= 0 else "low"
     lift, hint = _top_bucket_evidence(
         matrix,
@@ -316,7 +352,6 @@ def score_indicator(
         high=order == "high",
         top_quantile=top_quantile,
     )
-
     note = _note(
         ic_days=int(finite.sum()),
         ic_mean=abs(ic_mean),

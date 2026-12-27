@@ -25,7 +25,7 @@ that reliably selects noise.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 import numpy as np
@@ -201,6 +201,135 @@ def _score(evidence: RankingEvidence) -> tuple[int, float, float]:
     return (rank[evidence.confidence], -stability, -evidence.ic_mean)
 
 
+@dataclass
+class _DailyRankingStats:
+    """按交易日累积的 IC、两端 lift 与分层收益。"""
+
+    day_count: int = 0
+    ic: dict[str, list[float]] = field(default_factory=dict)
+    lift_desc: dict[str, list[float]] = field(default_factory=dict)
+    lift_asc: dict[str, list[float]] = field(default_factory=dict)
+    quantiles: dict[str, list[list[float]]] = field(default_factory=dict)
+
+
+def _empty_ranking_assessment(
+    *,
+    top_n: int,
+    min_cross_section: int,
+) -> RankingAssessment:
+    """没有可用样本时的空评估结果。"""
+
+    return RankingAssessment(
+        top_n=top_n,
+        min_cross_section=min_cross_section,
+        sample_days=0,
+        evaluated=(),
+        recommended=None,
+        reason="没有可用于评估的买入信号样本",
+    )
+
+
+def _accumulate_daily_ranking_stats(
+    frame: pd.DataFrame,
+    value_ids: Sequence[str],
+    *,
+    top_n: int,
+    min_cross_section: int,
+) -> _DailyRankingStats:
+    """逐信号日累积每个候选排序指标的 IC、lift 与分层收益。"""
+
+    stats = _DailyRankingStats(
+        ic={value_id: [] for value_id in value_ids},
+        lift_desc={value_id: [] for value_id in value_ids},
+        lift_asc={value_id: [] for value_id in value_ids},
+        quantiles={value_id: [[] for _ in range(QUANTILE_COUNT)] for value_id in value_ids},
+    )
+    for _, group in frame.groupby("date", sort=True):
+        if len(group) < min_cross_section:
+            continue
+        stats.day_count += 1
+        for value_id in value_ids:
+            pair = group[[value_id, "return"]].dropna()
+            if len(pair) < min_cross_section:
+                continue
+            values = pair[value_id].to_numpy(dtype=float)
+            returns = pair["return"].to_numpy(dtype=float)
+            ic = _spearman(values, returns)
+            if np.isfinite(ic):
+                stats.ic[value_id].append(ic)
+            ordered = pair.sort_values(value_id, ascending=False)
+            ordered_returns = ordered["return"].to_numpy(dtype=float)
+            # 当天合格标的数不超过槽位数时，[:top_n] 和 [-top_n:] 都退化成全样本，
+            # 两个方向的 lift 恰好为 0——那不是「没有超额」，是「这天没法算」。记
+            # 进去只会系统性拉低均值，所以跳过而不是记 0。
+            if len(pair) > top_n:
+                stats.lift_desc[value_id].append(
+                    float(np.mean(ordered_returns[:top_n])) - float(np.mean(returns))
+                )
+                stats.lift_asc[value_id].append(
+                    float(np.mean(ordered_returns[-top_n:])) - float(np.mean(returns))
+                )
+            for index, mean in enumerate(_quantile_returns(ordered_returns)):
+                if mean is not None:
+                    stats.quantiles[value_id][index].append(mean)
+    return stats
+
+
+def _ranking_evidence(
+    value_id: str,
+    stats: _DailyRankingStats,
+    *,
+    display_names: Mapping[str, str] | None,
+    segments: int,
+) -> RankingEvidence | None:
+    """把单个指标的日度累积统计整理为排名证据。"""
+
+    ic_series = np.asarray(stats.ic[value_id], dtype=float)
+    if ic_series.size == 0:
+        return None
+    ic_mean = float(np.mean(ic_series))
+    ic_std = float(np.std(ic_series, ddof=1)) if ic_series.size > 1 else 0.0
+    icir = float(ic_mean / ic_std) if ic_std > 1e-12 else None
+    split = np.array_split(ic_series, segments) if ic_series.size >= segments else []
+    segment_means = [float(np.mean(chunk)) for chunk in split if len(chunk)]
+    same_sign = (
+        sum(1 for value in segment_means if (value > 0) == (ic_mean > 0)) if segment_means else 0
+    )
+    # Negative IC simply means the value works upside down: report it in the
+    # direction a user would actually configure instead of dropping it.
+    order: Literal["asc", "desc"] = "desc" if ic_mean >= 0 else "asc"
+    strength = abs(ic_mean)
+    quantiles = [float(np.mean(bucket)) if bucket else None for bucket in stats.quantiles[value_id]]
+    if order == "asc":
+        quantiles = quantiles[::-1]
+    lift_source = stats.lift_desc[value_id] if order == "desc" else stats.lift_asc[value_id]
+    top_n_excess = float(np.mean(lift_source)) if lift_source else None
+    confidence, note = _confidence(
+        sample_days=len(ic_series),
+        ic_mean=strength,
+        icir=abs(icir) if icir is not None else None,
+        same_sign=same_sign,
+        segments=len(segment_means),
+    )
+    inversions = _inversions(quantiles)
+    if inversions and confidence in {"high", "medium"}:
+        note = f"{note}；分层收益有 {inversions} 处倒挂，收益可能集中在极端样本上"
+    return RankingEvidence(
+        value_id=value_id,
+        display_name=(display_names or {}).get(value_id, value_id),
+        order=order,
+        ic_mean=strength,
+        icir=abs(icir) if icir is not None else None,
+        segments=len(segment_means),
+        same_sign_segments=same_sign,
+        quantile_returns=tuple(quantiles),
+        top_n_lift=top_n_excess,
+        sample_days=len(ic_series),
+        confidence=confidence,
+        note=note,
+    )
+
+
 def assess_ranking_values(
     samples: Sequence[MiningSamples],
     value_ids: Sequence[str],
@@ -213,114 +342,29 @@ def assess_ranking_values(
     """Score every ranking value on the signal days mined from real trades."""
 
     if not samples or not value_ids:
-        return RankingAssessment(
-            top_n=top_n,
-            min_cross_section=min_cross_section,
-            sample_days=0,
-            evaluated=(),
-            recommended=None,
-            reason="没有可用于评估的买入信号样本",
-        )
+        return _empty_ranking_assessment(top_n=top_n, min_cross_section=min_cross_section)
     frame, value_ids = _panel(samples, value_ids)
     if frame.empty or not value_ids:
-        return RankingAssessment(
-            top_n=top_n,
-            min_cross_section=min_cross_section,
-            sample_days=0,
-            evaluated=(),
-            recommended=None,
-            reason="没有可用于评估的买入信号样本",
-        )
-
-    daily_ic: dict[str, list[float]] = {value_id: [] for value_id in value_ids}
-    daily_lift_desc: dict[str, list[float]] = {value_id: [] for value_id in value_ids}
-    daily_lift_asc: dict[str, list[float]] = {value_id: [] for value_id in value_ids}
-    quantile_accumulator: dict[str, list[list[float]]] = {
-        value_id: [[] for _ in range(QUANTILE_COUNT)] for value_id in value_ids
-    }
-    day_count = 0
-    for _, group in frame.groupby("date", sort=True):
-        if len(group) < min_cross_section:
-            continue
-        day_count += 1
-        for value_id in value_ids:
-            pair = group[[value_id, "return"]].dropna()
-            if len(pair) < min_cross_section:
-                continue
-            values = pair[value_id].to_numpy(dtype=float)
-            returns = pair["return"].to_numpy(dtype=float)
-            ic = _spearman(values, returns)
-            if np.isfinite(ic):
-                daily_ic[value_id].append(ic)
-            ordered = pair.sort_values(value_id, ascending=False)
-            ordered_returns = ordered["return"].to_numpy(dtype=float)
-            # 当天合格标的数不超过槽位数时，[:top_n] 和 [-top_n:] 都退化成全样本，
-            # 两个方向的 lift 恰好为 0——那不是「没有超额」，是「这天没法算」。记
-            # 进去只会系统性拉低均值，所以跳过而不是记 0。
-            if len(pair) > top_n:
-                daily_lift_desc[value_id].append(
-                    float(np.mean(ordered_returns[:top_n])) - float(np.mean(returns))
-                )
-                daily_lift_asc[value_id].append(
-                    float(np.mean(ordered_returns[-top_n:])) - float(np.mean(returns))
-                )
-            for index, mean in enumerate(_quantile_returns(ordered_returns)):
-                if mean is not None:
-                    quantile_accumulator[value_id][index].append(mean)
-
-    evaluated: list[RankingEvidence] = []
-    for value_id in value_ids:
-        ic_series = np.asarray(daily_ic[value_id], dtype=float)
-        if ic_series.size == 0:
-            continue
-        ic_mean = float(np.mean(ic_series))
-        ic_std = float(np.std(ic_series, ddof=1)) if ic_series.size > 1 else 0.0
-        icir = float(ic_mean / ic_std) if ic_std > 1e-12 else None
-        split = np.array_split(ic_series, segments) if ic_series.size >= segments else []
-        segment_means = [float(np.mean(chunk)) for chunk in split if len(chunk)]
-        same_sign = (
-            sum(1 for value in segment_means if (value > 0) == (ic_mean > 0))
-            if segment_means
-            else 0
-        )
-        # Negative IC simply means the value works upside down: report it in the
-        # direction a user would actually configure instead of dropping it.
-        order: Literal["asc", "desc"] = "desc" if ic_mean >= 0 else "asc"
-        strength = abs(ic_mean)
-        quantiles = [
-            float(np.mean(bucket)) if bucket else None for bucket in quantile_accumulator[value_id]
-        ]
-        if order == "asc":
-            quantiles = quantiles[::-1]
-        lift_source = daily_lift_desc[value_id] if order == "desc" else daily_lift_asc[value_id]
-        top_n_excess = float(np.mean(lift_source)) if lift_source else None
-        confidence, note = _confidence(
-            sample_days=len(ic_series),
-            ic_mean=strength,
-            icir=abs(icir) if icir is not None else None,
-            same_sign=same_sign,
-            segments=len(segment_means),
-        )
-        inversions = _inversions(quantiles)
-        if inversions and confidence in {"high", "medium"}:
-            note = f"{note}；分层收益有 {inversions} 处倒挂，收益可能集中在极端样本上"
-        evaluated.append(
-            RankingEvidence(
-                value_id=value_id,
-                display_name=(display_names or {}).get(value_id, value_id),
-                order=order,
-                ic_mean=strength,
-                icir=abs(icir) if icir is not None else None,
-                segments=len(segment_means),
-                same_sign_segments=same_sign,
-                quantile_returns=tuple(quantiles),
-                top_n_lift=top_n_excess,
-                sample_days=len(ic_series),
-                confidence=confidence,
-                note=note,
+        return _empty_ranking_assessment(top_n=top_n, min_cross_section=min_cross_section)
+    stats = _accumulate_daily_ranking_stats(
+        frame,
+        value_ids,
+        top_n=top_n,
+        min_cross_section=min_cross_section,
+    )
+    evaluated = [
+        evidence
+        for value_id in value_ids
+        if (
+            evidence := _ranking_evidence(
+                value_id,
+                stats,
+                display_names=display_names,
+                segments=segments,
             )
         )
-
+        is not None
+    ]
     evaluated.sort(key=_score)
     recommended = next((item for item in evaluated if item.confidence in {"high", "medium"}), None)
     reason: str | None = None
@@ -332,7 +376,7 @@ def assess_ranking_values(
     return RankingAssessment(
         top_n=top_n,
         min_cross_section=min_cross_section,
-        sample_days=day_count,
+        sample_days=stats.day_count,
         evaluated=tuple(evaluated),
         recommended=recommended,
         reason=reason,
