@@ -10,52 +10,114 @@ segments, which is what would otherwise make a 5,000-stock scan fall over.
 from __future__ import annotations
 
 import os
-import shutil
-import time
-from collections.abc import Callable, Iterable, Mapping, Sequence
-from pathlib import Path
-from tempfile import TemporaryDirectory, gettempdir
+from collections.abc import Callable
+from tempfile import TemporaryDirectory
 
 import numpy as np
 import pandas as pd
 
 from aquest.formulas.registry import FORMULA_REGISTRY
 from aquest.market_data.adapter import BatchMarketDataAdapter
-from aquest.market_data.adjustment import CorporateAction, mark_adjusted
+from aquest.market_data.adjustment import CorporateAction
 from aquest.market_data.models import StockRef
-from aquest.runtime_settings import auto_int_setting
 from aquest.strategy_discovery.catalog import IndicatorCatalog, default_indicator_catalog
 
 from .combinations import (
-    HOLDOUT_FINALIST_LIMIT_PER_LABEL,
-    PAIR_COMPONENT_LIMIT,
-    PAIR_OPERATION_NAMES,
-    combine_rank_panels,
-    fast_rank_ic,
-    percentile_rank_panel,
+    HOLDOUT_FINALIST_LIMIT_PER_LABEL as HOLDOUT_FINALIST_LIMIT_PER_LABEL,
+)
+from .combinations import (
+    PAIR_COMPONENT_LIMIT as PAIR_COMPONENT_LIMIT,
+)
+from .combinations import (
+    PAIR_OPERATION_NAMES as PAIR_OPERATION_NAMES,
+)
+from .combinations import (
+    combine_rank_panels as combine_rank_panels,
+)
+from .combinations import (
+    fast_rank_ic as fast_rank_ic,
+)
+from .combinations import (
+    percentile_rank_panel as percentile_rank_panel,
+)
+from .combinations import (
     split_trading_days,
 )
 from .conditions import TRADEABLE_LABELS, build_condition_plan
-from .labels import LABEL_DISPLAY_NAMES, bar_labels
-from .models import MAX_PANEL_BYTES, SwingIndicatorConfig, SwingOverviewConfig
+from .models import MAX_PANEL_BYTES as MAX_PANEL_BYTES
+from .models import SwingIndicatorConfig, SwingOverviewConfig
 from .overview import SwingAccumulator
-from .scoring import (
-    DEFAULT_SEED,
-    MIN_IC_DAYS,
-    IndicatorScore,
-    annotate_significance,
-    score_indicator,
-)
+from .scoring import DEFAULT_SEED, IndicatorScore, annotate_significance, score_indicator
+from .scoring import MIN_IC_DAYS as MIN_IC_DAYS
 from .segments import atr_percent, split_swings
-from .values import custom_value_ids, display_name_for, formula_groups
+from .swing_panel import (
+    PANEL_DIR_PREFIX as PANEL_DIR_PREFIX,
+)
+from .swing_panel import (
+    PANEL_DTYPE as PANEL_DTYPE,
+)
+from .swing_panel import (
+    PANEL_MEMORY_SAFETY as PANEL_MEMORY_SAFETY,
+)
+from .swing_panel import (
+    STALE_PANEL_SECONDS as STALE_PANEL_SECONDS,
+)
+from .swing_panel import (
+    _available_memory_bytes as _available_memory_bytes,
+)
+from .swing_panel import (
+    _check_panel_budget,
+    _clear_stale_panels,
+)
+from .swing_panel import (
+    _write_stock as _write_stock,
+)
+from .swing_reporting import (
+    _STABLE_DIRECTION_MIN_IC as _STABLE_DIRECTION_MIN_IC,
+)
+from .swing_reporting import (
+    _build_comparison_board,
+    _direction_stable,
+    _directions_match,
+    _empty_study_payload,
+    _rank_single_comparison_candidates,
+    _rank_validation_scores,
+    _study_reason,
+    _years_between,
+)
+from .swing_reporting import (
+    _comparison_rank_key as _comparison_rank_key,
+)
+from .swing_reporting import (
+    _fast_metric_rank_key as _fast_metric_rank_key,
+)
+from .swing_reporting import (
+    _has_finite_metric as _has_finite_metric,
+)
+from .swing_reporting import (
+    _metric_number as _metric_number,
+)
+from .swing_reporting import (
+    _pair_expression as _pair_expression,
+)
+from .swing_reporting import (
+    _reverse_fast_metric_direction as _reverse_fast_metric_direction,
+)
+from .swing_reporting import (
+    _score_metrics as _score_metrics,
+)
+from .swing_reporting import (
+    _signed_direction as _signed_direction,
+)
+from .swing_scoring import ScoreProgressCallback as ScoreProgressCallback
+from .swing_scoring import _SwingScoringMixin
+from .values import custom_value_ids, formula_groups
 
 ProgressCallback = Callable[[int, int], None] | None
 #: ``indicator_study`` reports ``(current, total, stage)``. The stage is what
 #: the UI prints; the numbers span calendar read, panel fill, split scoring,
 #: pair evaluation and the final untouched holdout pass.
 StudyProgressCallback = Callable[[int, int, str], None] | None
-#: Weighted work units reported while scoring.
-ScoreProgressCallback = Callable[[float, str], None] | None
 #: A calendar-scan step reads one stock's bars; a panel-fill step re-reads them
 #: with warm-up, computes every indicator and cuts the swings. Measured on a
 #: 1,000-stock / five-year run: 12.7s against 2.1s for the same number of steps.
@@ -65,103 +127,9 @@ _PANEL_FILL_WEIGHT = 6.0
 #: weight because they do not build the date-by-date permutation matrix.
 _SCORE_PAIR_WEIGHT = 0.00125
 _FAST_SCORE_WEIGHT = 0.00015
-_STABLE_DIRECTION_MIN_IC = 0.01
-PANEL_DTYPE = np.float32
-PANEL_DIR_PREFIX = "swing-panel-"
-#: How much free RAM a panel must leave for itself. The memmap's page cache, the
-#: resident label array and the float64 slice the scoring pass copies all sit on
-#: top of the file size, so peak memory is roughly twice ``required``. Measured
-#: the hard way: a 6 GB panel on an 8 GB container killed the backend.
-PANEL_MEMORY_SAFETY = 2
-#: A panel directory older than this can only be debris from a killed run.
-STALE_PANEL_SECONDS = 3600.0
 
 
-def _clear_stale_panels() -> None:
-    """Delete panel scratch directories that a crashed run left behind.
-
-    A healthy run removes its own directory, but an OOM kill arrives as
-    SIGKILL and skips that cleanup, potentially leaving gigabytes in the temp
-    root. Anything older than an hour is debris; a run still in progress is
-    skipped because its directory is recent. On POSIX, unlinking a file that a
-    live process has mmap'd is harmless - the mapper keeps its descriptor.
-    """
-
-    cutoff = time.time() - STALE_PANEL_SECONDS
-    for entry in Path(gettempdir()).glob(f"{PANEL_DIR_PREFIX}*"):
-        try:
-            if entry.stat().st_mtime < cutoff:
-                shutil.rmtree(entry, ignore_errors=True)
-        except OSError:
-            continue
-
-
-def _available_memory_bytes() -> int | None:
-    """Free RAM as the kernel sees it, or None where that cannot be read."""
-
-    try:
-        with open("/proc/meminfo", encoding="utf-8") as handle:
-            for line in handle:
-                if line.startswith("MemAvailable:"):
-                    return int(line.split()[1]) * 1024
-    except (OSError, ValueError):
-        return None
-    return None
-
-
-def _check_panel_budget(required: int, *, memory_extra_bytes: int = 0) -> None:
-    """Refuse a run that cannot fit, naming the wall it hit.
-
-    Three different walls, and they need different advice.
-
-    ``MAX_PANEL_BYTES`` is our own ceiling: a request past it is not dangerous,
-    just slow enough that finishing was never the likely outcome. The free space
-    in the temp root is next - the panel is a real file, and discovering that
-    halfway through, as the run dies on ENOSPC, is much worse than hearing it up
-    front.
-
-    RAM is the one that bites. The panel is a memmap, but the kernel caches it,
-    the labels are resident, and scoring copies slices and a bounded set of
-    percentile-rank panels into memory. Refusing before the run beats taking the
-    whole process down with it.
-    """
-
-    gib = 1024**3
-    if required > MAX_PANEL_BYTES:
-        raise ValueError(
-            f"面板需要 {required / gib:.1f} GB 临时空间，超出上限 "
-            f"{MAX_PANEL_BYTES / gib:.0f} GB；请缩短区间、减少股票数或"
-            "减少指标数量后重试"
-        )
-
-    configured_ceiling = auto_int_setting("swing_panel_max_memory_mb")
-    memory_ceiling = 0 if configured_ceiling == "auto" else configured_ceiling * 1024**2
-    if memory_ceiling == 0:
-        available = _available_memory_bytes()
-        memory_ceiling = available // PANEL_MEMORY_SAFETY if available is not None else 0
-    projected_panel_equivalent = required + memory_extra_bytes // PANEL_MEMORY_SAFETY
-    if memory_ceiling > 0 and projected_panel_equivalent > memory_ceiling:
-        raise ValueError(
-            f"面板和双指标打分暂存预计需要 "
-            f"{(required * PANEL_MEMORY_SAFETY + memory_extra_bytes) / gib:.1f} GB，"
-            "但当前可用内存 "
-            f"{memory_ceiling * PANEL_MEMORY_SAFETY / gib:.1f} GB 不足以安全容纳，"
-            "运行中很可能把后端拖垮；请减少股票数或缩短区间"
-            "（确要强行运行可在设置页调大「波段研究内存上限」）"
-        )
-
-    try:
-        free = shutil.disk_usage(gettempdir()).free
-    except OSError:  # pragma: no cover - a temp root we cannot stat is exotic
-        return
-    if required > free:
-        raise ValueError(
-            f"面板需要 {required / gib:.1f} GB 临时空间，但临时目录只剩 "
-            f"{free / gib:.1f} GB；请清理磁盘后重试"
-        )
-
-
-class SwingResearchService:
+class SwingResearchService(_SwingScoringMixin):
     """Segment a universe and summarise the legs it produced."""
 
     def __init__(self, adapter: BatchMarketDataAdapter) -> None:
@@ -658,218 +626,6 @@ class SwingResearchService:
                 progress_callback(total + min(offset + len(batch), total), total * 2)
         return filled
 
-    def _rank_panel(
-        self,
-        panel: np.memmap,
-        labels: np.ndarray,
-        config: SwingIndicatorConfig,
-        value_ids: tuple[str, ...],
-        dates: slice,
-        on_score: Callable[[], None],
-    ) -> dict[tuple[str, str], dict[str, object]]:
-        """Measure all singles quickly for component selection and split display."""
-
-        results: dict[tuple[str, str], dict[str, object]] = {}
-        for value_index, value_id in enumerate(value_ids):
-            values = np.asarray(panel[value_index][:, dates], dtype=float)
-            for label_index, label in enumerate(config.labels):
-                results[(value_id, label)] = fast_rank_ic(
-                    values,
-                    np.asarray(labels[label_index][:, dates], dtype=float),
-                    min_cross_section=config.min_cross_section,
-                )
-                on_score()
-        return results
-
-    def _score_combinations(
-        self,
-        panel: np.memmap,
-        labels: np.ndarray,
-        config: SwingIndicatorConfig,
-        value_ids: tuple[str, ...],
-        train_metrics: dict[tuple[str, str], dict[str, object]],
-        train_dates: slice,
-        validation_dates: slice,
-        holdout_dates: slice,
-        tradeable_labels: tuple[str, ...],
-        fast_score_weight: float,
-        pair_score_weight: float,
-        permutation_score_weight: float,
-        on_score: ScoreProgressCallback,
-    ) -> tuple[list[dict[str, object]], dict[str, object], list[IndicatorScore]]:
-        """Search a bounded pair pool; validation ranks, holdout only evaluates."""
-
-        catalog = default_indicator_catalog()
-        value_index = {value_id: index for index, value_id in enumerate(value_ids)}
-        label_index: dict[str, int] = {label: index for index, label in enumerate(config.labels)}
-        candidates: list[dict[str, object]] = []
-        holdout_scores: list[IndicatorScore] = []
-        counts: dict[str, object] = {}
-
-        for label in tradeable_labels:
-            components = [
-                (value_id, metric)
-                for value_id in value_ids
-                if (metric := train_metrics.get((value_id, label))) is not None
-                and _metric_number(metric, "ic_days") >= MIN_IC_DAYS
-                and _has_finite_metric(metric, "ic_mean")
-            ]
-            components.sort(
-                key=lambda item: (
-                    -_metric_number(item[1], "ic_mean"),
-                    -abs(_metric_number(item[1], "icir")),
-                )
-            )
-            selected = components[:PAIR_COMPONENT_LIMIT]
-            selected_ids = [value_id for value_id, _ in selected]
-            label_counts: dict[str, object] = {
-                "selected_components": selected_ids,
-                "generated": 0,
-                "validation_eligible": 0,
-                "holdout_evaluated": 0,
-            }
-            counts[label] = label_counts
-            if len(selected_ids) < 2:
-                continue
-
-            # Rank-normalise just the bounded training-selected pool. Keeping
-            # these float32 panels avoids materialising every possible pair.
-            ranks: dict[str, np.ndarray] = {}
-            for value_id in selected_ids:
-                ranks[value_id] = percentile_rank_panel(
-                    np.asarray(panel[value_index[value_id]], dtype=float)
-                )
-                if on_score is not None:
-                    on_score(fast_score_weight, "正在归一化训练组件")
-            label_values = np.asarray(labels[label_index[label]], dtype=float)
-            label_candidates: list[dict[str, object]] = []
-            generated_count = 0
-            eligible_count = 0
-
-            def add_candidate(left_id: str, right_id: str, operation: str) -> None:
-                nonlocal generated_count, eligible_count
-                feature = combine_rank_panels(ranks[left_id], ranks[right_id], operation)
-                train_metric = fast_rank_ic(
-                    feature[:, train_dates],
-                    label_values[:, train_dates],
-                    min_cross_section=config.min_cross_section,
-                )
-                validation_metric = fast_rank_ic(
-                    feature[:, validation_dates],
-                    label_values[:, validation_dates],
-                    min_cross_section=config.min_cross_section,
-                )
-                if (
-                    operation == "rank_ratio"
-                    and _metric_number(validation_metric, "signed_ic_mean") < 0
-                ):
-                    left_id, right_id = right_id, left_id
-                    train_metric = _reverse_fast_metric_direction(train_metric)
-                    validation_metric = _reverse_fast_metric_direction(validation_metric)
-                candidate_id = f"pair:{operation}:{left_id}:{right_id}"
-                left_name = display_name_for(left_id, catalog)
-                right_name = display_name_for(right_id, catalog)
-                expression = _pair_expression(left_name, right_name, operation)
-                if _metric_number(validation_metric, "ic_days") >= MIN_IC_DAYS:
-                    eligible_count += 1
-                    label_candidates.append(
-                        {
-                            "candidate_id": candidate_id,
-                            "left_value_id": left_id,
-                            "left_display_name": left_name,
-                            "right_value_id": right_id,
-                            "right_display_name": right_name,
-                            "operation": operation,
-                            "operation_display_name": PAIR_OPERATION_NAMES[operation],
-                            "expression": expression,
-                            "label": label,
-                            "train": train_metric,
-                            "validation": validation_metric,
-                            "training_validation_direction_stable": _directions_match(
-                                train_metric, validation_metric
-                            ),
-                            "holdout": None,
-                            "direction_stable": None,
-                        }
-                    )
-                generated_count += 1
-                if on_score is not None:
-                    on_score(pair_score_weight, "正在验证段筛选双指标组合")
-
-            for left_position, left_id in enumerate(selected_ids):
-                for right_id in selected_ids[left_position + 1 :]:
-                    for operation in ("rank_gap", "rank_ratio", "cross_up", "cross_down"):
-                        add_candidate(left_id, right_id, operation)
-
-            label_candidates.sort(
-                key=lambda item: (
-                    not bool(item["training_validation_direction_stable"]),
-                    *_fast_metric_rank_key(item["validation"]),
-                )
-            )
-            label_counts["generated"] = generated_count
-            label_counts["validation_eligible"] = eligible_count
-            finalists = label_candidates[:HOLDOUT_FINALIST_LIMIT_PER_LABEL]
-            for rank, candidate in enumerate(finalists, start=1):
-                candidate["validation_rank"] = rank
-                left_id = str(candidate["left_value_id"])
-                right_id = str(candidate["right_value_id"])
-                operation = str(candidate["operation"])
-                feature = combine_rank_panels(ranks[left_id], ranks[right_id], operation)
-                score = score_indicator(
-                    np.asarray(feature[:, holdout_dates], dtype=float),
-                    np.asarray(label_values[:, holdout_dates], dtype=float),
-                    value_id=str(candidate["candidate_id"]),
-                    display_name=str(candidate["expression"]),
-                    label=label,
-                    min_cross_section=config.min_cross_section,
-                    block_size=config.block_size,
-                    permutations=config.permutations,
-                    seed=DEFAULT_SEED,
-                    alpha=config.alpha,
-                )
-                holdout_scores.append(score)
-                label_counts["holdout_evaluated"] = len(finalists)
-                if on_score is not None:
-                    on_score(permutation_score_weight, "正在留出段复核双指标候选")
-                candidates.append(candidate)
-
-        return candidates, counts, holdout_scores
-
-    def _score_panel(
-        self,
-        panel: np.memmap,
-        labels: np.ndarray,
-        config: SwingIndicatorConfig,
-        value_ids: tuple[str, ...],
-        dates: slice,
-        progress_callback: ScoreProgressCallback = None,
-    ) -> list[IndicatorScore]:
-        catalog = default_indicator_catalog()
-        scores: list[IndicatorScore] = []
-        done = 0
-        for value_index, value_id in enumerate(value_ids):
-            matrix = np.asarray(panel[value_index][:, dates], dtype=float)
-            for label_index, label in enumerate(config.labels):
-                scores.append(
-                    score_indicator(
-                        matrix,
-                        np.asarray(labels[label_index][:, dates], dtype=float),
-                        value_id=value_id,
-                        display_name=display_name_for(value_id, catalog),
-                        label=label,
-                        min_cross_section=config.min_cross_section,
-                        block_size=config.block_size,
-                        permutations=config.permutations,
-                        seed=DEFAULT_SEED,
-                        alpha=config.alpha,
-                    )
-                )
-                done += 1
-                if progress_callback is not None:
-                    progress_callback(float(done), "正在验证段逐日打分")
-        return scores
-
     def _list_refs(self, config: SwingOverviewConfig | SwingIndicatorConfig) -> list[StockRef]:
         refs = self._adapter.list_stock_refs(
             config.vipdoc_path,
@@ -918,338 +674,3 @@ class SwingResearchService:
                 accumulator.add(segments)
             else:
                 accumulator.add([item for item in segments if keep_values[item.start_index]])
-
-
-def _study_reason(scores: list[IndicatorScore], significant: int) -> str | None:
-    """Say what the board means, including when it means less than it looks."""
-
-    if not significant:
-        if not scores:
-            return "没有可用于评估的指标样本"
-        return "没有任何指标在多重检验校正后仍然显著，建议放宽区间或改用更大的波段阈值再试"
-    if significant * 2 <= len(scores):
-        return None
-    # Twenty technical outputs are not twenty independent hypotheses: they are
-    # variations on momentum, mean reversion and volatility, so a board full of
-    # hits usually means one signal wearing twenty hats. Saying so is cheaper
-    # than letting the user find out later, in a backtest that looks great.
-    return (
-        f"{len(scores)} 项检验里有 {significant} 项显著，但这些指标彼此高度相关，"
-        "很可能只是同一类信号（超跌反弹或动量延续）的不同写法；"
-        "请以信息系数最高、信息比率最稳的一两个为准，不要叠加使用"
-    )
-
-
-def _metric_number(metric: Mapping[str, object], key: str, *, default: float = 0.0) -> float:
-    value = metric.get(key)
-    if isinstance(value, (int, float)) and np.isfinite(value):
-        return float(value)
-    return default
-
-
-def _has_finite_metric(metric: Mapping[str, object], key: str) -> bool:
-    value = metric.get(key)
-    return isinstance(value, (int, float)) and bool(np.isfinite(value))
-
-
-def _rank_validation_scores(scores: Iterable[IndicatorScore]) -> list[IndicatorScore]:
-    """Order singles using only the validation split."""
-
-    return sorted(
-        scores,
-        key=lambda item: (
-            not item.significant,
-            -item.ic_mean if np.isfinite(item.ic_mean) else float("inf"),
-            -abs(item.icir) if item.icir is not None else 0.0,
-        ),
-    )
-
-
-def _rank_single_comparison_candidates(
-    scores: Iterable[IndicatorScore],
-    train_metrics: Mapping[tuple[str, str], dict[str, object]],
-) -> list[IndicatorScore]:
-    """Choose holdout finalists with the same rule used by the mixed board."""
-
-    return sorted(
-        scores,
-        key=lambda score: _comparison_rank_key(
-            train_metrics.get((score.value_id, score.label)), score
-        ),
-    )
-
-
-def _comparison_rank_key(train: object, validation: object) -> tuple[bool, float, float]:
-    validation_key = _fast_metric_rank_key(validation)
-    return (not _directions_match(train, validation), *validation_key)
-
-
-def _build_comparison_board(
-    tradeable_labels: tuple[str, ...],
-    single_finalists_by_label: Mapping[str, list[IndicatorScore]],
-    combination_scores: list[dict[str, object]],
-    train_metrics: Mapping[tuple[str, str], dict[str, object]],
-    holdout_by_key: Mapping[tuple[str, str], IndicatorScore],
-) -> list[dict[str, object]]:
-    """Build same-label single/pair rankings using validation only."""
-
-    board: list[dict[str, object]] = []
-    for label in tradeable_labels:
-        candidates: list[dict[str, object]] = []
-        for score in single_finalists_by_label.get(label, []):
-            train = train_metrics.get((score.value_id, label))
-            holdout = holdout_by_key.get((score.value_id, label))
-            candidates.append(
-                {
-                    "candidate_id": f"single:{score.value_id}",
-                    "candidate_type": "single",
-                    "display_name": score.display_name,
-                    "expression": score.display_name,
-                    "value_ids": [score.value_id],
-                    "label": label,
-                    "train": train,
-                    "validation": _score_metrics(score),
-                    "validation_q": score.qvalue,
-                    "holdout": _score_metrics(holdout),
-                    "holdout_q": holdout.qvalue if holdout is not None else None,
-                    "training_validation_direction_stable": _directions_match(train, score),
-                    "direction_stable": _direction_stable(train, score, holdout),
-                }
-            )
-
-        for combination in combination_scores:
-            if combination.get("label") != label:
-                continue
-            candidate_id = str(combination["candidate_id"])
-            holdout = holdout_by_key.get((candidate_id, label))
-            candidates.append(
-                {
-                    "candidate_id": candidate_id,
-                    "candidate_type": "pair",
-                    "display_name": str(combination["expression"]),
-                    "expression": str(combination["expression"]),
-                    "value_ids": [
-                        str(combination["left_value_id"]),
-                        str(combination["right_value_id"]),
-                    ],
-                    "label": label,
-                    "train": combination["train"],
-                    "validation": combination["validation"],
-                    "validation_q": None,
-                    "holdout": _score_metrics(holdout),
-                    "holdout_q": holdout.qvalue if holdout is not None else None,
-                    "training_validation_direction_stable": bool(
-                        combination["training_validation_direction_stable"]
-                    ),
-                    "direction_stable": _direction_stable(
-                        combination["train"], combination["validation"], holdout
-                    ),
-                }
-            )
-
-        candidates.sort(
-            key=lambda item: (
-                not bool(item["training_validation_direction_stable"]),
-                *_fast_metric_rank_key(item["validation"]),
-            )
-        )
-        for rank, candidate in enumerate(candidates, start=1):
-            candidate["comparison_rank"] = rank
-            board.append(candidate)
-    return board
-
-
-def _reverse_fast_metric_direction(metric: Mapping[str, object]) -> dict[str, object]:
-    """Flip the sign of a rank metric for the reciprocal ratio orientation."""
-
-    reversed_metric = dict(metric)
-    signed = metric.get("signed_ic_mean")
-    if isinstance(signed, (int, float)) and np.isfinite(signed):
-        reversed_metric["signed_ic_mean"] = -float(signed)
-    order = metric.get("order")
-    if order == "high":
-        reversed_metric["order"] = "low"
-    elif order == "low":
-        reversed_metric["order"] = "high"
-    return reversed_metric
-
-
-def _fast_metric_rank_key(metric: object) -> tuple[float, float]:
-    if isinstance(metric, IndicatorScore):
-        ic = metric.ic_mean if np.isfinite(metric.ic_mean) else float("nan")
-        icir = metric.icir if metric.icir is not None else 0.0
-        return (-ic if np.isfinite(ic) else float("inf"), -abs(icir))
-    if not isinstance(metric, Mapping):
-        return (float("inf"), float("inf"))
-    return (
-        -_metric_number(metric, "ic_mean", default=float("inf")),
-        -abs(_metric_number(metric, "icir")),
-    )
-
-
-def _signed_direction(metric: object) -> int | None:
-    if isinstance(metric, IndicatorScore):
-        if not np.isfinite(metric.ic_mean) or metric.ic_mean < _STABLE_DIRECTION_MIN_IC:
-            return None
-        return 1 if metric.order == "high" else -1
-    if not isinstance(metric, Mapping):
-        return None
-    signed_ic = _metric_number(metric, "signed_ic_mean", default=float("nan"))
-    if not np.isfinite(signed_ic) or abs(signed_ic) < _STABLE_DIRECTION_MIN_IC:
-        return None
-    return 1 if signed_ic > 0 else -1
-
-
-def _directions_match(first: object, second: object) -> bool:
-    first_direction = _signed_direction(first)
-    second_direction = _signed_direction(second)
-    return first_direction is not None and first_direction == second_direction
-
-
-def _score_metrics(score: IndicatorScore | None) -> dict[str, object] | None:
-    if score is None:
-        return None
-    sign = 1.0 if score.order == "high" else -1.0
-    return {
-        "ic_mean": score.ic_mean if np.isfinite(score.ic_mean) else None,
-        "signed_ic_mean": sign * score.ic_mean if np.isfinite(score.ic_mean) else None,
-        "icir": score.icir,
-        "ic_days": score.ic_days,
-        "order": score.order,
-        "pvalue": score.pvalue,
-        "qvalue": score.qvalue,
-        "significant": score.significant,
-        "ic_threshold": score.ic_threshold,
-        "top_lift": score.top_lift,
-        "threshold_hint": score.threshold_hint,
-        "note": score.note,
-    }
-
-
-def _direction_stable(
-    train: object,
-    validation: object,
-    holdout: IndicatorScore | None,
-) -> bool | None:
-    train_direction = _signed_direction(train)
-    validation_direction = _signed_direction(validation)
-    holdout_direction = _signed_direction(holdout)
-    if None in (train_direction, validation_direction, holdout_direction):
-        return None
-    directions = [train_direction, validation_direction, holdout_direction]
-    return len(set(directions)) == 1
-
-
-def _pair_expression(left: str, right: str, operation: str) -> str:
-    if operation == "rank_gap":
-        return f"{left} 分位 − {right} 分位"
-    if operation == "rank_ratio":
-        return f"({left} 分位 + 0.02) ÷ ({right} 分位 + 0.02)"
-    crossing = "上穿" if operation == "cross_up" else "下穿"
-    return f"{left} 分位 {crossing} {right} 分位"
-
-
-def _write_stock(
-    group: pd.DataFrame,
-    config: SwingIndicatorConfig,
-    groups: dict[str, list[tuple[int, str]]],
-    column_count: int,
-    calendar_index: pd.DatetimeIndex,
-    start_timestamp: pd.Timestamp | None,
-    end_timestamp: pd.Timestamp | None,
-    panel: np.memmap,
-    labels: np.ndarray,
-    row: int,
-    actions: Sequence[CorporateAction] = (),
-) -> bool:
-    """Write one stock's indicator rows and swing labels into the panel.
-
-    Each formula is evaluated once per stock and its requested outputs are
-    scattered into their own panel columns. A formula that cannot produce
-    values for this stock (too few bars, or a denominator it refuses to
-    divide by) leaves those columns NaN rather than aborting the row: the
-    study scores each column independently, and one silent formula should not
-    cost the stock its swing labels.
-    """
-
-    if len(group) < 2:
-        return False
-    timestamps = pd.DatetimeIndex(pd.to_datetime(group["date"]))
-    keep = np.ones(len(group), dtype=bool)
-    if start_timestamp is not None:
-        keep &= timestamps >= start_timestamp
-    if end_timestamp is not None:
-        keep &= timestamps <= end_timestamp
-    kept = np.nonzero(keep)[0]
-    if kept.size == 0:
-        return False
-
-    # 指标按除权校正后的价格算：除权日的 raw 跳空是价格序列里的假断崖，拿它算
-    # 动量类指标会把那天当成暴跌或暴涨。波段切分（``split_swings``）仍然用 raw ——
-    # 它的 ATR 阈值要和同一份价格序列同单位，混用会让波段边界整体偏移。
-    metric_group = mark_adjusted(group, actions) if actions else group
-    values = np.full((len(group), column_count), np.nan, dtype=float)
-    for formula_id, items in groups.items():
-        result = FORMULA_REGISTRY.formula(formula_id).calculate(metric_group)
-        for index, name in items:
-            array = np.asarray(result.values.get(name), dtype=float)
-            if array.shape == (len(group),):
-                values[:, index] = array
-    segments = split_swings(
-        group,
-        reversal_multiple=config.reversal_multiple,
-        atr_window=config.atr_window,
-        include_pending=False,
-        atr=atr_percent(group, window=config.atr_window),
-    )
-    targets = bar_labels(group, segments, min_bars=config.min_bars, horizon=config.horizon)
-
-    positions = calendar_index.get_indexer(timestamps[keep])
-    valid = positions >= 0
-    if not valid.any():
-        return False
-    columns = positions[valid]
-    source = kept[valid]
-    panel[:, row, columns] = values[source, :].T
-    for index, label in enumerate(config.labels):
-        labels[index, row, columns] = targets[label][source]
-    return bool(np.isfinite(panel[:, row, columns]).any())
-
-
-def _empty_study_payload(
-    config: SwingIndicatorConfig,
-    value_ids: tuple[str, ...],
-    *,
-    stock_count: int,
-) -> dict[str, object]:
-    return {
-        "stock_count": stock_count,
-        "scanned_stocks": 0,
-        "reversal_multiple": config.reversal_multiple,
-        "min_bars": config.min_bars,
-        "atr_window": config.atr_window,
-        "horizon": config.horizon,
-        "permutations": config.permutations,
-        "block_size": config.block_size,
-        "alpha": config.alpha,
-        "value_count": len(value_ids),
-        "labels": [
-            {"id": label, "display_name": LABEL_DISPLAY_NAMES[label]} for label in config.labels
-        ],
-        "date_range": {"start": None, "end": None, "days": 0},
-        "split_metadata": None,
-        "scores": [],
-        "comparison_candidates": [],
-        "comparison_summary": None,
-        "combination_scores": [],
-        "combination_summary": None,
-        "significant_count": 0,
-        "reason": None,
-    }
-
-
-def _years_between(first: pd.Timestamp | None, last: pd.Timestamp | None) -> float | None:
-    if first is None or last is None or pd.isna(first) or pd.isna(last):
-        return None
-    days = (last - first).days
-    return days / 365.25 if days > 0 else None

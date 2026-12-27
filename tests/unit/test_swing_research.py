@@ -20,7 +20,7 @@ from aquest.swing_research import (
     atr_percent,
     split_swings,
 )
-from aquest.swing_research import service as swing_service
+from aquest.swing_research import swing_panel as swing_service
 
 
 def _path(returns: Sequence[float], start_price: float = 10.0) -> list[float]:
