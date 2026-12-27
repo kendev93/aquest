@@ -13,7 +13,7 @@ from aquest.portfolio_backtest.models import (
     PortfolioUniverse,
 )
 from aquest.screening.models import ScreenCondition
-from aquest.strategy_discovery.catalog import default_indicator_catalog
+from aquest.strategy_discovery.catalog import IndicatorCatalog, default_indicator_catalog
 from aquest.strategy_discovery.models import DiscoveryRequest
 from aquest.strategy_fitness.models import StrategyFitnessConfig
 
@@ -26,6 +26,76 @@ from ._shared import (
 )
 from .portfolio import PortfolioBacktestRequest
 from .screening import ScreenConditionRequest
+
+
+def _canonical_conditions(
+    conditions: list[ScreenConditionRequest],
+    field_name: str,
+    catalog: IndicatorCatalog,
+    allowed_values: set[str],
+) -> tuple[ScreenCondition, ...]:
+    """把请求条件规范化并校验引用的指标是否受支持。"""
+
+    result: list[ScreenCondition] = []
+    for condition in conditions:
+        left_value = catalog.canonical_id(condition.left_value)
+        right_value = (
+            catalog.canonical_id(condition.right_value)
+            if condition.right_value is not None
+            else None
+        )
+        referenced = [left_value, right_value] if right_value is not None else [left_value]
+        invalid = [value for value in referenced if value not in allowed_values]
+        if invalid:
+            raise ValueError(f"{field_name} 使用了不支持的指标: {', '.join(invalid)}")
+        result.append(
+            ScreenCondition(
+                left_value=left_value,
+                operator=condition.operator,
+                right_value=right_value,
+                right_constant=condition.right_constant,
+            )
+        )
+    return tuple(result)
+
+
+def _resolve_discovery_window(
+    start_date: date | None,
+    end_date: date | None,
+    default_start: date | str | None,
+    default_end: date | str | None,
+) -> tuple[date, date]:
+    """解析策略实验起止日期并校验最小天数。"""
+
+    resolved_start = start_date or coerce_date(default_start)
+    resolved_end = end_date or coerce_date(default_end)
+    if resolved_start is None or resolved_end is None:
+        raise ValueError("本地行情数据库没有已完成日线，请先在“本地行情”页面导入日线数据")
+    if resolved_start > resolved_end:
+        raise ValueError("策略实验开始日期不能晚于结束日期")
+    if (resolved_end - resolved_start).days < 2:
+        raise ValueError("策略实验时间范围至少需要 3 天")
+    return resolved_start, resolved_end
+
+
+def _discovery_split_windows(start: date, end: date) -> dict[str, dict[str, str]]:
+    """按 60/20/20 比例切分搜索、验证与留出窗口。"""
+
+    total_days = (end - start).days + 1
+    search_days = max(1, int(total_days * 0.6))
+    validation_days = max(1, int(total_days * 0.2))
+    search_end = start + timedelta(days=search_days - 1)
+    validation_start = search_end + timedelta(days=1)
+    validation_end = validation_start + timedelta(days=validation_days - 1)
+    holdout_start = validation_end + timedelta(days=1)
+    return {
+        "search": {"start_date": start.isoformat(), "end_date": search_end.isoformat()},
+        "validation": {
+            "start_date": validation_start.isoformat(),
+            "end_date": validation_end.isoformat(),
+        },
+        "holdout": {"start_date": holdout_start.isoformat(), "end_date": end.isoformat()},
+    }
 
 
 class StrategyDiscoveryRequest(BaseModel):
@@ -83,13 +153,38 @@ class StrategyDiscoveryRequest(BaseModel):
                 raise ValueError("策略实验时间范围至少需要 3 天")
         return self
 
+    def _discovery_base_config(self, start: date, end: date) -> dict[str, object]:
+        """组装传递给 DiscoveryRequest 的基础组合配置。"""
+
+        return {
+            "vipdoc_path": self.vipdoc_path,
+            "universe": self.universe,
+            "universe_file": self.universe_file,
+            "instrument_types": list(self.instrument_types or ()),
+            "boards": list(self.boards or ()),
+            "date_mode": (
+                "custom"
+                if self.start_date is not None or self.end_date is not None
+                else self.date_mode
+            ),
+            "start_date": start.isoformat(),
+            "end_date": end.isoformat(),
+            "max_positions": self.max_positions,
+            "initial_cash": self.initial_cash,
+            "commission": self.commission,
+            "min_commission": self.min_commission,
+            "stamp_tax": self.stamp_tax,
+            "slippage": self.slippage,
+            "execution": self.execution,
+            "max_hold_days": self.max_hold_days,
+        }
+
     def to_discovery_request(
         self,
         *,
         default_start: date | str | None = None,
         default_end: date | str | None = None,
     ) -> DiscoveryRequest:
-
         catalog = default_indicator_catalog()
         # Condition operands span every numeric output, not just the rankable
         # ones. Rankability is a cross-stock sorting concern: prices and moving
@@ -97,90 +192,19 @@ class StrategyDiscoveryRequest(BaseModel):
         # never become ranking features. Using rankable_ids here wrongly
         # rejected price-based conditions.
         allowed_values = set(catalog.numeric_ids)
-
-        def canonical_conditions(
-            conditions: list[ScreenConditionRequest], field_name: str
-        ) -> tuple[ScreenCondition, ...]:
-            result: list[ScreenCondition] = []
-            for condition in conditions:
-                left_value = catalog.canonical_id(condition.left_value)
-                right_value = (
-                    catalog.canonical_id(condition.right_value)
-                    if condition.right_value is not None
-                    else None
-                )
-                referenced = [left_value, right_value] if right_value is not None else [left_value]
-                invalid = [value for value in referenced if value not in allowed_values]
-                if invalid:
-                    raise ValueError(f"{field_name} 使用了不支持的指标: {', '.join(invalid)}")
-                result.append(
-                    ScreenCondition(
-                        left_value=left_value,
-                        operator=condition.operator,
-                        right_value=right_value,
-                        right_constant=condition.right_constant,
-                    )
-                )
-            return tuple(result)
-
-        required_buy_conditions = canonical_conditions(self.required_buy_conditions, "必选买入条件")
-        required_sell_conditions = canonical_conditions(
-            self.required_sell_conditions, "必选卖出条件"
+        required_buy_conditions = _canonical_conditions(
+            self.required_buy_conditions, "必选买入条件", catalog, allowed_values
         )
-        resolved_start = self.start_date or coerce_date(default_start)
-        resolved_end = self.end_date or coerce_date(default_end)
-        if resolved_start is None or resolved_end is None:
-            raise ValueError("本地行情数据库没有已完成日线，请先在“本地行情”页面导入日线数据")
-        if resolved_start > resolved_end:
-            raise ValueError("策略实验开始日期不能晚于结束日期")
-        if (resolved_end - resolved_start).days < 2:
-            raise ValueError("策略实验时间范围至少需要 3 天")
-
-        total_days = (resolved_end - resolved_start).days + 1
-        search_days = max(1, int(total_days * 0.6))
-        validation_days = max(1, int(total_days * 0.2))
-        search_end = resolved_start + timedelta(days=search_days - 1)
-        validation_start = search_end + timedelta(days=1)
-        validation_end = validation_start + timedelta(days=validation_days - 1)
-        holdout_start = validation_end + timedelta(days=1)
+        required_sell_conditions = _canonical_conditions(
+            self.required_sell_conditions, "必选卖出条件", catalog, allowed_values
+        )
+        resolved_start, resolved_end = _resolve_discovery_window(
+            self.start_date, self.end_date, default_start, default_end
+        )
         seed = self.seed if self.seed is not None else secrets.randbits(32)
         return DiscoveryRequest(
-            base_config={
-                "vipdoc_path": self.vipdoc_path,
-                "universe": self.universe,
-                "universe_file": self.universe_file,
-                "instrument_types": list(self.instrument_types or ()),
-                "boards": list(self.boards or ()),
-                "date_mode": (
-                    "custom"
-                    if self.start_date is not None or self.end_date is not None
-                    else self.date_mode
-                ),
-                "start_date": resolved_start.isoformat(),
-                "end_date": resolved_end.isoformat(),
-                "max_positions": self.max_positions,
-                "initial_cash": self.initial_cash,
-                "commission": self.commission,
-                "min_commission": self.min_commission,
-                "stamp_tax": self.stamp_tax,
-                "slippage": self.slippage,
-                "execution": self.execution,
-                "max_hold_days": self.max_hold_days,
-            },
-            splits={
-                "search": {
-                    "start_date": resolved_start.isoformat(),
-                    "end_date": search_end.isoformat(),
-                },
-                "validation": {
-                    "start_date": validation_start.isoformat(),
-                    "end_date": validation_end.isoformat(),
-                },
-                "holdout": {
-                    "start_date": holdout_start.isoformat(),
-                    "end_date": resolved_end.isoformat(),
-                },
-            },
+            base_config=self._discovery_base_config(resolved_start, resolved_end),
+            splits=_discovery_split_windows(resolved_start, resolved_end),
             indicator_ids=tuple(catalog.rankable_ids),
             signal_ids=tuple(catalog.signal_ids),
             required_buy_conditions=required_buy_conditions,

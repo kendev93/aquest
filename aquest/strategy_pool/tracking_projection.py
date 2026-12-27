@@ -3,13 +3,91 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import date
 from typing import Any
 
 from aquest.market_data.risk_warning import is_risk_warning_name
 
 from .quality import fresh_quality_inputs, weak_strategy_reasons
+
+
+def _tracking_buy_allowed(
+    row: Mapping[str, Any],
+    summary: Mapping[str, Any],
+    *,
+    fresh: bool,
+    weak_reasons: Sequence[str],
+    exclude_st: bool,
+) -> bool:
+    """买入信号需同时满足新鲜度、规则、阻断、质量与 ST 过滤。"""
+
+    return (
+        fresh
+        and summary["signal_buy"]
+        and not summary.get("buy_blocked_reason")
+        and not weak_reasons
+        and not (exclude_st and is_risk_warning_name(row["name"]))
+    )
+
+
+def _project_buy_signal(
+    row: Mapping[str, Any],
+    summary: Mapping[str, Any],
+    candidate: Mapping[str, Any],
+) -> dict[str, Any]:
+    """组装买入信号行：叠加全区间指标、上线后收益与持仓收益。"""
+
+    # 信号榜按全区间指标排序，与上线后收益榜的窗口不同。
+    full_period = summary.get("full_period")
+    if not isinstance(full_period, Mapping):
+        metrics = candidate.get("metrics") or {}
+        full_period = metrics.get("full_period") or {}
+    post_return = summary.get("post_launch_return")
+    if summary.get("has_post_launch_data") is False:
+        post_return = None
+    benchmark = summary.get("post_launch_benchmark_return")
+    held: Mapping[str, Any] = next(iter(summary["holding"]), {})
+    return {
+        **row,
+        "signal_type": "buy",
+        "postLaunchReturn": post_return,
+        "benchmark": benchmark,
+        "excess": post_return - benchmark
+        if isinstance(post_return, (int, float)) and isinstance(benchmark, (int, float))
+        else None,
+        "holdingReturn": held.get("unrealized_pnl_pct"),
+        "createdReturn": summary.get("created_return"),
+        "days": summary.get("post_launch_days"),
+        **{
+            key: full_period.get(key)
+            for key in ("annual_return", "sharpe", "win_rate", "payoff_ratio")
+        },
+    }
+
+
+def _project_holding(
+    h: Mapping[str, Any],
+    summary: Mapping[str, Any],
+    *,
+    fresh: bool,
+) -> dict[str, Any]:
+    """组装持仓行并按新鲜度标记状态、映射未实现盈亏字段。"""
+
+    holding = {**h, "status": "held"}
+    # 没参与本批回放的版本，快照可能停在更早的交易日（停牌、数据延迟、
+    # 当日失败）。直接丢弃会让模型组合在增量作业里几乎变空，所以保留但
+    # 标出来：前端不该把「昨天已平仓」当成当日持仓。风险退出信号走的是
+    # 另一条路（下面 ``if fresh``），两处口径至此一致。
+    if not fresh:
+        holding["status"] = "held_stale"
+        holding["as_of_date"] = summary["as_of_date"]
+    # account_summary 已补算 unrealized_pnl_pct，这里映射为前端读取的
+    # holding_return_pct（与信号扫描路径 service._scan_signals 口径一致）
+    pnl = h.get("unrealized_pnl_pct")
+    if isinstance(pnl, (int, float)) and math.isfinite(pnl):
+        holding["holding_return_pct"] = float(pnl)
+    return holding
 
 
 def project_tracking_result(
@@ -54,12 +132,8 @@ def project_tracking_result(
         research_end=research_ends.get(symbol_key),
     )
     weak_reasons = weak_strategy_reasons(weak_metrics, weak_benchmark)
-    buy = (
-        fresh
-        and summary["signal_buy"]
-        and not summary.get("buy_blocked_reason")
-        and not weak_reasons
-        and not (exclude_st and is_risk_warning_name(row["name"]))
+    buy = _tracking_buy_allowed(
+        row, summary, fresh=fresh, weak_reasons=weak_reasons, exclude_st=exclude_st
     )
     sell = fresh and summary["signal_sell"] and not weak_reasons
     # 状态列同样只认可执行的买入：被冷却期挡掉的行退回 held/flat，不再标 buy。
@@ -72,54 +146,14 @@ def project_tracking_result(
     )
     result["states"].append(row)
     if buy:
-        # 信号榜按全区间指标排序，与上线后收益榜的窗口不同。
-        full_period = summary.get("full_period")
-        if not isinstance(full_period, Mapping):
-            metrics = v["candidate"].get("metrics") or {}
-            full_period = metrics.get("full_period") or {}
-        post_return = summary.get("post_launch_return")
-        if summary.get("has_post_launch_data") is False:
-            post_return = None
-        benchmark = summary.get("post_launch_benchmark_return")
-        held: Mapping[str, Any] = next(iter(summary["holding"]), {})
-        result["buy_signals"].append(
-            {
-                **row,
-                "signal_type": "buy",
-                "postLaunchReturn": post_return,
-                "benchmark": benchmark,
-                "excess": post_return - benchmark
-                if isinstance(post_return, (int, float)) and isinstance(benchmark, (int, float))
-                else None,
-                "holdingReturn": held.get("unrealized_pnl_pct"),
-                "createdReturn": summary.get("created_return"),
-                "days": summary.get("post_launch_days"),
-                **{
-                    key: full_period.get(key)
-                    for key in ("annual_return", "sharpe", "win_rate", "payoff_ratio")
-                },
-            }
-        )
+        result["buy_signals"].append(_project_buy_signal(row, summary, v["candidate"]))
     if sell:
         result["sell_signals"].append({**row, "signal_type": "sell"})
     for h in summary["holding"]:
         if weak_reasons:
             # 弱策略的持仓行同样隐藏（三个列表口径一致，2026-10-09 用户决策）。
             continue
-        holding = {**h, "status": "held"}
-        # 没参与本批回放的版本，快照可能停在更早的交易日（停牌、数据延迟、
-        # 当日失败）。直接丢弃会让模型组合在增量作业里几乎变空，所以保留但
-        # 标出来：前端不该把「昨天已平仓」当成当日持仓。风险退出信号走的是
-        # 另一条路（下面 ``if fresh``），两处口径至此一致。
-        if not fresh:
-            holding["status"] = "held_stale"
-            holding["as_of_date"] = summary["as_of_date"]
-        # account_summary 已补算 unrealized_pnl_pct，这里映射为前端读取的
-        # holding_return_pct（与信号扫描路径 service._scan_signals 口径一致）
-        pnl = h.get("unrealized_pnl_pct")
-        if isinstance(pnl, (int, float)) and math.isfinite(pnl):
-            holding["holding_return_pct"] = float(pnl)
-        result["model_portfolio"]["holdings"].append(holding)
+        result["model_portfolio"]["holdings"].append(_project_holding(h, summary, fresh=fresh))
     if fresh:
         result["model_portfolio"]["risk_exit_signals"].extend(
             t

@@ -170,6 +170,61 @@ def _append_filter(
     parameters.extend(selected)
 
 
+_REFRESH_INSTRUMENTS_BATCH_SQL = """
+    INSERT INTO instruments (
+        market, code, name, instrument_type, board, source_path, first_date, last_date,
+        bar_count, source_state, last_provider, updated_at
+    )
+    SELECT meta.market, meta.code, meta.name, meta.instrument_type, meta.board,
+           meta.source_path, agg.first_date, agg.last_date, agg.bar_count,
+           meta.source_state, meta.provider, meta.updated_at
+    FROM (VALUES {values})
+         AS meta(market, code, name, instrument_type, board, source_path, provider,
+                 source_state, updated_at)
+    JOIN (
+        SELECT bars.market, bars.code, MIN(bars.trade_date) AS first_date,
+               MAX(bars.trade_date) AS last_date, COUNT(*) AS bar_count
+        FROM daily_bars AS bars
+        JOIN (VALUES {keys}) AS wanted(market, code)
+          ON bars.market = wanted.market AND bars.code = wanted.code
+        WHERE bars.price_basis = ?
+        GROUP BY bars.market, bars.code
+    ) AS agg
+      ON agg.market = meta.market AND agg.code = meta.code
+    ON CONFLICT (market, code) DO UPDATE SET
+        name = COALESCE(excluded.name, instruments.name),
+        instrument_type = excluded.instrument_type,
+        board = excluded.board,
+        source_path = COALESCE(excluded.source_path, instruments.source_path),
+        first_date = excluded.first_date,
+        last_date = excluded.last_date,
+        bar_count = excluded.bar_count,
+        source_state = excluded.source_state,
+        last_provider = COALESCE(excluded.last_provider, instruments.last_provider),
+        updated_at = CASE
+            WHEN instruments.name IS DISTINCT FROM
+                     COALESCE(excluded.name, instruments.name)
+              OR instruments.instrument_type IS DISTINCT FROM excluded.instrument_type
+              OR instruments.board IS DISTINCT FROM excluded.board
+              OR (excluded.source_path IS NOT NULL AND
+                  instruments.source_path IS DISTINCT FROM excluded.source_path)
+              OR instruments.first_date IS DISTINCT FROM excluded.first_date
+              OR instruments.last_date IS DISTINCT FROM excluded.last_date
+              OR instruments.bar_count IS DISTINCT FROM excluded.bar_count
+              OR instruments.source_state IS DISTINCT FROM excluded.source_state
+              OR (excluded.last_provider IS NOT NULL AND
+                  instruments.last_provider IS DISTINCT FROM excluded.last_provider)
+            THEN excluded.updated_at
+            ELSE instruments.updated_at
+        END
+    """
+
+_FORCE_INSTRUMENTS_UPDATED_AT_SQL = """
+    UPDATE instruments SET updated_at = ?
+    WHERE (market, code) IN (SELECT * FROM (VALUES {forced_values}))
+    """
+
+
 class _StoreBase:
     """持有 PostgreSQL 会话入口与全部存储仓储共用的不变量。"""
 
@@ -509,54 +564,7 @@ class _StoreBase:
         keys = ",".join("(?,?)" for _ in entries)
         key_params = [value for entry in entries for value in (entry[0], entry[1])]
         connection.execute(
-            f"""
-            INSERT INTO instruments (
-                market, code, name, instrument_type, board, source_path, first_date, last_date,
-                bar_count, source_state, last_provider, updated_at
-            )
-            SELECT meta.market, meta.code, meta.name, meta.instrument_type, meta.board,
-                   meta.source_path, agg.first_date, agg.last_date, agg.bar_count,
-                   meta.source_state, meta.provider, meta.updated_at
-            FROM (VALUES {values})
-                 AS meta(market, code, name, instrument_type, board, source_path, provider,
-                         source_state, updated_at)
-            JOIN (
-                SELECT bars.market, bars.code, MIN(bars.trade_date) AS first_date,
-                       MAX(bars.trade_date) AS last_date, COUNT(*) AS bar_count
-                FROM daily_bars AS bars
-                JOIN (VALUES {keys}) AS wanted(market, code)
-                  ON bars.market = wanted.market AND bars.code = wanted.code
-                WHERE bars.price_basis = ?
-                GROUP BY bars.market, bars.code
-            ) AS agg
-              ON agg.market = meta.market AND agg.code = meta.code
-            ON CONFLICT (market, code) DO UPDATE SET
-                name = COALESCE(excluded.name, instruments.name),
-                instrument_type = excluded.instrument_type,
-                board = excluded.board,
-                source_path = COALESCE(excluded.source_path, instruments.source_path),
-                first_date = excluded.first_date,
-                last_date = excluded.last_date,
-                bar_count = excluded.bar_count,
-                source_state = excluded.source_state,
-                last_provider = COALESCE(excluded.last_provider, instruments.last_provider),
-                updated_at = CASE
-                    WHEN instruments.name IS DISTINCT FROM
-                             COALESCE(excluded.name, instruments.name)
-                      OR instruments.instrument_type IS DISTINCT FROM excluded.instrument_type
-                      OR instruments.board IS DISTINCT FROM excluded.board
-                      OR (excluded.source_path IS NOT NULL AND
-                          instruments.source_path IS DISTINCT FROM excluded.source_path)
-                      OR instruments.first_date IS DISTINCT FROM excluded.first_date
-                      OR instruments.last_date IS DISTINCT FROM excluded.last_date
-                      OR instruments.bar_count IS DISTINCT FROM excluded.bar_count
-                      OR instruments.source_state IS DISTINCT FROM excluded.source_state
-                      OR (excluded.last_provider IS NOT NULL AND
-                          instruments.last_provider IS DISTINCT FROM excluded.last_provider)
-                    THEN excluded.updated_at
-                    ELSE instruments.updated_at
-                END
-            """,
+            _REFRESH_INSTRUMENTS_BATCH_SQL.format(values=values, keys=keys),
             [*params, *key_params, DEFAULT_PRICE_BASIS],
         )
         forced = [(entry[0], entry[1]) for entry in entries if entry[8]]
@@ -565,10 +573,7 @@ class _StoreBase:
         forced_values = ",".join("(?,?)" for _ in forced)
         forced_params = [value for pair in forced for value in pair]
         connection.execute(
-            f"""
-            UPDATE instruments SET updated_at = ?
-            WHERE (market, code) IN (SELECT * FROM (VALUES {forced_values}))
-            """,
+            _FORCE_INSTRUMENTS_UPDATED_AT_SQL.format(forced_values=forced_values),
             [updated_at, *forced_params],
         )
 

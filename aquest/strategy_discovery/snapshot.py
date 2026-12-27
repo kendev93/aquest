@@ -233,6 +233,86 @@ class DiscoverySnapshot(_SnapshotSeriesMixin):
     def __exit__(self, _exc_type: object, _exc: object, _traceback: object) -> None:
         self.close()
 
+    def _cached_candidate_contexts(self, cache_key: str | None) -> list[_StockSeries] | None:
+        """命中候选上下文缓存时返回；未命中则清空旧窗口缓存。"""
+
+        if cache_key is None:
+            return None
+        if cache_key == self._candidate_context_cache_key:
+            cached = self._candidate_context_cache
+            if cached is not None:
+                self._candidate_context_cache_hits += 1
+                return cached
+        # Keep one window per worker. Coarse, medium, and full fidelities
+        # use different date windows, so retaining all three can multiply
+        # the per-process context memory without helping later stages.
+        self._candidate_context_cache_key = None
+        self._candidate_context_cache = None
+        return None
+
+    def _build_candidate_context(
+        self,
+        item: _SnapshotSymbol,
+        base: _SnapshotBaseSeries,
+        config: PortfolioBacktestConfig,
+        *,
+        left: int,
+        right: int,
+        value_ids: tuple[str, ...],
+        signal_ids: tuple[str, ...],
+    ) -> _StockSeries:
+        """为单只标的裁剪窗口并构造候选上下文。"""
+
+        assert config.buy_rule is not None
+        formula_results = base.formula_results
+        buy_mask = self._candidate_mask(
+            config.buy_rule,
+            self._required_buy_conditions,
+            base.buy_required,
+            formula_results,
+        )
+        sell_mask = (
+            self._candidate_mask(
+                config.sell_rule,
+                self._required_sell_conditions,
+                base.sell_required,
+                formula_results,
+            )
+            if config.sell_rule is not None
+            else np.zeros(item.length, dtype=bool)
+        )
+        window_dates = np.asarray(base.dates[left:right])
+        context_values = {value_id: base.values[value_id][left:right] for value_id in value_ids}
+        if config.single_security_mode:
+            context_values[SINGLE_SECURITY_RANKING_VALUE] = np.zeros(
+                right - left,
+                dtype=float,
+            )
+        context_signals = {
+            signal_id: base.signals[signal_id][left:right] for signal_id in signal_ids
+        }
+        return _StockSeries(
+            market=base.market,
+            code=base.code,
+            instrument_type=base.instrument_type,
+            board=base.board,
+            dates=np.asarray(window_dates, dtype=np.int64),
+            opens=base.opens[left:right],
+            highs=base.highs[left:right],
+            lows=base.lows[left:right],
+            closes=base.closes[left:right],
+            atrs=base.atrs[left:right],
+            adjusted_closes=(
+                base.adjusted_closes[left:right] if base.adjusted_closes is not None else None
+            ),
+            buy_mask=np.asarray(buy_mask[left:right], dtype=bool),
+            sell_mask=np.asarray(sell_mask[left:right], dtype=bool),
+            signals=context_signals,
+            values=context_values,
+            date_to_index=self._date_index(base, left, right),
+            data_fingerprint=item.data_fingerprint,
+        )
+
     def contexts_for_config(
         self,
         config: PortfolioBacktestConfig,
@@ -245,20 +325,10 @@ class DiscoverySnapshot(_SnapshotSeriesMixin):
             raise ValueError("共享行情快照不支持自定义公式")
         if config.buy_rule is None:
             raise ValueError("买入规则不能为空")
-
         cache_key = _context_config_cache_key(config) if reuse_candidate_contexts else None
-        if cache_key is not None:
-            if cache_key == self._candidate_context_cache_key:
-                cached = self._candidate_context_cache
-                if cached is not None:
-                    self._candidate_context_cache_hits += 1
-                    return cached
-            # Keep one window per worker. Coarse, medium, and full fidelities
-            # use different date windows, so retaining all three can multiply
-            # the per-process context memory without helping later stages.
-            self._candidate_context_cache_key = None
-            self._candidate_context_cache = None
-
+        cached = self._cached_candidate_contexts(cache_key)
+        if cached is not None:
+            return cached
         value_ids = _value_ids(config)
         signal_ids = _rule_signal_ids(config.buy_rule, config.sell_rule)
         formula_ids = {value_id.split(".", 1)[0] for value_id in value_ids}
@@ -282,63 +352,15 @@ class DiscoverySnapshot(_SnapshotSeriesMixin):
             )
             if left >= right:
                 continue
-
-            formula_results = base.formula_results
-            buy_mask = self._candidate_mask(
-                config.buy_rule,
-                self._required_buy_conditions,
-                base.buy_required,
-                formula_results,
-            )
-            sell_mask = (
-                self._candidate_mask(
-                    config.sell_rule,
-                    self._required_sell_conditions,
-                    base.sell_required,
-                    formula_results,
-                )
-                if config.sell_rule is not None
-                else np.zeros(item.length, dtype=bool)
-            )
-            window_dates = np.asarray(dates[left:right])
-            context_values = {value_id: base.values[value_id][left:right] for value_id in value_ids}
-            if config.single_security_mode:
-                context_values[SINGLE_SECURITY_RANKING_VALUE] = np.zeros(
-                    right - left,
-                    dtype=float,
-                )
-            context_signals = {
-                signal_id: base.signals[signal_id][left:right] for signal_id in signal_ids
-            }
-            context_dates = np.asarray(window_dates, dtype=np.int64)
-            date_to_index = self._date_index(
-                base,
-                left,
-                right,
-            )
             contexts.append(
-                _StockSeries(
-                    market=base.market,
-                    code=base.code,
-                    instrument_type=base.instrument_type,
-                    board=base.board,
-                    dates=context_dates,
-                    opens=base.opens[left:right],
-                    highs=base.highs[left:right],
-                    lows=base.lows[left:right],
-                    closes=base.closes[left:right],
-                    atrs=base.atrs[left:right],
-                    adjusted_closes=(
-                        base.adjusted_closes[left:right]
-                        if base.adjusted_closes is not None
-                        else None
-                    ),
-                    buy_mask=np.asarray(buy_mask[left:right], dtype=bool),
-                    sell_mask=np.asarray(sell_mask[left:right], dtype=bool),
-                    signals=context_signals,
-                    values=context_values,
-                    date_to_index=date_to_index,
-                    data_fingerprint=item.data_fingerprint,
+                self._build_candidate_context(
+                    item,
+                    base,
+                    config,
+                    left=left,
+                    right=right,
+                    value_ids=value_ids,
+                    signal_ids=signal_ids,
                 )
             )
         if cache_key is not None:
