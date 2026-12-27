@@ -31,6 +31,48 @@ from .store_history_common import (
 
 logger = logging.getLogger(__name__)
 
+_SAVE_BACKTEST_HISTORY_SQL = """
+INSERT INTO backtest_history (
+    history_id, backtest_type, created_at, started_at, finished_at,
+    duration_seconds, request_json, result_json, summary_json
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (history_id) DO UPDATE SET
+    backtest_type = excluded.backtest_type,
+    created_at = excluded.created_at,
+    started_at = excluded.started_at,
+    finished_at = excluded.finished_at,
+    duration_seconds = excluded.duration_seconds,
+    request_json = excluded.request_json,
+    result_json = excluded.result_json,
+    summary_json = excluded.summary_json
+"""
+
+_STALE_BACKTEST_HISTORY_SQL = """
+SELECT history_id FROM backtest_history
+WHERE backtest_type = ?
+ORDER BY finished_at DESC, history_id DESC
+LIMIT 100000 OFFSET ?
+"""
+
+
+def _normalized_duration(
+    duration_seconds: float | None,
+    started: datetime,
+    finished: datetime,
+) -> float:
+    """校验并归一化回测耗时（秒）。"""
+
+    if duration_seconds is None:
+        duration = (finished - started).total_seconds()
+    else:
+        try:
+            duration = float(duration_seconds)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("回测耗时格式无效") from exc
+    if not math.isfinite(duration) or duration < 0:
+        raise ValueError("回测耗时必须是大于等于 0 的有限数字")
+    return duration
+
 
 class BacktestHistoryMixin:
     _store: _StoreBase
@@ -60,15 +102,7 @@ class BacktestHistoryMixin:
         if finished < started:
             raise ValueError("回测结束时间不能早于开始时间")
         created = _normalize_timestamp(created_at, started)
-        if duration_seconds is None:
-            duration = (finished - started).total_seconds()
-        else:
-            try:
-                duration = float(duration_seconds)
-            except (TypeError, ValueError) as exc:
-                raise ValueError("回测耗时格式无效") from exc
-        if not math.isfinite(duration) or duration < 0:
-            raise ValueError("回测耗时必须是大于等于 0 的有限数字")
+        duration = _normalized_duration(duration_seconds, started, finished)
         request_payload = dict(request)
         result_payload = dict(result)
         summary = _backtest_history_summary(result_payload, backtest_type)
@@ -78,21 +112,7 @@ class BacktestHistoryMixin:
             connection.execute("BEGIN")
             try:
                 connection.execute(
-                    """
-                    INSERT INTO backtest_history (
-                        history_id, backtest_type, created_at, started_at, finished_at,
-                        duration_seconds, request_json, result_json, summary_json
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT (history_id) DO UPDATE SET
-                        backtest_type = excluded.backtest_type,
-                        created_at = excluded.created_at,
-                        started_at = excluded.started_at,
-                        finished_at = excluded.finished_at,
-                        duration_seconds = excluded.duration_seconds,
-                        request_json = excluded.request_json,
-                        result_json = excluded.result_json,
-                        summary_json = excluded.summary_json
-                    """,
+                    _SAVE_BACKTEST_HISTORY_SQL,
                     [
                         normalized_id,
                         backtest_type,
@@ -106,12 +126,7 @@ class BacktestHistoryMixin:
                     ],
                 )
                 stale = connection.execute(
-                    """
-                    SELECT history_id FROM backtest_history
-                    WHERE backtest_type = ?
-                    ORDER BY finished_at DESC, history_id DESC
-                    LIMIT 100000 OFFSET ?
-                    """,
+                    _STALE_BACKTEST_HISTORY_SQL,
                     [backtest_type, BACKTEST_HISTORY_LIMIT],
                 ).fetchall()
                 if stale:

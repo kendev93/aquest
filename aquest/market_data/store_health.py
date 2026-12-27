@@ -21,6 +21,7 @@ from .health import (
     MAIN_JUMP_LIMIT,
     STALE_TRADING_DAYS,
     CheckKey,
+    HealthCheck,
     HealthIssueRow,
     HealthReport,
     build_check,
@@ -349,6 +350,82 @@ def _as_text(value: object) -> str | None:
     return text or None
 
 
+def _codes_for_queries(keys: tuple[CheckKey, ...]) -> list[tuple[str, list[object]]]:
+    """按选中的检查项拼出收集问题标的的 SQL 与参数。"""
+
+    queries: list[tuple[str, list[object]]] = []
+    if "gap" in keys:
+        queries.append(
+            (
+                _COMMON_CTE
+                + """
+                SELECT DISTINCT market, code FROM segments ORDER BY market, code
+                """,
+                [CALENDAR_COVERAGE_RATIO],
+            )
+        )
+    if "long_gap" in keys:
+        queries.append(
+            (
+                _COMMON_CTE
+                + """
+                SELECT DISTINCT market, code FROM segments
+                WHERE seg_days >= ?
+                ORDER BY market, code
+                """,
+                [CALENDAR_COVERAGE_RATIO, LONG_GAP_DAYS],
+            )
+        )
+    if "ohlc" in keys:
+        queries.append(
+            (
+                _BAR_JOIN_CTE
+                + f"""
+                SELECT DISTINCT market, code FROM joined {_OHLC_WHERE}
+                ORDER BY market, code
+                """,
+                [],
+            )
+        )
+    if "price_jump" in keys:
+        queries.append(
+            (
+                _BAR_JOIN_CTE
+                + f"""
+                SELECT DISTINCT market, code FROM joined {_JUMP_WHERE}
+                ORDER BY market, code
+                """,
+                [],
+            )
+        )
+    if "zero_volume" in keys:
+        queries.append(
+            (
+                _BAR_JOIN_CTE
+                + f"""
+                SELECT DISTINCT market, code FROM joined {_ZERO_VOLUME_WHERE}
+                ORDER BY market, code
+                """,
+                [],
+            )
+        )
+    if "stale" in keys:
+        queries.append(
+            (
+                _COMMON_CTE
+                + """
+                SELECT DISTINCT spans.market, spans.code
+                FROM spans
+                JOIN calendar ON calendar.trade_date = spans.last_date
+                CROSS JOIN (SELECT MAX(day_index) AS max_index FROM calendar) AS latest
+                WHERE latest.max_index - calendar.day_index >= ?
+                """,
+                [CALENDAR_COVERAGE_RATIO, STALE_TRADING_DAYS],
+            )
+        )
+    return queries
+
+
 class HealthStore:
     """Read-only repository for the market-data health report."""
 
@@ -591,76 +668,7 @@ class HealthStore:
         名单，否则「一键修复」会静默漏掉大部分有问题的标的。
         """
 
-        queries: list[tuple[str, list[object]]] = []
-        if "gap" in keys:
-            queries.append(
-                (
-                    _COMMON_CTE
-                    + """
-                    SELECT DISTINCT market, code FROM segments ORDER BY market, code
-                    """,
-                    [CALENDAR_COVERAGE_RATIO],
-                )
-            )
-        if "long_gap" in keys:
-            queries.append(
-                (
-                    _COMMON_CTE
-                    + """
-                    SELECT DISTINCT market, code FROM segments
-                    WHERE seg_days >= ?
-                    ORDER BY market, code
-                    """,
-                    [CALENDAR_COVERAGE_RATIO, LONG_GAP_DAYS],
-                )
-            )
-        if "ohlc" in keys:
-            queries.append(
-                (
-                    _BAR_JOIN_CTE
-                    + f"""
-                    SELECT DISTINCT market, code FROM joined {_OHLC_WHERE}
-                    ORDER BY market, code
-                    """,
-                    [],
-                )
-            )
-        if "price_jump" in keys:
-            queries.append(
-                (
-                    _BAR_JOIN_CTE
-                    + f"""
-                    SELECT DISTINCT market, code FROM joined {_JUMP_WHERE}
-                    ORDER BY market, code
-                    """,
-                    [],
-                )
-            )
-        if "zero_volume" in keys:
-            queries.append(
-                (
-                    _BAR_JOIN_CTE
-                    + f"""
-                    SELECT DISTINCT market, code FROM joined {_ZERO_VOLUME_WHERE}
-                    ORDER BY market, code
-                    """,
-                    [],
-                )
-            )
-        if "stale" in keys:
-            queries.append(
-                (
-                    _COMMON_CTE
-                    + """
-                    SELECT DISTINCT spans.market, spans.code
-                    FROM spans
-                    JOIN calendar ON calendar.trade_date = spans.last_date
-                    CROSS JOIN (SELECT MAX(day_index) AS max_index FROM calendar) AS latest
-                    WHERE latest.max_index - calendar.day_index >= ?
-                    """,
-                    [CALENDAR_COVERAGE_RATIO, STALE_TRADING_DAYS],
-                )
-            )
+        queries = _codes_for_queries(keys)
         collected: list[tuple[str, str]] = []
         seen: set[tuple[str, str]] = set()
         with self._store.read_session() as connection:
@@ -693,16 +701,13 @@ class HealthStore:
         return _as_int(row[0]), _as_int(row[1])
 
 
-def build_report(
+def _run_health_checks(
     store: HealthStore,
     *,
-    generated_at: str,
-    duration_seconds: float,
     example_limit: int,
-) -> HealthReport:
-    """Run every check and assemble the report."""
+) -> tuple[HealthCheck, ...]:
+    """执行全部检查并组装检查结果列表。"""
 
-    overview = store.overview()
     gap_affected, gap_occurrences, gap_rows = store.gap(example_limit=example_limit)
     long_gap_affected, long_gap_occurrences, long_gap_rows = store.long_gap(
         min_days=LONG_GAP_DAYS, example_limit=example_limit
@@ -716,6 +721,70 @@ def build_report(
     stale_affected, stale_occurrences, stale_rows = store.stale(
         min_days=STALE_TRADING_DAYS, example_limit=example_limit
     )
+    return (
+        build_check(
+            "gap",
+            gap_rows,
+            example_limit=example_limit,
+            affected_instruments=gap_affected,
+            occurrences=gap_occurrences,
+        ),
+        build_check(
+            "long_gap",
+            long_gap_rows,
+            example_limit=example_limit,
+            affected_instruments=long_gap_affected,
+            occurrences=long_gap_occurrences,
+        ),
+        build_check(
+            "ohlc",
+            ohlc_rows,
+            example_limit=example_limit,
+            affected_instruments=ohlc_affected,
+            occurrences=ohlc_occurrences,
+        ),
+        build_check(
+            "price_jump",
+            jump_rows,
+            example_limit=example_limit,
+            affected_instruments=jump_affected,
+            occurrences=jump_occurrences,
+        ),
+        build_check(
+            "zero_volume",
+            zero_rows,
+            example_limit=example_limit,
+            affected_instruments=zero_affected,
+            occurrences=zero_occurrences,
+        ),
+        build_check(
+            "stale",
+            stale_rows,
+            example_limit=example_limit,
+            affected_instruments=stale_affected,
+            occurrences=stale_occurrences,
+        ),
+        build_check(
+            "missing_action",
+            action_rows,
+            example_limit=example_limit,
+            affected_instruments=action_affected,
+            occurrences=action_occurrences,
+        ),
+    )
+
+
+def build_report(
+    store: HealthStore,
+    *,
+    generated_at: str,
+    duration_seconds: float,
+    example_limit: int,
+) -> HealthReport:
+    """Run every check and assemble the report."""
+
+    overview = store.overview()
+    checks = _run_health_checks(store, example_limit=example_limit)
     return HealthReport(
         generated_at=generated_at,
         instrument_count=_as_int(overview.get("instrument_count")),
@@ -724,55 +793,5 @@ def build_report(
         data_start=_as_date(overview.get("data_start")),
         data_end=_as_date(overview.get("data_end")),
         duration_seconds=duration_seconds,
-        checks=(
-            build_check(
-                "gap",
-                gap_rows,
-                example_limit=example_limit,
-                affected_instruments=gap_affected,
-                occurrences=gap_occurrences,
-            ),
-            build_check(
-                "long_gap",
-                long_gap_rows,
-                example_limit=example_limit,
-                affected_instruments=long_gap_affected,
-                occurrences=long_gap_occurrences,
-            ),
-            build_check(
-                "ohlc",
-                ohlc_rows,
-                example_limit=example_limit,
-                affected_instruments=ohlc_affected,
-                occurrences=ohlc_occurrences,
-            ),
-            build_check(
-                "price_jump",
-                jump_rows,
-                example_limit=example_limit,
-                affected_instruments=jump_affected,
-                occurrences=jump_occurrences,
-            ),
-            build_check(
-                "zero_volume",
-                zero_rows,
-                example_limit=example_limit,
-                affected_instruments=zero_affected,
-                occurrences=zero_occurrences,
-            ),
-            build_check(
-                "stale",
-                stale_rows,
-                example_limit=example_limit,
-                affected_instruments=stale_affected,
-                occurrences=stale_occurrences,
-            ),
-            build_check(
-                "missing_action",
-                action_rows,
-                example_limit=example_limit,
-                affected_instruments=action_affected,
-                occurrences=action_occurrences,
-            ),
-        ),
+        checks=checks,
     )

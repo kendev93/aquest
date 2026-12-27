@@ -262,6 +262,54 @@ class PortfolioContextMixin(_PortfolioServiceState):
                 formula_ids,
             )
 
+    def _stock_series(
+        self,
+        ref: StockRef,
+        config: PortfolioBacktestConfig,
+        *,
+        strategy: object,
+        base: _ContextBase,
+        buy_rule: RuleGroup,
+        sell_rule: RuleGroup | None,
+        buy_mask: np.ndarray,
+        sell_mask: np.ndarray,
+        signal_arrays: dict[str, np.ndarray],
+        value_arrays: dict[str, np.ndarray],
+    ) -> _StockSeries:
+        """组装单只标的的规则与行情上下文。"""
+
+        return _StockSeries(
+            market=ref.market,
+            code=ref.code,
+            name=getattr(ref, "name", None),
+            instrument_type=cast(InstrumentType, getattr(ref, "instrument_type", "stock")),
+            board=cast(
+                InstrumentBoard,
+                classify_board(ref.market, ref.code) or getattr(ref, "board", "main"),
+            ),
+            dates=base.dates,
+            opens=base.opens,
+            highs=base.highs,
+            lows=base.lows,
+            closes=base.closes,
+            atrs=base.atrs,
+            buy_mask=np.asarray(buy_mask, dtype=bool),
+            sell_mask=np.asarray(sell_mask, dtype=bool),
+            signals=signal_arrays,
+            values=value_arrays,
+            date_to_index=SortedDateIndex(base.dates),
+            data_fingerprint=base.data_fingerprint,
+            buy_rule=buy_rule,
+            sell_rule=sell_rule,
+            strategy_config=strategy if isinstance(strategy, Mapping) else {},
+            priority_score=(
+                float(config.symbol_priority_scores[ref.market + ref.code])
+                if ref.market + ref.code in config.symbol_priority_scores
+                else None
+            ),
+            adjusted_closes=base.metric_closes,
+        )
+
     def _build_context(
         self,
         ref: StockRef,
@@ -316,36 +364,17 @@ class PortfolioContextMixin(_PortfolioServiceState):
             if selected_sell_rule is not None
             else np.zeros(len(indices), dtype=bool)
         )
-        return _StockSeries(
-            market=ref.market,
-            code=ref.code,
-            name=getattr(ref, "name", None),
-            instrument_type=cast(InstrumentType, getattr(ref, "instrument_type", "stock")),
-            board=cast(
-                InstrumentBoard,
-                classify_board(ref.market, ref.code) or getattr(ref, "board", "main"),
-            ),
-            dates=base.dates,
-            opens=base.opens,
-            highs=base.highs,
-            lows=base.lows,
-            closes=base.closes,
-            atrs=base.atrs,
-            buy_mask=np.asarray(buy_mask, dtype=bool),
-            sell_mask=np.asarray(sell_mask, dtype=bool),
-            signals=signal_arrays,
-            values=value_arrays,
-            date_to_index=SortedDateIndex(base.dates),
-            data_fingerprint=base.data_fingerprint,
+        return self._stock_series(
+            ref,
+            config,
+            strategy=strategy,
+            base=base,
             buy_rule=selected_buy_rule,
             sell_rule=selected_sell_rule,
-            strategy_config=strategy if isinstance(strategy, Mapping) else {},
-            priority_score=(
-                float(config.symbol_priority_scores[ref.market + ref.code])
-                if ref.market + ref.code in config.symbol_priority_scores
-                else None
-            ),
-            adjusted_closes=base.metric_closes,
+            buy_mask=buy_mask,
+            sell_mask=sell_mask,
+            signal_arrays=signal_arrays,
+            value_arrays=value_arrays,
         )
 
     @staticmethod
