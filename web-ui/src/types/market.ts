@@ -112,12 +112,34 @@ export interface MarketSyncJobState {
 }
 
 
-/** 模拟盘对比基准（510300 前复权）的最近一次同步结果。 */
+/** 模拟盘对比基准（510300 / 159941 前复权）单只标的的同步结果。 */
+export interface MarketBenchmarkSeriesSyncResult {
+  symbol: string
+  label: string
+  status: 'ok' | 'failed' | 'skipped'
+  bars?: number
+  message?: string
+}
+
+
+/** 模拟盘对比基准的最近一次同步结果。 */
 export interface MarketBenchmarkSyncResult {
   status: 'ok' | 'failed' | 'skipped'
   message?: string
   bars?: number
   finished_at?: string
+  series?: Record<string, MarketBenchmarkSeriesSyncResult>
+}
+
+
+/** 单只模拟盘对比基准在本地行情库里的覆盖。 */
+export interface MarketBenchmarkSeriesStatus {
+  symbol: string
+  label: string
+  rows: number
+  start: string | null
+  end: string | null
+  fetched_at: string | null
 }
 
 
@@ -130,6 +152,8 @@ export interface MarketBenchmarkStatus {
   end: string | null
   fetched_at: string | null
   last_sync: MarketBenchmarkSyncResult | null
+  /** 全部基准的逐项覆盖；旧响应没有该字段时退回顶层主基准字段。 */
+  series?: MarketBenchmarkSeriesStatus[]
 }
 
 

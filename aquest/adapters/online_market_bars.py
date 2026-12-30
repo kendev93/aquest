@@ -168,8 +168,9 @@ class _OnlineBarsMixin(_OnlineMarketSyncBase):
         end_date: date,
         *,
         timeout: float = BENCHMARK_FETCH_TIMEOUT_SECONDS,
+        symbol: str = BENCHMARK_SYMBOL,
     ) -> tuple[tuple[date, float], ...]:
-        """Fetch the 510300 forward-adjusted benchmark series for the given window.
+        """Fetch the given forward-adjusted benchmark series for the given window.
 
         腾讯优先、东财兜底，和个股通道同一顺序：东财的日线接口会间歇性断连，
         腾讯的复权日线一直可用；两条都是前复权，整段覆盖口径一致。
@@ -189,7 +190,7 @@ class _OnlineBarsMixin(_OnlineMarketSyncBase):
         for source, fetcher in fetchers:
             try:
                 frame = fetcher(
-                    BENCHMARK_SYMBOL,
+                    symbol,
                     start_date.strftime("%Y%m%d"),
                     end_date.strftime("%Y%m%d"),
                     timeout=timeout,

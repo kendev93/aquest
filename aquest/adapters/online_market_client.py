@@ -60,6 +60,12 @@ from .online_provider import (
 )
 
 
+def _benchmark_market_for_code(code: str) -> MarketCode:
+    """基准/指数代码所属市场：深市 ETF 以 1 开头，其余沿用沪市前缀。"""
+
+    return "SZ" if code.startswith("1") else "SH"
+
+
 class OnlineMarketClient:
     """Small project-owned HTTP client for the online stock data we require."""
 
@@ -478,6 +484,7 @@ class OnlineMarketClient:
         normalized_symbol = _clean_code(symbol)
         if normalized_symbol is None:
             raise OnlineDataError(f"基准代码无效: {symbol}")
+        market_code = "1" if _benchmark_market_for_code(normalized_symbol) == "SH" else "0"
         payload = self._request(
             _EASTMONEY_HISTORY_URL,
             {
@@ -486,7 +493,7 @@ class OnlineMarketClient:
                 "ut": _EASTMONEY_HISTORY_UT,
                 "klt": "101",
                 "fqt": "1",
-                "secid": f"1.{normalized_symbol}",
+                "secid": f"{market_code}.{normalized_symbol}",
                 "beg": start_date,
                 "end": end_date,
             },
@@ -535,7 +542,8 @@ class OnlineMarketClient:
             raise OnlineDataError(f"基准代码无效: {symbol}")
         start = _parse_compact_date(start_date)
         end = _parse_compact_date(end_date)
-        etf_symbol = f"sh{normalized_symbol}"
+        market = _benchmark_market_for_code(normalized_symbol)
+        etf_symbol = f"{market.lower()}{normalized_symbol}"
         rows: list[tuple[pd.Timestamp, float]] = []
         for year in range(start.year, end.year + 1):
             payload = self._request_tencent_history(

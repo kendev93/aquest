@@ -26,7 +26,7 @@ from aquest.market_data.auto_sync import (
     MARKET_SYNC_EXCLUSIVE_GROUP,
 )
 from aquest.market_data.benchmark import (
-    BENCHMARK_SYMBOL,
+    BENCHMARK_SPECS,
     sync_benchmark,
 )
 from aquest.market_data.store import MarketDataStoreError
@@ -218,7 +218,7 @@ def _create_sync_job(
     if not reset and not payload.full_history and not payload.force:
         already_covered = _already_covered_session(request, config)
         if already_covered is not None:
-            # 行情已覆盖时不再下载个股，但 510300 基准可能还没拉过：补一条只刷新
+            # 行情已覆盖时不再下载个股，但基准可能还没拉过：补一条只刷新
             # 基准的轻任务，别让「点同步」在跳过路径上永远补不上基准。
             benchmark_job = _submit_benchmark_refresh(
                 request, session=date.fromisoformat(str(already_covered["session"]))
@@ -274,13 +274,17 @@ def _create_sync_job(
 
 
 def _submit_benchmark_refresh(request: Request, *, session: date) -> str | None:
-    """行情已覆盖时，基准还没覆盖到 session 就补一条只拉基准的任务。"""
+    """行情已覆盖时，任一基准还没覆盖到 session 就补一条只拉基准的任务。"""
 
     fetcher = getattr(_service(request), "fetch_benchmark_bars", None)
     if not callable(fetcher):
         return None
-    rows = _store(request).read_benchmark_bars(BENCHMARK_SYMBOL, end_date=session)
-    if rows and rows[-1][0] >= session:
+    store = _store(request)
+    if all(
+        (rows := store.read_benchmark_bars(spec.symbol, end_date=session))
+        and rows[-1][0] >= session
+        for spec in BENCHMARK_SPECS
+    ):
         return None
 
     def run_benchmark(progress: ProgressReporter) -> dict[str, object]:

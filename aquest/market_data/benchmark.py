@@ -1,4 +1,4 @@
-"""模拟盘对比基准：510300（沪深300ETF）前复权日线。
+"""模拟盘对比基准：510300（沪深300ETF）与 159941（纳指ETF）前复权日线。
 
 基准不进个股行情表：ETF 价格 3 位小数，和按 0.01 系数解析的个股日线不是
 同一套口径，混进去会污染选股范围与指标。这里只存收盘价，全量覆盖写入；
@@ -11,6 +11,7 @@ import json
 import logging
 import math
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Protocol
 
@@ -19,11 +20,29 @@ from aquest.market_data.store import MarketDataStore
 #: 前复权含分红再投资，口径接近沪深300全收益，仍扣 ETF 管理费与跟踪误差。
 BENCHMARK_SYMBOL = "510300"
 BENCHMARK_LABEL = "沪深300ETF 510300 · 前复权"
+#: 纳斯达克100的境内 ETF 对比线；同样取前复权收盘。
+NASDAQ_BENCHMARK_SYMBOL = "159941"
+NASDAQ_BENCHMARK_LABEL = "纳指ETF 159941 · 前复权"
 BENCHMARK_START_DATE = date(2015, 1, 1)
 BENCHMARK_FETCH_TIMEOUT_SECONDS = 30.0
 #: 最近一次基准同步结果写进行情库 ``data_meta``；行情页据此常驻展示成功/失败，
 #: 不再只留在那条同步任务的结果字段里被下一次刷新盖掉。
 BENCHMARK_SYNC_META_KEY = "benchmark_sync_last_result"
+
+
+@dataclass(frozen=True)
+class BenchmarkSpec:
+    """一条模拟盘对比基准：证券代码与展示名称。"""
+
+    symbol: str
+    label: str
+
+
+#: 需要同步和展示的全部外部基准，顺序即页面展示顺序。
+BENCHMARK_SPECS: tuple[BenchmarkSpec, ...] = (
+    BenchmarkSpec(symbol=BENCHMARK_SYMBOL, label=BENCHMARK_LABEL),
+    BenchmarkSpec(symbol=NASDAQ_BENCHMARK_SYMBOL, label=NASDAQ_BENCHMARK_LABEL),
+)
 
 
 class BenchmarkFetcher(Protocol):
@@ -33,6 +52,7 @@ class BenchmarkFetcher(Protocol):
         end_date: date,
         *,
         timeout: float = BENCHMARK_FETCH_TIMEOUT_SECONDS,
+        symbol: str = BENCHMARK_SYMBOL,
     ) -> Sequence[tuple[date, float]]: ...
 
 
@@ -46,11 +66,12 @@ def refresh_benchmark_bars(
     *,
     today: date,
     timeout: float = BENCHMARK_FETCH_TIMEOUT_SECONDS,
+    symbol: str = BENCHMARK_SYMBOL,
 ) -> int:
-    """拉取 2015 至今的前复权日线并整表替换；返回写入根数。"""
+    """拉取 2015 至今指定基准的前复权日线并整表替换；返回写入根数。"""
 
     try:
-        fetched = fetcher(BENCHMARK_START_DATE, today, timeout=timeout)
+        fetched = fetcher(BENCHMARK_START_DATE, today, timeout=timeout, symbol=symbol)
     except Exception as exc:
         raise BenchmarkSyncError(f"基准行情下载失败：{exc}") from exc
     closes: dict[date, float] = {}
@@ -65,7 +86,7 @@ def refresh_benchmark_bars(
         raise BenchmarkSyncError("基准行情没有返回有效日线")
     rows = sorted(closes.items())
     try:
-        return store.replace_benchmark_bars(BENCHMARK_SYMBOL, rows)
+        return store.replace_benchmark_bars(symbol, rows)
     except Exception as exc:
         raise BenchmarkSyncError(f"基准行情写入失败：{exc}") from exc
 
@@ -77,20 +98,60 @@ def sync_benchmark(
     now: datetime,
     end_date: date | None = None,
 ) -> dict[str, object]:
-    """刷新基准并记录行情页使用的同步结果。"""
+    """刷新全部模拟盘基准并记录行情页使用的同步结果。"""
 
     fetcher = getattr(source, "fetch_benchmark_bars", None)
-    result: dict[str, object]
+    series: dict[str, dict[str, object]] = {}
     if not callable(fetcher):
-        result = {"status": "skipped", "message": "当前行情源不支持基准行情"}
+        for spec in BENCHMARK_SPECS:
+            series[spec.symbol] = {
+                "symbol": spec.symbol,
+                "label": spec.label,
+                "status": "skipped",
+                "message": "当前行情源不支持基准行情",
+            }
+        result: dict[str, object] = {
+            "status": "skipped",
+            "message": "当前行情源不支持基准行情",
+            "series": series,
+        }
     else:
-        try:
-            rows = refresh_benchmark_bars(store, fetcher, today=end_date or now.date())
-        except Exception as exc:
-            logging.getLogger(__name__).warning("基准行情刷新失败：%s", str(exc)[:200])
-            result = {"status": "failed", "message": "基准行情刷新失败，模拟盘曲线暂不显示对比"}
-        else:
-            result = {"status": "ok", "bars": rows}
+        total_bars = 0
+        failures: list[str] = []
+        for spec in BENCHMARK_SPECS:
+            try:
+                rows = refresh_benchmark_bars(
+                    store,
+                    fetcher,
+                    today=end_date or now.date(),
+                    symbol=spec.symbol,
+                )
+            except Exception as exc:
+                logging.getLogger(__name__).warning(
+                    "基准行情刷新失败（%s）：%s", spec.symbol, str(exc)[:200]
+                )
+                failures.append(f"{spec.label}：{exc}")
+                series[spec.symbol] = {
+                    "symbol": spec.symbol,
+                    "label": spec.label,
+                    "status": "failed",
+                    "message": str(exc),
+                }
+            else:
+                total_bars += rows
+                series[spec.symbol] = {
+                    "symbol": spec.symbol,
+                    "label": spec.label,
+                    "status": "ok",
+                    "bars": rows,
+                }
+        result = {
+            "status": "failed" if failures else "ok",
+            "bars": total_bars,
+            "series": series,
+        }
+        if failures:
+            result["message"] = "基准行情刷新失败：" + "；".join(failures)
     try:
         store.set_meta(
             BENCHMARK_SYNC_META_KEY,

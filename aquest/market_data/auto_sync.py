@@ -23,7 +23,7 @@ from aquest.indicators.precompute import (
     IndicatorPrecomputeService,
     should_defer_precompute,
 )
-from aquest.market_data.benchmark import BENCHMARK_SYMBOL, sync_benchmark
+from aquest.market_data.benchmark import BENCHMARK_SPECS, sync_benchmark
 from aquest.market_data.dates import parse_iso_date
 from aquest.market_data.models import DataStoreStatus, stored_end_year
 from aquest.market_data.store import MarketDataStore
@@ -180,8 +180,11 @@ class AutomaticMarketSyncScheduler:
             benchmark_only = session_fully_downloaded(self._store, session=end_date)
             if benchmark_only and (
                 not callable(getattr(self._market_sync, "fetch_benchmark_bars", None))
-                or self._store.read_benchmark_bars(
-                    BENCHMARK_SYMBOL, start_date=end_date, end_date=end_date
+                or all(
+                    self._store.read_benchmark_bars(
+                        spec.symbol, start_date=end_date, end_date=end_date
+                    )
+                    for spec in BENCHMARK_SPECS
                 )
             ):
                 self._note_check(today, end_date)

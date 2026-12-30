@@ -23,6 +23,8 @@ from aquest.market_data.benchmark import (
     BENCHMARK_LABEL,
     BENCHMARK_START_DATE,
     BENCHMARK_SYMBOL,
+    NASDAQ_BENCHMARK_LABEL,
+    NASDAQ_BENCHMARK_SYMBOL,
 )
 from aquest.market_data.models import InstrumentRef, MarketCode
 from aquest.market_data.pool_simulation_schema import ARCHIVE_DDL, SIMULATION_DDL
@@ -293,14 +295,8 @@ class PoolSimulations(_SimulationPlanningMixin):
     ) -> list[dict[str, Any]]:
         accounts = self._read(key)
         latest = self._latest_equity_date(accounts)
-        benchmark_rows = (
-            self.store.read_benchmark_bars(
-                BENCHMARK_SYMBOL, start_date=BENCHMARK_START_DATE, end_date=latest
-            )
-            if latest is not None
-            else []
-        )
-        benchmark_days = [day for day, _ in benchmark_rows]
+        benchmark_rows, benchmark_days = self._load_benchmark(BENCHMARK_SYMBOL, latest)
+        nasdaq_rows, nasdaq_days = self._load_benchmark(NASDAQ_BENCHMARK_SYMBOL, latest)
         return [
             self._account_output(
                 ident,
@@ -311,9 +307,25 @@ class PoolSimulations(_SimulationPlanningMixin):
                 limit=limit,
                 benchmark_rows=benchmark_rows,
                 benchmark_days=benchmark_days,
+                nasdaq_rows=nasdaq_rows,
+                nasdaq_days=nasdaq_days,
             )
             for ident, config, state in accounts
         ]
+
+    def _load_benchmark(
+        self,
+        symbol: str,
+        latest: date | None,
+    ) -> tuple[list[tuple[date, float]], list[date]]:
+        """读取某个基准到最新净值日的前复权收盘，返回行与日期列表。"""
+
+        rows = (
+            self.store.read_benchmark_bars(symbol, start_date=BENCHMARK_START_DATE, end_date=latest)
+            if latest is not None
+            else []
+        )
+        return rows, [day for day, _ in rows]
 
     @staticmethod
     def _latest_equity_date(
@@ -353,6 +365,8 @@ class PoolSimulations(_SimulationPlanningMixin):
         limit: int,
         benchmark_rows: list[tuple[date, float]],
         benchmark_days: list[date],
+        nasdaq_rows: list[tuple[date, float]],
+        nasdaq_days: list[date],
     ) -> dict[str, Any]:
         """组装单个模拟盘的列表项与（带 key 时的）详情字段。"""
 
@@ -362,8 +376,10 @@ class PoolSimulations(_SimulationPlanningMixin):
         total_return = value / initial - 1
         positions = list(state["positions"].values())
         benchmark = self._benchmark(state, benchmark_rows, benchmark_days)
+        nasdaq = self._benchmark(state, nasdaq_rows, nasdaq_days, label=NASDAQ_BENCHMARK_LABEL)
         holdings = self._holdings_benchmark(config, state)
         benchmark_return = series_return(benchmark)
+        nasdaq_return = series_return(nasdaq)
         holdings_return = series_return(holdings)
         output: dict[str, Any] = {
             **config,
@@ -380,12 +396,15 @@ class PoolSimulations(_SimulationPlanningMixin):
             "turnover": sum(t["size"] * t["price"] for t in state["trades"]) / initial,
             "day_return": day_return(equity, initial),
             "benchmark_return": benchmark_return,
+            "nasdaq_return": nasdaq_return,
             "holdings_return": holdings_return,
             "benchmark_day_return": benchmark_day_return(benchmark, equity),
+            "nasdaq_day_return": benchmark_day_return(nasdaq, equity),
             "holdings_day_return": benchmark_day_return(holdings, equity),
             "excess_benchmark": total_return - benchmark_return
             if benchmark_return is not None
             else None,
+            "excess_nasdaq": total_return - nasdaq_return if nasdaq_return is not None else None,
             "excess_holdings": total_return - holdings_return
             if holdings_return is not None
             else None,
@@ -399,6 +418,7 @@ class PoolSimulations(_SimulationPlanningMixin):
                     initial=initial,
                     positions=positions,
                     benchmark=benchmark,
+                    nasdaq=nasdaq,
                     holdings=holdings,
                     offset=offset,
                     limit=limit,
@@ -415,6 +435,7 @@ class PoolSimulations(_SimulationPlanningMixin):
         initial: float,
         positions: list[dict[str, Any]],
         benchmark: dict[str, Any] | None,
+        nasdaq: dict[str, Any] | None,
         holdings: dict[str, object] | None,
         offset: int,
         limit: int,
@@ -428,6 +449,7 @@ class PoolSimulations(_SimulationPlanningMixin):
             "trades": list(reversed(trades))[offset : offset + limit],
             "all_trades": list(trades),
             "benchmark": benchmark,
+            "nasdaq_benchmark": nasdaq,
             "holdings_benchmark": holdings,
             "next_actions": self._next_actions_safe(config, state),
             "metrics": detail_metrics(
@@ -437,6 +459,7 @@ class PoolSimulations(_SimulationPlanningMixin):
                 trades=state["trades"],
                 positions=positions,
                 benchmark=benchmark,
+                nasdaq=nasdaq,
                 holdings=holdings,
                 start_date=str(config.get("start_date") or "") or None,
             ),
@@ -444,9 +467,13 @@ class PoolSimulations(_SimulationPlanningMixin):
 
     @staticmethod
     def _benchmark(
-        state: dict[str, Any], rows: list[tuple[date, float]], dates: list[date]
+        state: dict[str, Any],
+        rows: list[tuple[date, float]],
+        dates: list[date],
+        *,
+        label: str = BENCHMARK_LABEL,
     ) -> dict[str, Any] | None:
-        """从成立日到最新净值日的 510300 前复权收盘；没同步过基准时返回 None。
+        """从成立日到最新净值日的前复权收盘；没同步过基准时返回 None。
 
         期初取首个净值日之前最近一根收盘：模拟盘首日是开盘买入，基准按前收
         持有，首个交易日的收益才能和策略放在同一窗口里比。
@@ -464,7 +491,7 @@ class PoolSimulations(_SimulationPlanningMixin):
             index -= 1
         rows = rows[index:end]
         return {
-            "label": BENCHMARK_LABEL,
+            "label": label,
             "dates": [day.isoformat() for day, _ in rows],
             "totals": [close for _, close in rows],
         }

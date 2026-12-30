@@ -23,7 +23,7 @@ import pandas as pd
 from fastapi.testclient import TestClient
 
 from aquest.adapters.market_sync import MarketSyncConfig
-from aquest.market_data.benchmark import BENCHMARK_SYMBOL
+from aquest.market_data.benchmark import BENCHMARK_SPECS, BENCHMARK_SYMBOL, NASDAQ_BENCHMARK_SYMBOL
 from aquest.market_data.store import MarketDataStore
 from aquest.market_data.sync_session import (
     record_synced_session,
@@ -99,10 +99,18 @@ class _FakeSyncService:
         end_date: date,
         *,
         timeout: float = 30.0,
+        symbol: str = BENCHMARK_SYMBOL,
     ) -> tuple[tuple[date, float], ...]:
         del start_date, end_date, timeout
         if self._benchmark_error is not None:
             raise self._benchmark_error
+        if symbol == NASDAQ_BENCHMARK_SYMBOL:
+            return (
+                (date(2015, 1, 5), 1.1),
+                (date(2015, 1, 6), 1.2),
+                (_PREVIOUS, 1.3),
+                (_TODAY, 1.4),
+            )
         return (
             (date(2015, 1, 5), 3.1),
             (date(2015, 1, 6), 3.2),
@@ -149,7 +157,9 @@ def _gate_client(
     service = _FakeSyncService(benchmark_error=benchmark_error)
     if benchmark:
         # 基准要覆盖到「最近一个已收盘交易日」；周末运行时会比今天早一天。
-        store.replace_benchmark_bars(BENCHMARK_SYMBOL, [(_PREVIOUS, 4.0), (_TODAY, 4.0)])
+        for spec in BENCHMARK_SPECS:
+            close = 4.0 if spec.symbol == BENCHMARK_SYMBOL else 1.3
+            store.replace_benchmark_bars(spec.symbol, [(_PREVIOUS, close), (_TODAY, close)])
     app = create_app(
         market_data_store=store,
         market_sync=service,
@@ -242,19 +252,34 @@ def test_sync_refreshes_the_simulation_benchmark(tmp_path: Path) -> None:
         _settle(client, job_id)
 
         state = client.get(f"/api/v1/market-data/jobs/{job_id}").json()["data"]
-        assert state["result"]["benchmark"] == {"status": "ok", "bars": 4}
+        assert state["result"]["benchmark"]["status"] == "ok"
+        assert state["result"]["benchmark"]["bars"] == 8
+        assert set(state["result"]["benchmark"]["series"]) == {
+            BENCHMARK_SYMBOL,
+            NASDAQ_BENCHMARK_SYMBOL,
+        }
         assert store.read_benchmark_bars(BENCHMARK_SYMBOL) == [
             (date(2015, 1, 5), 3.1),
             (date(2015, 1, 6), 3.2),
             (_PREVIOUS, 4.0),
             (_TODAY, 4.1),
         ]
+        assert store.read_benchmark_bars(NASDAQ_BENCHMARK_SYMBOL) == [
+            (date(2015, 1, 5), 1.1),
+            (date(2015, 1, 6), 1.2),
+            (_PREVIOUS, 1.3),
+            (_TODAY, 1.4),
+        ]
         benchmark = client.get("/api/v1/market-data/store").json()["data"]["benchmark"]
         assert benchmark["rows"] == 4
         assert benchmark["end"] == _TODAY.isoformat()
         assert benchmark["last_sync"]["status"] == "ok"
-        assert benchmark["last_sync"]["bars"] == 4
+        assert benchmark["last_sync"]["bars"] == 8
         assert benchmark["last_sync"]["finished_at"]
+        series = {item["symbol"]: item for item in benchmark["series"]}
+        assert series[BENCHMARK_SYMBOL]["rows"] == 4
+        assert series[NASDAQ_BENCHMARK_SYMBOL]["rows"] == 4
+        assert series[NASDAQ_BENCHMARK_SYMBOL]["end"] == _TODAY.isoformat()
 
 
 def test_benchmark_sync_failure_stays_visible_on_the_store_status(tmp_path: Path) -> None:
@@ -295,6 +320,7 @@ def test_covered_session_still_refreshes_a_missing_benchmark(tmp_path: Path) -> 
         state = client.get(f"/api/v1/market-data/jobs/{job_id}").json()["data"]
         assert state["result"]["benchmark"]["status"] == "ok"
         assert store.read_benchmark_bars(BENCHMARK_SYMBOL)
+        assert store.read_benchmark_bars(NASDAQ_BENCHMARK_SYMBOL)
 
 
 def test_force_flag_bypasses_the_gate(tmp_path: Path) -> None:

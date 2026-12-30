@@ -140,7 +140,7 @@ def test_auto_sync_uses_latest_exchange_session_as_provider_end_date(
             )
 
         def __init__(self) -> None:
-            self.benchmark_rows = []
+            self.benchmark_rows: dict[str, list[tuple[date, float]]] = {}
             self.saved_calendar = None
             self.metadata: dict[str, str] = {}
 
@@ -151,13 +151,13 @@ def test_auto_sync_uses_latest_exchange_session_as_provider_end_date(
             self.metadata[key] = value
 
         def read_benchmark_bars(self, symbol, *, start_date, end_date):
-            assert symbol == "510300"
+            assert symbol in {"510300", "159941"}
             assert start_date == end_date == date(2026, 10, 9)
-            return self.benchmark_rows
+            return self.benchmark_rows.get(symbol, [])
 
         def replace_benchmark_bars(self, symbol, rows):
-            assert symbol == "510300"
-            self.benchmark_rows = rows
+            assert symbol in {"510300", "159941"}
+            self.benchmark_rows[symbol] = rows
             return len(rows)
 
         def save_market_trading_calendar(
@@ -205,10 +205,10 @@ def test_auto_sync_uses_latest_exchange_session_as_provider_end_date(
             self.calendar_calls += 1
             return (date(2026, 9, 30), date(2026, 10, 9))
 
-        def fetch_benchmark_bars(self, start_date, end_date, *, timeout):
+        def fetch_benchmark_bars(self, start_date, end_date, *, timeout, symbol="510300"):
             assert start_date == date(2015, 1, 1)
             assert end_date == date(2026, 10, 9)
-            return [(end_date, 4.123)]
+            return [(end_date, 4.123 if symbol == "510300" else 1.234)]
 
         def sync(self, config, progress_callback=None, *, detail_callback=None, abort_check=None):
             del progress_callback, detail_callback, abort_check
@@ -234,8 +234,10 @@ def test_auto_sync_uses_latest_exchange_session_as_provider_end_date(
     assert scheduler.submit_if_due() is not None
     assert runner.target is not None
     result = runner.target(lambda _current, _total: None)
-    assert result["benchmark"] == {"status": "ok", "bars": 1}
-    assert store.benchmark_rows == [(date(2026, 10, 9), 4.123)]
+    assert result["benchmark"]["status"] == "ok"
+    assert result["benchmark"]["bars"] == 2
+    assert store.benchmark_rows["510300"] == [(date(2026, 10, 9), 4.123)]
+    assert store.benchmark_rows["159941"] == [(date(2026, 10, 9), 1.234)]
     assert '"status": "ok"' in store.metadata["benchmark_sync_last_result"]
     assert [config.end_date for config in sync.configs] == (
         [] if stocks_covered else [date(2026, 10, 9)]

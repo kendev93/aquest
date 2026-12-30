@@ -16,8 +16,8 @@ type Trade = { date: string; signal_date: string; symbol: string; name?: string 
 type Position = { market: string; code: string; name: string | null; size: number; entry_price: number; mark: number; entry_date: string; latest_change_pct?: number | null; latest_change_date?: string | null }
 type PeriodRow = {
   key: string; label: string; start?: string | null; days?: number
-  strategy: number | null; benchmark: number | null; holdings: number | null
-  excess_benchmark: number | null; excess_holdings: number | null
+  strategy: number | null; benchmark: number | null; nasdaq: number | null; holdings: number | null
+  excess_benchmark: number | null; excess_nasdaq: number | null; excess_holdings: number | null
 }
 type SimulationMetrics = {
   trading: {
@@ -61,14 +61,15 @@ type Simulation = {
   equity: { date: string; value: number }[]
   positions?: Position[]; trades?: Trade[]; trades_total?: number; all_trades?: Trade[]; rebalance_band_pct?: number
   benchmark?: { label?: string; dates: string[]; totals: number[] } | null
+  nasdaq_benchmark?: { label?: string; dates: string[]; totals: number[] } | null
   holdings_benchmark?: { label?: string; dates: string[]; totals: number[] } | null
   next_actions?: {
     signal_date: string; warning?: string | null
     actions: { direction: string; symbol: string; name?: string | null; reason: string; kind?: string }[]
   } | null
-  day_return?: number | null; benchmark_return?: number | null; holdings_return?: number | null
-  benchmark_day_return?: number | null; holdings_day_return?: number | null
-  excess_benchmark?: number | null; excess_holdings?: number | null
+  day_return?: number | null; benchmark_return?: number | null; nasdaq_return?: number | null; holdings_return?: number | null
+  benchmark_day_return?: number | null; nasdaq_day_return?: number | null; holdings_day_return?: number | null
+  excess_benchmark?: number | null; excess_nasdaq?: number | null; excess_holdings?: number | null
   metrics?: SimulationMetrics
 }
 
@@ -563,18 +564,24 @@ const detailCurve = computed<IndividualResearchFullBacktest | null>(() => {
         <p v-else class="simulation-empty">{{ items.length ? '等待下一交易日行情与信号齐备后生成净值。' : '还没有模拟盘，创建后可在这里对比收益。' }}</p>
         <div v-if="items.length" class="table-wrap">
           <table data-testid="simulation-comparison-table">
-            <thead><tr><th>模拟盘</th><th>榜单</th><th>持仓</th><th><button class="simulation-sort" type="button" data-testid="simulation-sort-total-return" :title="sortHint('total_return', '累计收益')" @click="setSort('total_return')">累计收益{{ sortGlyph('total_return') }}</button></th><th><button class="simulation-sort" type="button" data-testid="simulation-sort-day-return" :title="sortHint('day_return', '最新交易日收益')" @click="setSort('day_return')">最新交易日收益{{ sortGlyph('day_return') }}</button></th><th>沪深300同期</th><th>持仓等权同期</th><th><button class="simulation-sort" type="button" data-testid="simulation-sort-max-drawdown" :title="sortHint('max_drawdown', '最大回撤')" @click="setSort('max_drawdown')">最大回撤{{ sortGlyph('max_drawdown') }}</button></th><th>换手倍数</th><th>状态</th></tr></thead>
+            <thead><tr><th>模拟盘</th><th>榜单</th><th>持仓</th><th><button class="simulation-sort" type="button" data-testid="simulation-sort-total-return" :title="sortHint('total_return', '累计收益')" @click="setSort('total_return')">累计收益{{ sortGlyph('total_return') }}</button></th><th><button class="simulation-sort" type="button" data-testid="simulation-sort-day-return" :title="sortHint('day_return', '最新交易日收益')" @click="setSort('day_return')">最新交易日收益{{ sortGlyph('day_return') }}</button></th><th>沪深300同期</th><th>纳斯达克同期</th><th>持仓等权同期</th><th><button class="simulation-sort" type="button" data-testid="simulation-sort-max-drawdown" :title="sortHint('max_drawdown', '最大回撤')" @click="setSort('max_drawdown')">最大回撤{{ sortGlyph('max_drawdown') }}</button></th><th>换手倍数</th><th>状态</th></tr></thead>
             <tbody>
               <tr v-for="item in sortedItems" :key="item.id">
                 <td><button class="text-button simulation-name" type="button" :aria-pressed="detail?.id === item.id" @click="select(item.id)">{{ item.name }}</button><button class="text-button simulation-rename" type="button" :disabled="busy" @click="rename(item)">改名</button></td>
                 <td>{{ labels[item.objective] }} · {{ rankLabels[item.ranking as Rank] }}</td>
                 <td>{{ item.holding_count }}/{{ item.max_positions ?? 5 }}</td>
-                <td>{{ formatSignedPercent(item.total_return) }}<small class="simulation-excess">较300 {{ formatSignedPercent(item.excess_benchmark ?? null) }} · 较持仓 {{ formatSignedPercent(item.excess_holdings ?? null) }}</small></td>
+                <td>{{ formatSignedPercent(item.total_return) }}<small class="simulation-excess">较300 {{ formatSignedPercent(item.excess_benchmark ?? null) }} · 较纳指 {{ formatSignedPercent(item.excess_nasdaq ?? null) }} · 较持仓 {{ formatSignedPercent(item.excess_holdings ?? null) }}</small></td>
                 <td>{{ formatSignedPercent(item.day_return ?? null) }}<small class="simulation-excess">{{ item.equity.at(-1)?.date ?? '—' }}</small></td>
                 <td>
                   {{ formatSignedPercent(item.benchmark_return ?? null) }}
                   <small class="simulation-excess" title="基准最新净值相对上一交易日的涨跌幅">
                     较上日 <span :class="{ 'simulation-positive': (item.benchmark_day_return ?? 0) > 0, 'simulation-negative': (item.benchmark_day_return ?? 0) < 0 }">{{ formatSignedPercent(item.benchmark_day_return ?? null) }}</span>
+                  </small>
+                </td>
+                <td>
+                  {{ formatSignedPercent(item.nasdaq_return ?? null) }}
+                  <small class="simulation-excess" title="基准最新净值相对上一交易日的涨跌幅">
+                    较上日 <span :class="{ 'simulation-positive': (item.nasdaq_day_return ?? 0) > 0, 'simulation-negative': (item.nasdaq_day_return ?? 0) < 0 }">{{ formatSignedPercent(item.nasdaq_day_return ?? null) }}</span>
                   </small>
                 </td>
                 <td>
@@ -604,7 +611,7 @@ const detailCurve = computed<IndividualResearchFullBacktest | null>(() => {
             <button v-for="option in curveRanges" :key="option.key" :aria-pressed="curveRange === option.key" @click="curveRange = option.key">{{ option.label }}</button>
           </div>
         </div>
-        <IndividualResearchBacktestDetail v-if="detailCurve" :backtest="detailCurve" :benchmark-label="detail.benchmark?.label" :secondary-benchmark="detail.holdings_benchmark" hide-metrics hide-trades return-curve />
+        <IndividualResearchBacktestDetail v-if="detailCurve" :backtest="detailCurve" :benchmark-label="detail.benchmark?.label" :secondary-benchmark="detail.holdings_benchmark" :tertiary-benchmark="detail.nasdaq_benchmark" hide-metrics hide-trades return-curve />
         <p v-else class="simulation-empty">等待下一交易日行情与信号齐备后生成净值。</p>
         <template v-if="detail.metrics">
           <div class="simulation-period-grid">
@@ -612,14 +619,16 @@ const detailCurve = computed<IndividualResearchFullBacktest | null>(() => {
               <h3>区间表现</h3>
               <div class="table-wrap">
                 <table>
-                  <thead><tr><th>区间</th><th>策略</th><th>沪深300</th><th>持仓等权</th><th>较300</th><th>较持仓</th></tr></thead>
+                  <thead><tr><th>区间</th><th>策略</th><th>沪深300</th><th>纳斯达克</th><th>持仓等权</th><th>较300</th><th>较纳指</th><th>较持仓</th></tr></thead>
                   <tbody>
                     <tr v-for="row in detail.metrics.ranges" :key="row.key">
                       <td>{{ row.label }}</td>
                       <td>{{ formatSignedPercent(row.strategy) }}</td>
                       <td>{{ formatSignedPercent(row.benchmark) }}</td>
+                      <td>{{ formatSignedPercent(row.nasdaq ?? null) }}</td>
                       <td>{{ formatSignedPercent(row.holdings) }}</td>
                       <td>{{ formatSignedPercent(row.excess_benchmark) }}</td>
+                      <td>{{ formatSignedPercent(row.excess_nasdaq ?? null) }}</td>
                       <td>{{ formatSignedPercent(row.excess_holdings) }}</td>
                     </tr>
                   </tbody>
@@ -650,12 +659,13 @@ const detailCurve = computed<IndividualResearchFullBacktest | null>(() => {
           <h3>阶段收益</h3>
           <div class="table-wrap">
             <table>
-              <thead><tr><th>区间</th><th>策略</th><th>沪深300</th><th>持仓等权</th></tr></thead>
+              <thead><tr><th>区间</th><th>策略</th><th>沪深300</th><th>纳斯达克</th><th>持仓等权</th></tr></thead>
               <tbody>
                 <tr v-for="row in detail.metrics.stages" :key="row.key">
                   <td>{{ row.label }}（{{ row.days }} 个净值日）</td>
                   <td>{{ formatSignedPercent(row.strategy) }}</td>
                   <td>{{ formatSignedPercent(row.benchmark) }}</td>
+                  <td>{{ formatSignedPercent(row.nasdaq ?? null) }}</td>
                   <td>{{ formatSignedPercent(row.holdings) }}</td>
                 </tr>
               </tbody>

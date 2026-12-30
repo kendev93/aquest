@@ -8,7 +8,12 @@ import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 
-from aquest.market_data.benchmark import BENCHMARK_LABEL, BENCHMARK_SYMBOL
+from aquest.market_data.benchmark import (
+    BENCHMARK_LABEL,
+    BENCHMARK_SYMBOL,
+    NASDAQ_BENCHMARK_LABEL,
+    NASDAQ_BENCHMARK_SYMBOL,
+)
 from aquest.market_data.store import MarketDataStore
 from aquest.strategy_discovery.postgres_job_store import PostgresStrategyJobStore
 from aquest.strategy_pool import simulation_archive, simulations
@@ -27,6 +32,10 @@ def test_simulation_list_reads_benchmark_once_and_respects_each_account_window(
     store.replace_benchmark_bars(
         BENCHMARK_SYMBOL,
         [(date(2026, 11, 24), 4.0), (date(2026, 11, 25), 4.2), (date(2026, 11, 26), 4.4)],
+    )
+    store.replace_benchmark_bars(
+        NASDAQ_BENCHMARK_SYMBOL,
+        [(date(2026, 11, 24), 1.0), (date(2026, 11, 25), 1.1), (date(2026, 11, 26), 1.2)],
     )
 
     def account(key, days):
@@ -58,10 +67,19 @@ def test_simulation_list_reads_benchmark_once_and_respects_each_account_window(
 
     monkeypatch.setattr(store, "read_benchmark_bars", benchmark)
     short, long, empty = pool.read()
-    assert calls == [date(2026, 11, 26)]
+    assert calls == [date(2026, 11, 26), date(2026, 11, 26)]
     assert short["benchmark_return"] == pytest.approx(0.05)
     assert long["benchmark_return"] == pytest.approx(0.10)
     assert empty["benchmark_return"] is None
+    assert short["nasdaq_return"] == pytest.approx(1.1 / 1.0 - 1)
+    assert long["nasdaq_return"] == pytest.approx(1.2 / 1.0 - 1)
+    assert empty["nasdaq_return"] is None
+    detail = pool.read("short")[0]
+    assert detail["nasdaq_benchmark"] == {
+        "label": NASDAQ_BENCHMARK_LABEL,
+        "dates": ["2026-11-24", "2026-11-25"],
+        "totals": [1.0, 1.1],
+    }
 
 
 def test_simulation_replays_signal_only_rank_and_replaces_only_after_filled_sale(
@@ -209,6 +227,8 @@ def test_simulation_replays_signal_only_rank_and_replaces_only_after_filled_sale
         "dates": ["2026-11-24", "2026-11-26"],
         "totals": [4.0, 4.2],
     }
+    assert result["nasdaq_benchmark"] is None
+    assert result["nasdaq_return"] is None
     assert result["holdings_benchmark"] is None
     assert result["benchmark_return"] == pytest.approx(4.2 / 4.0 - 1)
     assert result["holdings_return"] is None

@@ -351,9 +351,9 @@ it('shows the detail return curve with range shortcuts and buy/sell markers', as
       { date: '2026-11-27', signal_date: '2026-11-26', symbol: 'SH600000', name: '浦发银行', direction: 'SELL', price: 11, size: 100, reason: '卖出条件', pnl: 90 },
     ],
     trades_total: 2,
-    day_return: 0.01, benchmark_return: 0.02, holdings_return: 0.015,
-    benchmark_day_return: 0.005, holdings_day_return: -0.003,
-    excess_benchmark: -0.01, excess_holdings: -0.005,
+    day_return: 0.01, benchmark_return: 0.02, nasdaq_return: 0.03, holdings_return: 0.015,
+    benchmark_day_return: 0.005, nasdaq_day_return: -0.001, holdings_day_return: -0.003,
+    excess_benchmark: -0.01, excess_nasdaq: -0.01, excess_holdings: -0.005,
     metrics: {
       trading: {
         closed: 1, win_rate: 1, payoff_ratio: null, profit_factor: null,
@@ -372,8 +372,8 @@ it('shows the detail return curve with range shortcuts and buy/sell markers', as
         up_capture: null, down_capture: null, excess_max_drawdown: 0,
       },
       concentration: { max_weight: 0, top3_weight: 0, hhi: 0, cash_ratio: 0.9 },
-      ranges: [{ key: '1m', label: '近 1 月', start: '2026-06-30', strategy: 0.02, benchmark: 0.05, holdings: 0.03, excess_benchmark: -0.03, excess_holdings: -0.01 }],
-      stages: [{ key: '5d', label: '近 5 日', days: 2, start: '2026-06-30', strategy: 0.02, benchmark: 0.05, holdings: 0.03, excess_benchmark: -0.03, excess_holdings: -0.01 }],
+      ranges: [{ key: '1m', label: '近 1 月', start: '2026-06-30', strategy: 0.02, benchmark: 0.05, nasdaq: 0.04, holdings: 0.03, excess_benchmark: -0.03, excess_nasdaq: -0.02, excess_holdings: -0.01 }],
+      stages: [{ key: '5d', label: '近 5 日', days: 2, start: '2026-06-30', strategy: 0.02, benchmark: 0.05, nasdaq: 0.04, holdings: 0.03, excess_benchmark: -0.03, excess_nasdaq: -0.02, excess_holdings: -0.01 }],
     },
     next_actions: {
       signal_date: '2026-11-27',
@@ -387,6 +387,11 @@ it('shows the detail return curve with range shortcuts and buy/sell markers', as
       label: '沪深300ETF 510300 · 前复权',
       dates: ['2026-06-30', '2026-11-26', '2026-11-27'],
       totals: [4.0, 4.1, 4.2],
+    },
+    nasdaq_benchmark: {
+      label: '纳指ETF 159941 · 前复权',
+      dates: ['2026-06-30', '2026-11-26', '2026-11-27'],
+      totals: [1.0, 1.1, 1.2],
     },
     holdings_benchmark: {
       label: '持仓等权 · 每日再平衡',
@@ -410,6 +415,7 @@ it('shows the detail return curve with range shortcuts and buy/sell markers', as
     await flushPromises()
     expect(wrapper.text()).toContain('最新交易日收益')
     expect(wrapper.text()).toContain('沪深300同期')
+    expect(wrapper.text()).toContain('纳斯达克同期')
     expect(wrapper.text()).toContain('持仓等权同期')
     expect(wrapper.text()).toContain('较上日 +0.50%')
     expect(wrapper.text()).toContain('较上日 -0.30%')
@@ -419,6 +425,7 @@ it('shows the detail return curve with range shortcuts and buy/sell markers', as
     expect(wrapper.findAll('.segmented-tabs button').map(button => button.text()))
       .toEqual(['近 1 月', '近 3 月', '近半年', '近 1 年', '今年以来', '成立以来'])
     expect(wrapper.text()).toContain('沪深300ETF 510300 · 前复权')
+    expect(wrapper.text()).toContain('纳指ETF 159941 · 前复权')
     expect(wrapper.text()).toContain('持仓等权 · 每日再平衡')
     expect(wrapper.text()).toContain('区间表现')
     const daily = wrapper.get('.simulation-daily')

@@ -180,6 +180,44 @@ def test_fetch_tencent_benchmark_history_requests_forward_adjusted_closes() -> N
     assert params["_var"] == "kline_day2026"
 
 
+def test_benchmark_fetchers_use_shenzhen_prefix_for_nasdaq_etf() -> None:
+    eastmoney_transport = FakeTransport(
+        [
+            {
+                "data": {
+                    "klines": [
+                        "2026-11-27,1.10,1.12,1.13,1.09,1000,1120,0.1,0.0,0.0,0.2",
+                    ]
+                }
+            }
+        ]
+    )
+    OnlineMarketClient(transport=eastmoney_transport).fetch_benchmark_history(
+        "159941", "20261101", "20261201", timeout=8.0
+    )
+    assert eastmoney_transport.calls[0][1]["secid"] == "0.159941"
+
+    tencent_transport = FakeTransport(
+        [
+            {
+                "code": 0,
+                "data": {
+                    "sz159941": {
+                        "qfqday": [
+                            ["2026-11-27", "1.100", "1.120", "1.13", "1.09"],
+                        ]
+                    }
+                },
+            }
+        ]
+    )
+    frame = OnlineMarketClient(transport=tencent_transport).fetch_tencent_benchmark_history(
+        "159941", "20261101", "20261201", timeout=8.0
+    )
+    assert frame["close"].tolist() == [1.12]
+    assert tencent_transport.calls[0][1]["param"] == "sz159941,day,2026-01-01,2027-12-31,640,qfq"
+
+
 def test_eastmoney_empty_kline_list_is_an_explicit_valid_no_data_response() -> None:
     transport = FakeTransport([{"data": {"klines": []}}])
 

@@ -175,17 +175,24 @@ export function useMarketDataProgress(options: MarketDataProgressOptions) {
     return Object.entries(counts).map(([label, count]) => `${label} ${count}`).join(' · ')
   })
 
-  /** 模拟盘对比基准的本地覆盖：最新到哪一天、有多少根。 */
+  /** 模拟盘对比基准的本地覆盖：每只基准最新到哪一天、有多少根。 */
   const benchmarkMetaText = computed(() => {
     const benchmark = storeStatus.value?.benchmark
     if (!benchmark) return ''
-    if (benchmark.rows <= 0) return `${benchmark.label}：尚未同步`
-    return `${benchmark.label}：最新 ${benchmark.end ?? '—'} · ${benchmark.rows} 根`
+    const series = benchmark.series?.length ? benchmark.series : [benchmark]
+    return series.map(item => (
+      item.rows <= 0
+        ? `${item.label}：尚未同步`
+        : `${item.label}：最新 ${item.end ?? '—'} · ${item.rows} 根`
+    )).join('；')
   })
 
-  const benchmarkSyncFailed = computed(
-    () => storeStatus.value?.benchmark?.last_sync?.status === 'failed',
-  )
+  const benchmarkSyncFailed = computed(() => {
+    const lastSync = storeStatus.value?.benchmark?.last_sync
+    if (!lastSync) return false
+    return lastSync.status === 'failed'
+      || Object.values(lastSync.series ?? {}).some(item => item.status === 'failed')
+  })
 
   /**
    * 最近一次基准同步结果。
@@ -197,11 +204,22 @@ export function useMarketDataProgress(options: MarketDataProgressOptions) {
     const lastSync = storeStatus.value?.benchmark?.last_sync
     if (!lastSync) return ''
     const at = lastSync.finished_at ? ` · ${formatChinaTimestamp(lastSync.finished_at)}` : ''
-    if (lastSync.status === 'failed') {
-      return `最近一次基准同步失败${at}：${lastSync.message ?? '原因未记录'}`
+    const series = Object.values(lastSync.series ?? {})
+    const failed = series.filter(item => item.status === 'failed')
+    if (lastSync.status === 'failed' || failed.length) {
+      const detail = failed.length
+        ? failed.map(item => `${item.label}：${item.message ?? '原因未记录'}`).join('；')
+        : lastSync.message ?? '原因未记录'
+      return `最近一次基准同步失败${at}：${detail}`
     }
     if (lastSync.status === 'skipped') {
       return `最近一次基准同步跳过${at}：${lastSync.message ?? '当前行情源不支持'}`
+    }
+    if (series.length) {
+      const text = series.length === 1
+        ? (typeof series[0]!.bars === 'number' ? `写入 ${series[0]!.bars} 根` : '已刷新')
+        : series.map(item => `${typeof item.bars === 'number' ? `写入 ${item.bars} 根` : '已刷新'}（${item.symbol}）`).join('、')
+      return `最近一次基准同步：${text}${at}`
     }
     const bars = typeof lastSync.bars === 'number' ? `写入 ${lastSync.bars} 根` : '已刷新'
     return `最近一次基准同步：${bars}${at}`
@@ -210,8 +228,13 @@ export function useMarketDataProgress(options: MarketDataProgressOptions) {
   const benchmarkBehindText = computed(() => {
     const benchmark = storeStatus.value?.benchmark
     const dataEnd = storeStatus.value?.data_end
-    if (!benchmark || benchmark.rows <= 0 || !benchmark.end || !dataEnd) return ''
-    return benchmark.end < dataEnd ? `基准最新只到 ${benchmark.end}，落后行情 ${dataEnd}` : ''
+    if (!benchmark || !dataEnd) return ''
+    const series = benchmark.series?.length ? benchmark.series : [benchmark]
+    const behind = series.filter(item => item.rows > 0 && item.end && item.end < dataEnd)
+    if (!behind.length) return ''
+    return behind.map(item => (
+      `${series.length > 1 ? `${item.label} ` : ''}基准最新只到 ${item.end}，落后行情 ${dataEnd}`
+    )).join('；')
   })
 
   /**
