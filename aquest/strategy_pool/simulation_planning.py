@@ -6,7 +6,7 @@ import json
 import logging
 from collections.abc import Mapping
 from dataclasses import replace
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any, cast
 from zoneinfo import ZoneInfo
 
@@ -27,6 +27,8 @@ from .simulation_archive import required_rank_version
 from .simulation_orders import (
     DEFAULT_REBALANCE_BAND_PCT,
     DEFAULT_SLOTS,
+    MONTH_EMPTY_REASON,
+    MONTH_REDUCED_REASON,
     STRATEGY_REPLACED_REASON,
     _archived_exits,
     _archived_versions,
@@ -34,6 +36,7 @@ from .simulation_orders import (
     _pool_snapshot,
     _strategy_replaced,
     _symbol,
+    month_position_rule,
     rank_buys,
     rebalance_targets,
 )
@@ -91,11 +94,36 @@ class _SimulationPlanningMixin:
                 "warning": "该日的信号归档缺少当前排序所需的指标，暂时无法推进",
             }
         slots = int(config.get("max_positions", DEFAULT_SLOTS))
+        cutoff = execution_cutoff(self.store, signal_day)
+        trade_day = cutoff.date() if cutoff is not None else signal_day + timedelta(days=1)
+        exposure_scale, exposure_reason = month_position_rule(config, trade_day)
         self.engine._refresh_corporate_action_cache()
         snapshot = _pool_snapshot(data)
         archived_versions = _archived_versions(data)
         archived_exits = _archived_exits(data)
-        late_versions = self._late_versions(data, execution_cutoff(self.store, signal_day))
+        late_versions = self._late_versions(data, cutoff)
+        if exposure_scale <= 0:
+            reason = exposure_reason or MONTH_EMPTY_REASON
+            actions = [
+                {
+                    "direction": "SELL",
+                    "symbol": symbol,
+                    "name": position.get("name"),
+                    "reason": reason,
+                    "kind": "exit",
+                }
+                for symbol, position in state["positions"].items()
+            ]
+            warning = (
+                "模拟盘已暂停，恢复后才会执行"
+                if state["paused"]
+                else f"月份规则：{trade_day.month}月空仓，本月不执行买入"
+            )
+            return {
+                "signal_date": signal_day.isoformat(),
+                "actions": actions,
+                "warning": warning,
+            }
         actions, remaining, sold = self._plan_position_exits(
             state,
             signal_day=signal_day,
@@ -116,7 +144,17 @@ class _SimulationPlanningMixin:
                 late_versions=late_versions,
             )
         )
-        actions.extend(self._plan_rebalance_actions(state, config, slots, signal_day, sold))
+        actions.extend(
+            self._plan_rebalance_actions(
+                state,
+                config,
+                slots,
+                signal_day,
+                sold,
+                exposure_scale=exposure_scale,
+                exposure_reason=exposure_reason,
+            )
+        )
         return {
             "signal_date": signal_day.isoformat(),
             "actions": actions,
@@ -211,6 +249,9 @@ class _SimulationPlanningMixin:
         slots: int,
         signal_day: date,
         sold: set[str],
+        *,
+        exposure_scale: float = 1.0,
+        exposure_reason: str | None = None,
     ) -> list[dict[str, object]]:
         """用信号日收盘价重算再平衡目标并生成调仓预览。"""
 
@@ -225,25 +266,44 @@ class _SimulationPlanningMixin:
         for bar in bars.itertuples(index=False):
             symbol = f"{bar.market}{bar.code}"
             plan_positions[symbol]["mark"] = float(bar.close)
-        targets = rebalance_targets(
-            {
-                "positions": plan_positions,
-                "pending": dict.fromkeys(sold, {}),
-                "cash": state["cash"],
-            },
-            slots,
-            float(config.get("rebalance_band_pct", DEFAULT_REBALANCE_BAND_PCT)) / 100,
-        )
+        if exposure_scale < 1:
+            equity = state["cash"] + sum(
+                position["size"] * position["mark"]
+                for symbol, position in plan_positions.items()
+                if symbol not in sold
+            )
+            targets = {
+                symbol: equity * exposure_scale / slots
+                for symbol in plan_positions
+                if symbol not in sold
+            }
+        else:
+            targets = rebalance_targets(
+                {
+                    "positions": plan_positions,
+                    "pending": dict.fromkeys(sold, {}),
+                    "cash": state["cash"],
+                },
+                slots,
+                float(config.get("rebalance_band_pct", DEFAULT_REBALANCE_BAND_PCT)) / 100,
+            )
         actions: list[dict[str, object]] = []
         for symbol, target in targets.items():
             position = plan_positions[symbol]
-            overweight = position["size"] * position["mark"] > target
+            value = position["size"] * position["mark"]
+            overweight = value > target
+            if exposure_scale < 1:
+                if not overweight and target - value <= max(1.0, target * 0.02):
+                    continue
+                reason = exposure_reason or MONTH_REDUCED_REASON if overweight else "再平衡补仓"
+            else:
+                reason = "再平衡减仓" if overweight else "再平衡补仓"
             actions.append(
                 {
                     "direction": "SELL" if overweight else "BUY",
                     "symbol": symbol,
                     "name": position.get("name"),
-                    "reason": "再平衡减仓" if overweight else "再平衡补仓",
+                    "reason": reason,
                     "kind": "rebalance",
                 }
             )

@@ -14,6 +14,12 @@ const request = createRequestClient({ errorClass: ApiError, messages: { fallback
 type Objective = 'annual_return' | 'sharpe'
 type Trade = { date: string; signal_date: string; symbol: string; name?: string | null; direction: string; price: number; size: number; reason: string; rank?: number; pnl?: number }
 type Position = { market: string; code: string; name: string | null; size: number; entry_price: number; mark: number; entry_date: string; latest_change_pct?: number | null; latest_change_date?: string | null }
+type MarketCapStyle = {
+  as_of: string | null; count: number; covered: number; total_positions: number
+  median_mv: number; mean_mv: number
+  buckets: { key: string; label: string; count: number; ratio: number }[]
+  positions: { symbol: string; name?: string | null; float_mv: number }[]
+}
 type PeriodRow = {
   key: string; label: string; start?: string | null; days?: number
   strategy: number | null; benchmark: number | null; smallcap: number | null; nasdaq: number | null; holdings: number | null
@@ -60,6 +66,8 @@ type Simulation = {
   turnover: number; holding_count: number; max_positions?: number
   equity: { date: string; value: number }[]
   positions?: Position[]; trades?: Trade[]; trades_total?: number; all_trades?: Trade[]; rebalance_band_pct?: number
+  empty_months?: number[]; reduced_months?: number[]; reduced_position_pct?: number
+  market_cap_style?: MarketCapStyle | null
   benchmark?: { label?: string; dates: string[]; totals: number[] } | null
   smallcap_benchmark?: { label?: string; dates: string[]; totals: number[] } | null
   nasdaq_benchmark?: { label?: string; dates: string[]; totals: number[] } | null
@@ -94,6 +102,10 @@ const name = ref('')
 const cash = ref(1_000_000)
 const maxPositions = ref(5)
 const rebalanceBand = ref(5)
+const emptyMonths = ref<number[]>([])
+const reducedMonths = ref<number[]>([])
+const reducedPct = ref(50)
+const monthChoices = Array.from({ length: 12 }, (_, index) => index + 1)
 const loadingDays = ref(false)
 const days = ref<string[]>([])
 const requestedDate = ref(query.get('start_date') ?? '')
@@ -195,6 +207,9 @@ async function create(): Promise<void> {
         name: name.value, objective: objective.value, ranking: ranking.value,
         start_date: startDate.value, initial_cash: cash.value, max_positions: maxPositions.value,
         rebalance_band_pct: rebalanceBand.value,
+        empty_months: [...emptyMonths.value].sort((a, b) => a - b),
+        reduced_months: [...reducedMonths.value].sort((a, b) => a - b),
+        reduced_position_pct: reducedPct.value,
       }),
     })
     creating.value = false
@@ -251,6 +266,16 @@ async function remove(item: Simulation): Promise<void> {
 }
 
 watch([objective, ranking], () => { void loadDays() })
+watch(emptyMonths, months => {
+  if (reducedMonths.value.some(month => months.includes(month))) {
+    reducedMonths.value = reducedMonths.value.filter(month => !months.includes(month))
+  }
+})
+watch(reducedMonths, months => {
+  if (emptyMonths.value.some(month => months.includes(month))) {
+    emptyMonths.value = emptyMonths.value.filter(month => !months.includes(month))
+  }
+})
 onActivated(() => {
   const search = window.location.search
   if (search !== previousSearch) {
@@ -541,6 +566,19 @@ const detailExtraBenchmarks = computed(() => {
           <label>持仓上限（只）<input v-model.number="maxPositions" data-testid="simulation-max-positions" type="number" min="1" max="100" step="1" required /></label>
           <label>再平衡阈值（百分点）<input v-model.number="rebalanceBand" data-testid="simulation-rebalance-band" type="number" min="0" max="100" step="1" placeholder="0 表示关闭" required /></label>
           <label>初始资金<input v-model.number="cash" type="number" min="1000" max="100000000" required /></label>
+          <div class="simulation-month-field">
+            <span>空仓月份（整月清仓停买）</span>
+            <div class="simulation-month-grid" data-testid="simulation-empty-months">
+              <label v-for="month in monthChoices" :key="`empty-${month}`"><input v-model="emptyMonths" type="checkbox" :value="month" />{{ month }}月</label>
+            </div>
+          </div>
+          <div class="simulation-month-field">
+            <span>降仓月份（按比例缩减仓位）</span>
+            <div class="simulation-month-grid" data-testid="simulation-reduced-months">
+              <label v-for="month in monthChoices" :key="`reduced-${month}`"><input v-model="reducedMonths" type="checkbox" :value="month" />{{ month }}月</label>
+            </div>
+          </div>
+          <label>降仓后仓位比例（%）<input v-model.number="reducedPct" data-testid="simulation-reduced-pct" type="number" min="1" max="100" step="5" required /></label>
           <div class="simulation-form-footer">
             <p v-if="!loadingDays && !days.length" class="simulation-copy">
               暂无可用日期。旧版信号缺少排序归档，请到 <a class="simulation-back" href="/strategy-pool">全市场策略池</a> 完成一轮新版信号扫描。
@@ -615,6 +653,11 @@ const detailExtraBenchmarks = computed(() => {
 
       <section v-if="detail" class="panel-card">
         <h2>{{ detail.name }} · 持仓与成交</h2>
+        <p v-if="(detail.empty_months?.length ?? 0) > 0 || (detail.reduced_months?.length ?? 0) > 0" class="simulation-copy">
+          月份规则：<template v-if="detail.empty_months?.length">空仓 {{ detail.empty_months.join('、') }} 月</template>
+          <template v-if="detail.empty_months?.length && detail.reduced_months?.length"> · </template>
+          <template v-if="detail.reduced_months?.length">降仓 {{ detail.reduced_months.join('、') }} 月（仓位 {{ detail.reduced_position_pct ?? 50 }}%）</template>
+        </p>
         <dl class="simulation-metrics">
           <div><dt>总资产</dt><dd>{{ formatNumber(detail.value) }}</dd><TermHint class="metric-hint" term="totalAssets" /></div>
           <div><dt>现金</dt><dd>{{ formatNumber(detail.cash) }}</dd><TermHint class="metric-hint" term="availableCash" /></div>
@@ -776,6 +819,21 @@ const detailExtraBenchmarks = computed(() => {
             </tr></tbody>
           </table>
         </div>
+        <template v-if="detail.market_cap_style">
+          <h3>持仓市值分布（流通市值，{{ detail.market_cap_style.as_of ?? '—' }}）</h3>
+          <p class="simulation-copy">中位 {{ formatNumber(detail.market_cap_style.median_mv, 1) }} 亿 · 均值 {{ formatNumber(detail.market_cap_style.mean_mv, 1) }} 亿 · 覆盖 {{ detail.market_cap_style.covered }} / {{ detail.market_cap_style.total_positions }} 只持仓</p>
+          <div class="table-wrap">
+            <table data-testid="simulation-market-cap-style">
+              <thead><tr><th>市值区间</th><th>数量</th><th>占比</th></tr></thead>
+              <tbody>
+                <tr v-for="bucket in detail.market_cap_style.buckets" :key="bucket.key">
+                  <td>{{ bucket.label }}</td><td>{{ bucket.count }}</td><td>{{ formatPercent(bucket.ratio) }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="simulation-copy">逐仓：<span v-for="pos in detail.market_cap_style.positions" :key="pos.symbol">{{ pos.name ?? pos.symbol }} {{ formatNumber(pos.float_mv, 1) }} 亿；</span></p>
+        </template>
         <h3>下个交易日操作</h3>
         <template v-if="detail.next_actions">
           <p class="simulation-copy">基于 {{ detail.next_actions.signal_date }} 收盘信号，下一交易日开盘执行；按开盘价成交、不计费用。</p>
@@ -833,6 +891,9 @@ const detailExtraBenchmarks = computed(() => {
 .simulation-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 14px; }
 .simulation-form label { display: grid; gap: 6px; min-width: 0; color: var(--muted); font-size: 12px; }
 .simulation-form input, .simulation-form select { min-width: 0; }
+.simulation-month-field { grid-column: 1 / -1; display: grid; gap: 6px; color: var(--muted); font-size: 12px; }
+.simulation-month-grid { display: flex; flex-wrap: wrap; gap: 8px 12px; }
+.simulation-month-grid label { display: inline-flex; align-items: center; gap: 4px; color: var(--text); font-size: 12px; }
 .simulation-form-footer { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 12px; padding-top: 14px; border-top: 1px solid var(--border); }
 .simulation-form-footer .simulation-copy { margin-right: auto; }
 .simulation-empty { margin: 0; padding: 20px 14px; border: 1px dashed var(--border-strong); border-radius: 6px; color: var(--muted); font-size: 13px; }

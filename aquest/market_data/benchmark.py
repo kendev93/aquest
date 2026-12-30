@@ -31,6 +31,8 @@ BENCHMARK_FETCH_TIMEOUT_SECONDS = 30.0
 #: 最近一次基准同步结果写进行情库 ``data_meta``；行情页据此常驻展示成功/失败，
 #: 不再只留在那条同步任务的结果字段里被下一次刷新盖掉。
 BENCHMARK_SYNC_META_KEY = "benchmark_sync_last_result"
+#: 全 A 股流通市值快照（亿元）缓存；模拟盘详情据此展示持仓市值分布。
+MARKET_CAP_SNAPSHOT_META_KEY = "market_cap_snapshot"
 
 
 @dataclass(frozen=True)
@@ -95,6 +97,46 @@ def refresh_benchmark_bars(
         raise BenchmarkSyncError(f"基准行情写入失败：{exc}") from exc
 
 
+def refresh_market_cap_snapshot(
+    store: MarketDataStore,
+    source: object,
+    *,
+    as_of: date,
+) -> int:
+    """刷新全 A 股流通市值快照并写入 ``data_meta``；失败只记日志，不影响基准同步。"""
+
+    fetcher = getattr(source, "fetch_market_caps", None)
+    if not callable(fetcher):
+        return 0
+    try:
+        raw = fetcher()
+    except Exception as exc:  # noqa: BLE001 - 市值快照是附加展示信息，失败不拖垮行情同步
+        logging.getLogger(__name__).warning("市值快照刷新失败：%s", str(exc)[:200])
+        return 0
+    if not isinstance(raw, dict):
+        return 0
+    caps: dict[str, float] = {}
+    for symbol, value in raw.items():
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(symbol, str) and symbol and math.isfinite(number) and number > 0:
+            caps[symbol] = round(number, 4)
+    if not caps:
+        return 0
+    payload = {"as_of": as_of.isoformat(), "float_mv": caps}
+    try:
+        store.set_meta(
+            MARKET_CAP_SNAPSHOT_META_KEY,
+            json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
+        )
+    except Exception:  # noqa: BLE001 - 附加快照写失败不影响主流程
+        logging.getLogger(__name__).warning("市值快照写入失败", exc_info=True)
+        return 0
+    return len(caps)
+
+
 def sync_benchmark(
     store: MarketDataStore,
     source: object,
@@ -156,6 +198,7 @@ def sync_benchmark(
         }
         if failures:
             result["message"] = "基准行情刷新失败：" + "；".join(failures)
+    refresh_market_cap_snapshot(store, source, as_of=end_date or now.date())
     try:
         store.set_meta(
             BENCHMARK_SYNC_META_KEY,

@@ -4,7 +4,7 @@ from datetime import date
 from typing import Literal, cast
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from aquest.strategy_pool.simulations import DEFAULT_SLOTS, PoolSimulations
 
@@ -38,6 +38,25 @@ class SimulationCreate(BaseModel):
     initial_cash: float = Field(default=1_000_000, ge=1_000, le=100_000_000, allow_inf_nan=False)
     #: 再平衡阈值：单只权重偏离目标（1/持仓上限）超过多少个百分点时调仓，0 表示关闭。
     rebalance_band_pct: float = Field(default=5, ge=0, le=100, allow_inf_nan=False)
+    #: 可选月份风控：空仓月清仓停买，降仓月按比例缩减目标仓位。
+    empty_months: list[int] = Field(default_factory=list, max_length=12)
+    reduced_months: list[int] = Field(default_factory=list, max_length=12)
+    reduced_position_pct: int = Field(default=50, ge=1, le=100)
+
+    @field_validator("empty_months", "reduced_months")
+    @classmethod
+    def _normalize_months(cls, values: list[int]) -> list[int]:
+        months = sorted(set(values))
+        if any(month < 1 or month > 12 for month in months):
+            raise ValueError("月份必须在 1–12 之间")
+        return months
+
+    @model_validator(mode="after")
+    def _validate_month_rules(self) -> "SimulationCreate":
+        overlap = set(self.empty_months) & set(self.reduced_months)
+        if overlap:
+            raise ValueError("空仓月份与降仓月份不能重叠")
+        return self
 
 
 class SimulationUpdate(BaseModel):

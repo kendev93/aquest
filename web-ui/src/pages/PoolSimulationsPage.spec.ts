@@ -540,3 +540,64 @@ it('keeps the account the user just picked when the 30s refresh fires mid-reques
     window.history.replaceState({}, '', original)
   }
 })
+
+it('submits month risk rules and shows market cap style distribution', async () => {
+  const original = window.location.href
+  window.history.replaceState({}, '', '/strategy-pool/simulations?create=1&objective=annual_return&ranking=composite&start_date=2026-01-05')
+  const detail = {
+    id: 'risk', name: '月份风控盘', objective: 'annual_return', ranking: 'composite', min_days: 0,
+    direction: 'desc', start_date: '2026-01-05', initial_cash: 1000000, paused: false,
+    cash: 500000, value: 1000000, total_return: 0, max_drawdown: 0,
+    turnover: 0, holding_count: 2, equity: [], positions: [], trades: [], trades_total: 0,
+    empty_months: [4, 12], reduced_months: [7], reduced_position_pct: 40,
+    market_cap_style: {
+      as_of: '2026-12-30', count: 2, covered: 2, total_positions: 2, median_mv: 75, mean_mv: 95,
+      buckets: [
+        { key: 'lt20', label: '<20亿', count: 1, ratio: 0.5 },
+        { key: '20_50', label: '20-50亿', count: 0, ratio: 0 },
+        { key: '50_100', label: '50-100亿', count: 0, ratio: 0 },
+        { key: '100_300', label: '100-300亿', count: 1, ratio: 0.5 },
+        { key: 'ge300', label: '≥300亿', count: 0, ratio: 0 },
+      ],
+      positions: [
+        { symbol: 'SH600000', name: '浦发银行', float_mv: 10.5 },
+        { symbol: 'SH600001', name: '邯郸钢铁', float_mv: 139.5 },
+      ],
+    },
+  }
+  const api = vi.fn(async (url: string, init?: RequestInit) => {
+    const data = url.includes('/signal-days') ? ['2026-01-05']
+      : init?.method === 'POST' ? { id: 'risk' }
+      : url.includes('/risk?') ? detail
+      : [detail]
+    return { ok: true, text: async () => JSON.stringify({ data }) }
+  })
+  vi.stubGlobal('fetch', api)
+  const wrapper = mount(defineComponent({
+    setup: () => () => h(KeepAlive, null, { default: () => h(PoolSimulationsPage) }),
+  }))
+  try {
+    await flushPromises()
+    await wrapper.get('form input').setValue('月份风控盘')
+    await wrapper.get('[data-testid="simulation-empty-months"] input[value="4"]').setValue(true)
+    await wrapper.get('[data-testid="simulation-empty-months"] input[value="12"]').setValue(true)
+    await wrapper.get('[data-testid="simulation-reduced-months"] input[value="7"]').setValue(true)
+    await wrapper.get<HTMLInputElement>('[data-testid="simulation-reduced-pct"]').setValue(40)
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    const post = api.mock.calls.find(([, init]) => init?.method === 'POST')
+    expect(JSON.parse(String(post?.[1]?.body))).toMatchObject({
+      empty_months: [4, 12], reduced_months: [7], reduced_position_pct: 40,
+    })
+    expect(wrapper.text()).toContain('月份规则：空仓 4、12 月 · 降仓 7 月（仓位 40%）')
+    expect(wrapper.text()).toContain('持仓市值分布（流通市值，2026-12-30）')
+    expect(wrapper.text()).toContain('中位 75.0 亿')
+    const styleTable = wrapper.get('[data-testid="simulation-market-cap-style"]')
+    expect(styleTable.text()).toContain('<20亿')
+    expect(styleTable.text()).toContain('50.00%')
+  } finally {
+    wrapper.unmount()
+    vi.unstubAllGlobals()
+    window.history.replaceState({}, '', original)
+  }
+})

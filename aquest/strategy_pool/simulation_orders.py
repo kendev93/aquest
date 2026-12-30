@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Mapping
+from datetime import date
 from typing import Any
 
 from aquest.backtest.profiles import profile_from_config
@@ -17,6 +18,51 @@ DEFAULT_REBALANCE_BAND_PCT = 5.0
 #: 归档的当日持仓快照里已经没有这只票：多为换策后新版本已直接清仓，
 #: 不会再为旧持仓补发卖出信号，模拟盘只能按快照消失离场。
 STRATEGY_REPLACED_REASON = "策略已更换"
+#: 可选的月份风控规则触发时的卖出来源标记。
+MONTH_EMPTY_REASON = "月份空仓"
+MONTH_REDUCED_REASON = "月份降仓"
+
+
+def _month_values(raw: object) -> set[int]:
+    """把配置里的月份列表收敛成 1–12 的集合，非法项直接忽略。"""
+
+    if not isinstance(raw, (list, tuple, set)):
+        return set()
+    months: set[int] = set()
+    for item in raw:
+        if isinstance(item, bool):
+            continue
+        try:
+            value = int(item)
+        except (TypeError, ValueError):
+            continue
+        if 1 <= value <= 12:
+            months.add(value)
+    return months
+
+
+def month_position_rule(
+    config: Mapping[str, Any],
+    trade_day: date | str,
+) -> tuple[float, str | None]:
+    """返回该交易日所在月份的仓位系数和触发原因。
+
+    空仓月系数为 0；降仓月为 ``reduced_position_pct / 100``；其余月份为 1。
+    月份按**成交日**判断，这样月末信号在次月开盘执行时已经按新月规则处理。
+    """
+
+    day = trade_day if isinstance(trade_day, date) else date.fromisoformat(str(trade_day)[:10])
+    month = day.month
+    if month in _month_values(config.get("empty_months")):
+        return 0.0, MONTH_EMPTY_REASON
+    if month in _month_values(config.get("reduced_months")):
+        raw = config.get("reduced_position_pct", 50)
+        try:
+            scale = float(raw) / 100
+        except (TypeError, ValueError):
+            scale = 0.5
+        return max(0.01, min(0.99, scale)), MONTH_REDUCED_REASON
+    return 1.0, None
 
 
 def _symbol(row: dict[str, Any]) -> str:
@@ -254,6 +300,8 @@ def _execute_rebalance_trims(
     signal_day: str,
     trade_day: str,
     rebalance: dict[str, float] | None,
+    *,
+    reason: str = "再平衡减仓",
 ) -> None:
     """再平衡减仓：与卖出同一次开盘成交；部分卖出后仓位保留，也不进冷却。"""
 
@@ -286,7 +334,7 @@ def _execute_rebalance_trims(
                 "direction": "SELL",
                 "price": price,
                 "size": trim,
-                "reason": "再平衡减仓",
+                "reason": reason,
                 "pnl": proceeds - cost_part,
                 "version_id": position["tracking_version_id"],
             }
@@ -307,6 +355,7 @@ def _open_new_positions(
     sold: set[str],
     available: int,
     open_equity: float,
+    budget_scale: float = 1.0,
 ) -> None:
     """按信号榜顺序用剩余名额建仓，每个名额最多用当前总权益的一个目标仓位额度。"""
 
@@ -321,7 +370,7 @@ def _open_new_positions(
         if prices is None or config is None:
             continue
         price, close = prices
-        budget = min(state["cash"], open_equity / slots)
+        budget = min(state["cash"], open_equity / slots * budget_scale)
         lot = _lot_size(config)
         size = int(budget / price / lot) * lot
         if not size:
@@ -416,6 +465,48 @@ def _mark_positions(
             position["mark"] = prices[1]
 
 
+def _liquidate_all(
+    state: dict[str, Any],
+    positions: dict[str, Any],
+    quote: Callable[[str], tuple[float, float] | None],
+    version_config: Callable[[dict[str, Any]], PortfolioBacktestConfig | None],
+    signal_day: str,
+    trade_day: str,
+    reason: str,
+    sold: set[str],
+) -> None:
+    """空仓月开盘清掉全部剩余持仓；缺报价或策略版本的仓位留待下一日再试。"""
+
+    for symbol in list(positions):
+        position = positions[symbol]
+        if symbol in state["pending"]:
+            continue
+        prices = quote(symbol)
+        config = version_config(position)
+        if prices is None or config is None:
+            continue
+        price = prices[0]
+        size = position["size"]
+        proceeds = price * size
+        state["cash"] += proceeds
+        state["trades"].append(
+            {
+                "symbol": symbol,
+                "name": position.get("name"),
+                "date": trade_day,
+                "signal_date": signal_day,
+                "direction": "SELL",
+                "price": price,
+                "size": size,
+                "reason": reason,
+                "pnl": proceeds - position["cost"],
+                "version_id": position["tracking_version_id"],
+            }
+        )
+        del positions[symbol]
+        sold.add(symbol)
+
+
 def execute_orders(
     state: dict[str, Any],
     buys: list[dict[str, Any]],
@@ -426,25 +517,61 @@ def execute_orders(
     *,
     slots: int = DEFAULT_SLOTS,
     rebalance: dict[str, float] | None = None,
+    exposure_scale: float = 1.0,
+    exposure_reason: str | None = None,
 ) -> None:
     """先卖后买；没有卖出成交的仓位不会变成买入名额。再平衡与卖出同一次开盘成交。
 
     这是「信号榜最理想执行」的模拟盘：按开盘价成交，不计佣金、印花税与滑点。
+    ``exposure_scale`` 是月份风控给出的仓位系数：0 表示空仓月清仓停买，
+    (0,1) 表示降仓月把每只持仓压到权益的 ``exposure_scale / slots``。
     """
 
     positions = state["positions"]
     initial = not state["started"]
     sold: set[str] = set()
     _execute_pending_sells(state, positions, quote, version_config, trade_day, sold)
-    _execute_rebalance_trims(
-        state, positions, quote, version_config, signal_day, trade_day, rebalance
-    )
-    available = min(slots - len(positions), slots if initial else len(sold))
-    # 每个空位最多用当前总权益的一个目标仓位的额度，未成交资金继续留在现金中。
+    if exposure_scale <= 0:
+        _liquidate_all(
+            state,
+            positions,
+            quote,
+            version_config,
+            signal_day,
+            trade_day,
+            exposure_reason or MONTH_EMPTY_REASON,
+            sold,
+        )
+        state["started"] = True
+        _mark_positions(positions, quote)
+        state["cooldown"] = {
+            symbol: days - 1 for symbol, days in state["cooldown"].items() if days > 1
+        }
+        return
     open_equity = state["cash"] + sum(
         position["size"] * (prices[0] if (prices := quote(symbol)) else position["mark"])
         for symbol, position in positions.items()
     )
+    trim_reason = "再平衡减仓"
+    if exposure_scale < 1:
+        rebalance = {
+            symbol: open_equity * exposure_scale / slots
+            for symbol in positions
+            if symbol not in state["pending"]
+        }
+        trim_reason = exposure_reason or MONTH_REDUCED_REASON
+    _execute_rebalance_trims(
+        state,
+        positions,
+        quote,
+        version_config,
+        signal_day,
+        trade_day,
+        rebalance,
+        reason=trim_reason,
+    )
+    available = min(slots - len(positions), slots if initial else len(sold))
+    # 每个空位最多用当前总权益的一个目标仓位的额度，未成交资金继续留在现金中。
     _open_new_positions(
         state,
         positions,
@@ -458,6 +585,7 @@ def execute_orders(
         sold=sold,
         available=available,
         open_equity=open_equity,
+        budget_scale=exposure_scale if exposure_scale < 1 else 1.0,
     )
     _execute_rebalance_adds(
         state, positions, quote, version_config, signal_day, trade_day, rebalance

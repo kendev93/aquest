@@ -209,6 +209,38 @@ class _OnlineBarsMixin(_OnlineMarketSyncBase):
             errors.append(f"{source}：没有返回有效日线")
         raise OnlineDataError("基准行情下载失败，" + "；".join(errors))
 
+    def fetch_market_caps(
+        self,
+        *,
+        timeout: float = BENCHMARK_FETCH_TIMEOUT_SECONDS,
+    ) -> dict[str, float]:
+        """Fetch current float market caps (亿元) keyed by market+code."""
+
+        module = self._module_factory()
+        fetcher = getattr(module, "fetch_market_caps", None)
+        if not callable(fetcher):
+            raise OnlineProviderUnavailable("当前行情源不支持市值快照")
+        symbols = [
+            f"{ref.market}{ref.code}"
+            for ref in self._store.list_instruments(
+                instrument_types=("stock",), include_missing=False
+            )
+        ]
+        raw = fetcher(timeout=timeout, symbols=symbols or None)
+        if not isinstance(raw, Mapping):
+            raise OnlineDataError("行情源返回的市值快照格式无效")
+        caps: dict[str, float] = {}
+        for symbol, value in raw.items():
+            try:
+                number = float(value)
+            except (TypeError, ValueError):
+                continue
+            if isinstance(symbol, str) and symbol and number > 0:
+                caps[symbol] = number
+        if not caps:
+            raise OnlineDataError("行情源没有返回有效市值快照")
+        return caps
+
     def fetch_daily_bars(
         self,
         code: str,

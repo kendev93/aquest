@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date
 
@@ -104,12 +104,108 @@ class OnlineMarketClient:
         兼容不返回总数的上游响应。
         """
 
+        rows = self._fetch_catalog_rows(timeout=timeout, abort_check=abort_check, fields="f12,f14")
+        return pd.DataFrame(
+            [{"代码": row.get("f12"), "名称": row.get("f14")} for row in rows],
+            columns=["代码", "名称"],
+        )
+
+    def fetch_market_caps(
+        self,
+        *,
+        timeout: float,
+        symbols: Sequence[str] | None = None,
+        abort_check: AbortCheck | None = None,
+    ) -> dict[str, float]:
+        """拉取流通市值（亿元）：有证券列表时用腾讯批量报价，否则回退东财目录。"""
+
+        if symbols:
+            return self._fetch_tencent_market_caps(symbols, timeout, abort_check)
+        rows = self._fetch_catalog_rows(timeout=timeout, abort_check=abort_check, fields="f12,f21")
+        caps: dict[str, float] = {}
+        for row in rows:
+            code = _clean_code(row.get("f12"))
+            market = _market_for_stock_code(code) if code else None
+            value = _number(row.get("f21"))
+            if not code or market is None or value is None or value <= 0:
+                continue
+            caps[f"{market}{code}"] = value / 1e8
+        if not caps:
+            raise OnlineDataError("在线证券列表没有返回有效市值")
+        return caps
+
+    def _fetch_tencent_market_caps(
+        self,
+        symbols: Sequence[str],
+        timeout: float,
+        abort_check: AbortCheck | None,
+    ) -> dict[str, float]:
+        """用腾讯批量报价补齐全市场流通市值；每批 60 只，单批失败重试一次。"""
+
+        caps: dict[str, float] = {}
+        batch_size = 60
+        normalized = [f"{symbol[:2].lower()}{symbol[2:]}" for symbol in symbols if len(symbol) > 2]
+        for index in range(0, len(normalized), batch_size):
+            _check_cancelled(abort_check)
+            batch = normalized[index : index + batch_size]
+            text = ""
+            for attempt in range(2):
+                try:
+                    raw = self._transport("https://qt.gtimg.cn/q", {"q": ",".join(batch)}, timeout)
+                    if isinstance(raw, (bytes, bytearray)):
+                        text = bytes(raw).decode("gbk", errors="replace")
+                    elif isinstance(raw, str):
+                        text = raw
+                    else:
+                        text = ""
+                except Exception as exc:  # noqa: BLE001 - 单批失败重试一次
+                    if attempt == 1:
+                        raise OnlineDataError(f"腾讯市值快照批次失败：{exc}") from exc
+                    self._sleep(0.5)
+                    continue
+                if text:
+                    break
+                if attempt == 0:
+                    self._sleep(0.5)
+            for line in text.strip().split(";"):
+                if '="' not in line:
+                    continue
+                head, _, body = line.partition('="')
+                key = head.strip().removeprefix("v_")
+                parts = body.rstrip('"').split("~")
+                if len(parts) <= 44 or len(key) < 8:
+                    continue
+                try:
+                    value = float(parts[44])
+                except ValueError:
+                    continue
+                if value <= 0:
+                    continue
+                symbol = f"{key[:2].upper()}{key[2:]}"
+                caps[symbol] = round(value, 4)
+        if not caps:
+            raise OnlineDataError("腾讯批量报价没有返回有效市值")
+        return caps
+
+    def _fetch_catalog_rows(
+        self,
+        *,
+        timeout: float,
+        abort_check: AbortCheck | None,
+        fields: str,
+    ) -> list[Mapping[str, object]]:
+        """按目录分页规则拉取并返回东财原始行，供证券列表和市值快照复用。"""
+
         page = 1
         rows: list[Mapping[str, object]] = []
         total = 0
         while page <= _MAX_CATALOG_PAGES:
             page_rows, page_total = self._fetch_catalog_page(
-                page, timeout, abort_check=abort_check, host_offset=page - 1
+                page,
+                timeout,
+                abort_check=abort_check,
+                host_offset=page - 1,
+                fields=fields,
             )
             if not page_rows:
                 break
@@ -129,6 +225,7 @@ class OnlineMarketClient:
                                 range(2, page_count + 1),
                                 timeout,
                                 abort_check=abort_check,
+                                fields=fields,
                             )
                         )
                         break
@@ -143,12 +240,9 @@ class OnlineMarketClient:
             raise OnlineDataError(
                 f"在线证券列表不完整：服务端声明 {total} 条，实际只取到 {len(rows)} 条"
             )
-        return pd.DataFrame(
-            [{"代码": row.get("f12"), "名称": row.get("f14")} for row in rows],
-            columns=["代码", "名称"],
-        )
+        return rows
 
-    def _catalog_page_params(self, page: int) -> dict[str, object]:
+    def _catalog_page_params(self, page: int, fields: str = "f12,f14") -> dict[str, object]:
         """构造东财目录单页请求参数。"""
 
         return {
@@ -161,7 +255,7 @@ class OnlineMarketClient:
             "invt": "2",
             "fid": "f12",
             "fs": _EASTMONEY_STOCK_FILTER,
-            "fields": "f12,f14",
+            "fields": fields,
         }
 
     def _fetch_catalog_page(
@@ -171,13 +265,14 @@ class OnlineMarketClient:
         *,
         abort_check: AbortCheck | None = None,
         host_offset: int = 0,
+        fields: str = "f12,f14",
     ) -> tuple[list[Mapping[str, object]], int]:
         """拉取一页证券目录，返回该页行与服务端声明的总数。"""
 
         _check_cancelled(abort_check)
         payload = self._request_catalog(
             _EASTMONEY_LIST_URL,
-            self._catalog_page_params(page),
+            self._catalog_page_params(page, fields),
             timeout,
             abort_check=abort_check,
             host_offset=host_offset,
@@ -192,6 +287,7 @@ class OnlineMarketClient:
         timeout: float,
         *,
         abort_check: AbortCheck | None = None,
+        fields: str = "f12,f14",
     ) -> list[Mapping[str, object]]:
         """并发拉取剩余目录页，按页码顺序合并结果。"""
 
@@ -201,7 +297,11 @@ class OnlineMarketClient:
         if len(page_numbers) == 1:
             page = page_numbers[0]
             page_rows, _ = self._fetch_catalog_page(
-                page, timeout, abort_check=abort_check, host_offset=page - 1
+                page,
+                timeout,
+                abort_check=abort_check,
+                host_offset=page - 1,
+                fields=fields,
             )
             return page_rows
 
@@ -217,6 +317,7 @@ class OnlineMarketClient:
                     timeout,
                     abort_check=abort_check,
                     host_offset=page - 1,
+                    fields=fields,
                 ): page
                 for page in page_numbers
             }

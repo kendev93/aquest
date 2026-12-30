@@ -85,6 +85,7 @@ from .simulation_orders import (
 from .simulation_orders import (
     execute_orders as execute_orders,
 )
+from .simulation_orders import month_position_rule
 from .simulation_orders import (
     rank_buys as rank_buys,
 )
@@ -92,6 +93,7 @@ from .simulation_orders import (
     rebalance_targets as rebalance_targets,
 )
 from .simulation_planning import _SimulationPlanningMixin
+from .simulation_style import position_market_cap_style, read_market_cap_snapshot
 
 logger = logging.getLogger(__name__)
 
@@ -470,6 +472,9 @@ class PoolSimulations(_SimulationPlanningMixin):
             "smallcap_benchmark": smallcap,
             "nasdaq_benchmark": nasdaq,
             "holdings_benchmark": holdings,
+            "market_cap_style": position_market_cap_style(
+                positions, read_market_cap_snapshot(self.store)
+            ),
             "next_actions": self._next_actions_safe(config, state),
             "metrics": detail_metrics(
                 equity=equity,
@@ -762,6 +767,7 @@ class PoolSimulations(_SimulationPlanningMixin):
                 self._apply_execution_day_actions(state, symbol, position, context, trade_day)
             self._update_position_marks(row, raw, position)
         slots = config.get("max_positions", DEFAULT_SLOTS)
+        exposure_scale, exposure_reason = month_position_rule(config, trade_day)
         execute_orders(
             state,
             rank_buys(
@@ -775,11 +781,17 @@ class PoolSimulations(_SimulationPlanningMixin):
             quote,
             version,
             slots=slots,
-            rebalance=rebalance_targets(
-                state,
-                slots,
-                float(config.get("rebalance_band_pct", DEFAULT_REBALANCE_BAND_PCT)) / 100,
+            rebalance=(
+                rebalance_targets(
+                    state,
+                    slots,
+                    float(config.get("rebalance_band_pct", DEFAULT_REBALANCE_BAND_PCT)) / 100,
+                )
+                if exposure_scale >= 1
+                else None
             ),
+            exposure_scale=exposure_scale,
+            exposure_reason=exposure_reason,
         )
         state["equity"].append(
             {
