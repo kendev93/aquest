@@ -8,6 +8,7 @@ from aquest.market_data.benchmark import (
     BENCHMARK_SYMBOL,
     BENCHMARK_SYNC_META_KEY,
     NASDAQ_BENCHMARK_SYMBOL,
+    SMALLCAP_BENCHMARK_SYMBOL,
     BenchmarkSyncError,
     refresh_benchmark_bars,
     sync_benchmark,
@@ -81,13 +82,15 @@ def test_sync_benchmark_refreshes_every_spec_and_records_series(tmp_path):
         now=datetime(2026, 11, 27, 8, 0, tzinfo=timezone.utc),
     )
 
-    assert calls == [BENCHMARK_SYMBOL, NASDAQ_BENCHMARK_SYMBOL]
+    assert calls == [BENCHMARK_SYMBOL, SMALLCAP_BENCHMARK_SYMBOL, NASDAQ_BENCHMARK_SYMBOL]
     assert result["status"] == "ok"
-    assert result["bars"] == 2
+    assert result["bars"] == 3
     series = result["series"]
     assert isinstance(series, dict)
     assert series[BENCHMARK_SYMBOL]["bars"] == 1
+    assert series[SMALLCAP_BENCHMARK_SYMBOL]["status"] == "ok"
     assert series[NASDAQ_BENCHMARK_SYMBOL]["status"] == "ok"
     assert store.read_benchmark_bars(NASDAQ_BENCHMARK_SYMBOL) == [(date(2026, 11, 26), 1.2)]
+    assert store.read_benchmark_bars(SMALLCAP_BENCHMARK_SYMBOL) == [(date(2026, 11, 26), 1.2)]
     meta = store.get_meta(BENCHMARK_SYNC_META_KEY)
-    assert meta is not None and '"159941"' in meta
+    assert meta is not None and '"563300"' in meta and '"159941"' in meta

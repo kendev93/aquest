@@ -151,12 +151,12 @@ def test_auto_sync_uses_latest_exchange_session_as_provider_end_date(
             self.metadata[key] = value
 
         def read_benchmark_bars(self, symbol, *, start_date, end_date):
-            assert symbol in {"510300", "159941"}
+            assert symbol in {"510300", "563300", "159941"}
             assert start_date == end_date == date(2026, 10, 9)
             return self.benchmark_rows.get(symbol, [])
 
         def replace_benchmark_bars(self, symbol, rows):
-            assert symbol in {"510300", "159941"}
+            assert symbol in {"510300", "563300", "159941"}
             self.benchmark_rows[symbol] = rows
             return len(rows)
 
@@ -235,8 +235,9 @@ def test_auto_sync_uses_latest_exchange_session_as_provider_end_date(
     assert runner.target is not None
     result = runner.target(lambda _current, _total: None)
     assert result["benchmark"]["status"] == "ok"
-    assert result["benchmark"]["bars"] == 2
+    assert result["benchmark"]["bars"] == 3
     assert store.benchmark_rows["510300"] == [(date(2026, 10, 9), 4.123)]
+    assert store.benchmark_rows["563300"] == [(date(2026, 10, 9), 1.234)]
     assert store.benchmark_rows["159941"] == [(date(2026, 10, 9), 1.234)]
     assert '"status": "ok"' in store.metadata["benchmark_sync_last_result"]
     assert [config.end_date for config in sync.configs] == (

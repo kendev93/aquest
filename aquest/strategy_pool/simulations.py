@@ -25,6 +25,8 @@ from aquest.market_data.benchmark import (
     BENCHMARK_SYMBOL,
     NASDAQ_BENCHMARK_LABEL,
     NASDAQ_BENCHMARK_SYMBOL,
+    SMALLCAP_BENCHMARK_LABEL,
+    SMALLCAP_BENCHMARK_SYMBOL,
 )
 from aquest.market_data.models import InstrumentRef, MarketCode
 from aquest.market_data.pool_simulation_schema import ARCHIVE_DDL, SIMULATION_DDL
@@ -296,6 +298,7 @@ class PoolSimulations(_SimulationPlanningMixin):
         accounts = self._read(key)
         latest = self._latest_equity_date(accounts)
         benchmark_rows, benchmark_days = self._load_benchmark(BENCHMARK_SYMBOL, latest)
+        smallcap_rows, smallcap_days = self._load_benchmark(SMALLCAP_BENCHMARK_SYMBOL, latest)
         nasdaq_rows, nasdaq_days = self._load_benchmark(NASDAQ_BENCHMARK_SYMBOL, latest)
         return [
             self._account_output(
@@ -307,6 +310,8 @@ class PoolSimulations(_SimulationPlanningMixin):
                 limit=limit,
                 benchmark_rows=benchmark_rows,
                 benchmark_days=benchmark_days,
+                smallcap_rows=smallcap_rows,
+                smallcap_days=smallcap_days,
                 nasdaq_rows=nasdaq_rows,
                 nasdaq_days=nasdaq_days,
             )
@@ -365,6 +370,8 @@ class PoolSimulations(_SimulationPlanningMixin):
         limit: int,
         benchmark_rows: list[tuple[date, float]],
         benchmark_days: list[date],
+        smallcap_rows: list[tuple[date, float]],
+        smallcap_days: list[date],
         nasdaq_rows: list[tuple[date, float]],
         nasdaq_days: list[date],
     ) -> dict[str, Any]:
@@ -376,9 +383,13 @@ class PoolSimulations(_SimulationPlanningMixin):
         total_return = value / initial - 1
         positions = list(state["positions"].values())
         benchmark = self._benchmark(state, benchmark_rows, benchmark_days)
+        smallcap = self._benchmark(
+            state, smallcap_rows, smallcap_days, label=SMALLCAP_BENCHMARK_LABEL
+        )
         nasdaq = self._benchmark(state, nasdaq_rows, nasdaq_days, label=NASDAQ_BENCHMARK_LABEL)
         holdings = self._holdings_benchmark(config, state)
         benchmark_return = series_return(benchmark)
+        smallcap_return = series_return(smallcap)
         nasdaq_return = series_return(nasdaq)
         holdings_return = series_return(holdings)
         output: dict[str, Any] = {
@@ -396,13 +407,18 @@ class PoolSimulations(_SimulationPlanningMixin):
             "turnover": sum(t["size"] * t["price"] for t in state["trades"]) / initial,
             "day_return": day_return(equity, initial),
             "benchmark_return": benchmark_return,
+            "smallcap_return": smallcap_return,
             "nasdaq_return": nasdaq_return,
             "holdings_return": holdings_return,
             "benchmark_day_return": benchmark_day_return(benchmark, equity),
+            "smallcap_day_return": benchmark_day_return(smallcap, equity),
             "nasdaq_day_return": benchmark_day_return(nasdaq, equity),
             "holdings_day_return": benchmark_day_return(holdings, equity),
             "excess_benchmark": total_return - benchmark_return
             if benchmark_return is not None
+            else None,
+            "excess_smallcap": total_return - smallcap_return
+            if smallcap_return is not None
             else None,
             "excess_nasdaq": total_return - nasdaq_return if nasdaq_return is not None else None,
             "excess_holdings": total_return - holdings_return
@@ -418,6 +434,7 @@ class PoolSimulations(_SimulationPlanningMixin):
                     initial=initial,
                     positions=positions,
                     benchmark=benchmark,
+                    smallcap=smallcap,
                     nasdaq=nasdaq,
                     holdings=holdings,
                     offset=offset,
@@ -435,6 +452,7 @@ class PoolSimulations(_SimulationPlanningMixin):
         initial: float,
         positions: list[dict[str, Any]],
         benchmark: dict[str, Any] | None,
+        smallcap: dict[str, Any] | None,
         nasdaq: dict[str, Any] | None,
         holdings: dict[str, object] | None,
         offset: int,
@@ -449,6 +467,7 @@ class PoolSimulations(_SimulationPlanningMixin):
             "trades": list(reversed(trades))[offset : offset + limit],
             "all_trades": list(trades),
             "benchmark": benchmark,
+            "smallcap_benchmark": smallcap,
             "nasdaq_benchmark": nasdaq,
             "holdings_benchmark": holdings,
             "next_actions": self._next_actions_safe(config, state),
@@ -459,6 +478,7 @@ class PoolSimulations(_SimulationPlanningMixin):
                 trades=state["trades"],
                 positions=positions,
                 benchmark=benchmark,
+                smallcap=smallcap,
                 nasdaq=nasdaq,
                 holdings=holdings,
                 start_date=str(config.get("start_date") or "") or None,

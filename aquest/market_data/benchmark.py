@@ -1,4 +1,4 @@
-"""模拟盘对比基准：510300（沪深300ETF）与 159941（纳指ETF）前复权日线。
+"""模拟盘对比基准：510300（沪深300ETF）、563300（中证2000ETF）与 159941（纳指ETF）前复权日线。
 
 基准不进个股行情表：ETF 价格 3 位小数，和按 0.01 系数解析的个股日线不是
 同一套口径，混进去会污染选股范围与指标。这里只存收盘价，全量覆盖写入；
@@ -20,6 +20,9 @@ from aquest.market_data.store import MarketDataStore
 #: 前复权含分红再投资，口径接近沪深300全收益，仍扣 ETF 管理费与跟踪误差。
 BENCHMARK_SYMBOL = "510300"
 BENCHMARK_LABEL = "沪深300ETF 510300 · 前复权"
+#: 小盘对比基准：中证2000 更贴近策略池综合榜的小市值暴露。
+SMALLCAP_BENCHMARK_SYMBOL = "563300"
+SMALLCAP_BENCHMARK_LABEL = "中证2000ETF 563300 · 前复权"
 #: 纳斯达克100的境内 ETF 对比线；同样取前复权收盘。
 NASDAQ_BENCHMARK_SYMBOL = "159941"
 NASDAQ_BENCHMARK_LABEL = "纳指ETF 159941 · 前复权"
@@ -41,6 +44,7 @@ class BenchmarkSpec:
 #: 需要同步和展示的全部外部基准，顺序即页面展示顺序。
 BENCHMARK_SPECS: tuple[BenchmarkSpec, ...] = (
     BenchmarkSpec(symbol=BENCHMARK_SYMBOL, label=BENCHMARK_LABEL),
+    BenchmarkSpec(symbol=SMALLCAP_BENCHMARK_SYMBOL, label=SMALLCAP_BENCHMARK_LABEL),
     BenchmarkSpec(symbol=NASDAQ_BENCHMARK_SYMBOL, label=NASDAQ_BENCHMARK_LABEL),
 )
 

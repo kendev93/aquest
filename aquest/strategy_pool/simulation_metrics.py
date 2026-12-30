@@ -89,6 +89,7 @@ def detail_metrics(
     benchmark: Mapping[str, Any] | None,
     holdings: Mapping[str, Any] | None,
     start_date: str | None = None,
+    smallcap: Mapping[str, Any] | None = None,
     nasdaq: Mapping[str, Any] | None = None,
 ) -> dict[str, object]:
     days = [date.fromisoformat(str(point["date"])) for point in equity]
@@ -96,15 +97,15 @@ def detail_metrics(
     returns = _daily_returns(values, initial_cash)
     benchmark_days, benchmark_values = _series(benchmark)
     # 区间与阶段收益从成立日 0 起点算：首个净值日只有一个点时，策略也能和
-    # 带信号日基准点的两条基准放在同一个窗口里比较。风险统计仍只看真实净值日。
+    # 带信号日基准点的各条基准放在同一个窗口里比较。风险统计仍只看真实净值日。
     window_days, window_values = _with_baseline(days, values, initial_cash, start_date)
     return {
         "trading": _trading(trades, positions),
         "risk": _risk(days, values, returns, initial_cash),
         "relative": _relative(days, returns, benchmark_days, benchmark_values),
         "concentration": _concentration(values, cash, positions),
-        "ranges": _ranges(window_days, window_values, benchmark, holdings, nasdaq),
-        "stages": _stages(window_days, window_values, benchmark, holdings, nasdaq),
+        "ranges": _ranges(window_days, window_values, benchmark, holdings, smallcap, nasdaq),
+        "stages": _stages(window_days, window_values, benchmark, holdings, smallcap, nasdaq),
     }
 
 
@@ -585,6 +586,7 @@ def _ranges(
     values: Sequence[float],
     benchmark: Mapping[str, Any] | None,
     holdings: Mapping[str, Any] | None,
+    smallcap: Mapping[str, Any] | None = None,
     nasdaq: Mapping[str, Any] | None = None,
 ) -> list[dict[str, object]]:
     if not days:
@@ -592,6 +594,7 @@ def _ranges(
     end = days[-1]
     benchmark_days, benchmark_values = _series(benchmark)
     holdings_days, holdings_values = _series(holdings)
+    smallcap_days, smallcap_values = _series(smallcap)
     nasdaq_days, nasdaq_values = _series(nasdaq)
     rows: list[dict[str, object]] = []
     for key, label, months in RANGE_SPECS:
@@ -600,6 +603,7 @@ def _ranges(
         strategy = _window_return(days, values, start)
         benchmark_return = _window_return(benchmark_days, benchmark_values, base)
         holdings_return = _window_return(holdings_days, holdings_values, base)
+        smallcap_return = _window_return(smallcap_days, smallcap_values, base)
         nasdaq_return = _window_return(nasdaq_days, nasdaq_values, base)
         rows.append(
             {
@@ -608,9 +612,11 @@ def _ranges(
                 "start": base.isoformat() if base else None,
                 "strategy": strategy,
                 "benchmark": benchmark_return,
+                "smallcap": smallcap_return,
                 "nasdaq": nasdaq_return,
                 "holdings": holdings_return,
                 "excess_benchmark": _excess(strategy, benchmark_return),
+                "excess_smallcap": _excess(strategy, smallcap_return),
                 "excess_nasdaq": _excess(strategy, nasdaq_return),
                 "excess_holdings": _excess(strategy, holdings_return),
             }
@@ -623,12 +629,14 @@ def _stages(
     values: Sequence[float],
     benchmark: Mapping[str, Any] | None,
     holdings: Mapping[str, Any] | None,
+    smallcap: Mapping[str, Any] | None = None,
     nasdaq: Mapping[str, Any] | None = None,
 ) -> list[dict[str, object]]:
     if not days:
         return []
     benchmark_days, benchmark_values = _series(benchmark)
     holdings_days, holdings_values = _series(holdings)
+    smallcap_days, smallcap_values = _series(smallcap)
     nasdaq_days, nasdaq_values = _series(nasdaq)
     rows: list[dict[str, object]] = []
     for key, label, span in STAGE_SPECS:
@@ -637,6 +645,7 @@ def _stages(
         strategy = _window_return(days, values, start)
         benchmark_return = _window_return(benchmark_days, benchmark_values, start)
         holdings_return = _window_return(holdings_days, holdings_values, start)
+        smallcap_return = _window_return(smallcap_days, smallcap_values, start)
         nasdaq_return = _window_return(nasdaq_days, nasdaq_values, start)
         rows.append(
             {
@@ -646,9 +655,11 @@ def _stages(
                 "start": start.isoformat(),
                 "strategy": strategy,
                 "benchmark": benchmark_return,
+                "smallcap": smallcap_return,
                 "nasdaq": nasdaq_return,
                 "holdings": holdings_return,
                 "excess_benchmark": _excess(strategy, benchmark_return),
+                "excess_smallcap": _excess(strategy, smallcap_return),
                 "excess_nasdaq": _excess(strategy, nasdaq_return),
                 "excess_holdings": _excess(strategy, holdings_return),
             }

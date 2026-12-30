@@ -4,7 +4,9 @@ import type { IndividualResearchFullBacktest } from '../types'
 import type { ResearchPhase, ResearchWindows } from '../types/strategyPool'
 import { formatNumber, formatPercent, formatSignedPercent } from '../utils/format'
 
-const props = defineProps<{ backtest: IndividualResearchFullBacktest | null; launchDate?: string; baselineDate?: string; researchWindows?: ResearchWindows & { observed_windows?: ResearchWindows }; returnCurve?: boolean; hideMetrics?: boolean; hideTrades?: boolean; benchmarkLabel?: string; secondaryBenchmark?: { label?: string; dates?: unknown[]; totals?: unknown[] } | null; tertiaryBenchmark?: { label?: string; dates?: unknown[]; totals?: unknown[] } | null }>()
+type ExtraBenchmark = { label?: string; dates?: unknown[]; totals?: unknown[] }
+const props = defineProps<{ backtest: IndividualResearchFullBacktest | null; launchDate?: string; baselineDate?: string; researchWindows?: ResearchWindows & { observed_windows?: ResearchWindows }; returnCurve?: boolean; hideMetrics?: boolean; hideTrades?: boolean; benchmarkLabel?: string; extraBenchmarks?: ExtraBenchmark[] | null }>()
+const EXTRA_BENCHMARK_COLORS = ['#38bdf8', '#c084fc', '#34d399', '#f472b6']
 
 // 方向与曲线图例同词同色：图例写「买入/卖出」，表格里露 BUY/SELL 会让用户以为
 // 是两套东西。signal_date 单独成列，因为信号在收盘后判定、下一交易日才成交，
@@ -88,16 +90,21 @@ const chart = computed(() => {
       : series
   }
   const benchmarkSeries = normalizeSeries(props.backtest?.benchmark ?? null)
-  const secondarySeries = normalizeSeries(props.secondaryBenchmark ?? null)
-  const tertiarySeries = normalizeSeries(props.tertiaryBenchmark ?? null)
+  const extraSeries = (props.extraBenchmarks ?? [])
+    .map((item, index) => ({
+      key: `extra-${index}`,
+      label: item?.label ?? `对比基准 ${index + 2}`,
+      color: EXTRA_BENCHMARK_COLORS[index % EXTRA_BENCHMARK_COLORS.length]!,
+      series: normalizeSeries(item ?? null),
+    }))
+    .filter(item => item.series.length > 1)
   // 横轴按「有行情的交易日」逐点等距排布：只铺各条曲线里真实出现过的日期，
   // 周末与节假日不占宽度、也不出现在刻度上；按自然日铺会把跨长假的收益段拉直。
   const axisTimes = Array.from(
     new Set([
       ...validTimes,
       ...benchmarkSeries.map(p => p.time),
-      ...secondarySeries.map(p => p.time),
-      ...tertiarySeries.map(p => p.time),
+      ...extraSeries.flatMap(item => item.series.map(p => p.time)),
     ]),
   ).sort((left, right) => left - right)
   const axisIndex = new Map(axisTimes.map((time, index) => [time, index]))
@@ -137,8 +144,9 @@ const chart = computed(() => {
     return [{ ...phase, start, end, left, width: Math.max(1, x(visibleLast) - left) }]
   })
   const values = sample.map(point => point.value)
-  const minimum = Math.min(...values, ...benchmarkSeries.map(p => p.value), ...secondarySeries.map(p => p.value), ...tertiarySeries.map(p => p.value))
-  const maximum = Math.max(...values, ...benchmarkSeries.map(p => p.value), ...secondarySeries.map(p => p.value), ...tertiarySeries.map(p => p.value))
+  const extraValues = extraSeries.flatMap(item => item.series.map(p => p.value))
+  const minimum = Math.min(...values, ...benchmarkSeries.map(p => p.value), ...extraValues)
+  const maximum = Math.max(...values, ...benchmarkSeries.map(p => p.value), ...extraValues)
   const padding = minimum === maximum ? (props.returnCurve ? 0.01 : 1) : (maximum - minimum) * 0.05
   const bottomValue = minimum - padding
   const span = maximum + padding - bottomValue
@@ -158,8 +166,7 @@ const chart = computed(() => {
     : []
   return { creation, launchX: Number.isFinite(launch) ? x(launch) : null,
     benchmark: benchmarkSeries.length > 1 ? { points: toPoints(benchmarkSeries) } : null,
-    secondary: secondarySeries.length > 1 ? { points: toPoints(secondarySeries) } : null,
-    tertiary: tertiarySeries.length > 1 ? { points: toPoints(tertiarySeries) } : null,
+    extras: extraSeries.map(item => ({ key: item.key, label: item.label, color: item.color, points: toPoints(item.series) })),
     xTicks, yTicks, bands,
     markers: sample.filter(p => p.directions.length && props.returnCurve).map(p => ({date:p.date, directions:p.directions.join('/'), text: markerText(p.date, p.directions, p.trades),x:x(Date.parse(p.date)),y:y(p.value)})),
     points:sample.map((point, i) => {
@@ -215,8 +222,7 @@ function closedTrades(): number {
         <div class="curve-legend" aria-label="曲线图例">
           <span><i class="strategy-key" />策略</span>
           <span v-if="chart.benchmark"><i class="benchmark-key" />{{ props.benchmarkLabel ?? '基准·买入持有' }}</span>
-          <span v-if="chart.secondary"><i class="secondary-key" />{{ props.secondaryBenchmark?.label ?? '次级基准' }}</span>
-          <span v-if="chart.tertiary"><i class="tertiary-key" />{{ props.tertiaryBenchmark?.label ?? '第三基准' }}</span>
+          <span v-for="extra in chart.extras" :key="extra.key"><i class="extra-key" :style="{ borderTopColor: extra.color }" />{{ extra.label }}</span>
           <template v-if="props.returnCurve">
             <span><i class="buy-key" />买入</span>
             <span><i class="sell-key" />卖出</span>
@@ -248,8 +254,7 @@ function closedTrades(): number {
           </g>
           <line v-if="chart.launchX !== null" :x1="chart.launchX" :x2="chart.launchX" :y1="plot.top" :y2="plot.bottom" stroke="var(--accent)" stroke-dasharray="5 4" />
           <polyline v-if="chart.benchmark" :points="chart.benchmark.points" fill="none" stroke="#f59e0b" stroke-width="1.6" stroke-dasharray="4 3" />
-          <polyline v-if="chart.secondary" :points="chart.secondary.points" fill="none" stroke="#38bdf8" stroke-width="1.6" stroke-dasharray="4 3" />
-          <polyline v-if="chart.tertiary" :points="chart.tertiary.points" fill="none" stroke="#c084fc" stroke-width="1.6" stroke-dasharray="4 3" />
+          <polyline v-for="extra in chart.extras" :key="extra.key" :points="extra.points" fill="none" :stroke="extra.color" stroke-width="1.6" stroke-dasharray="4 3" />
           <polyline :points="chartPoints()" fill="none" stroke="var(--accent)" stroke-width="3" />
           <g v-for="marker in chart.markers" :key="marker.date"
             tabindex="0" :aria-label="marker.text"
@@ -304,8 +309,7 @@ function closedTrades(): number {
 .curve-legend i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; }
 .curve-legend .strategy-key { background: var(--accent); }
 .curve-legend .benchmark-key { width: 16px; height: 0; border-top: 2px dashed #f59e0b; border-radius: 0; }
-.curve-legend .secondary-key { width: 16px; height: 0; border-top: 2px dashed #38bdf8; border-radius: 0; }
-.curve-legend .tertiary-key { width: 16px; height: 0; border-top: 2px dashed #c084fc; border-radius: 0; }
+.curve-legend .extra-key { width: 16px; height: 0; border-top: 2px dashed; border-radius: 0; }
 .curve-legend .buy-key { background: #34d399; }
 .curve-legend .sell-key { background: #f87171; }
 .curve-grid { stroke: var(--border); }

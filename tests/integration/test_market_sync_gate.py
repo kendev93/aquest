@@ -23,7 +23,12 @@ import pandas as pd
 from fastapi.testclient import TestClient
 
 from aquest.adapters.market_sync import MarketSyncConfig
-from aquest.market_data.benchmark import BENCHMARK_SPECS, BENCHMARK_SYMBOL, NASDAQ_BENCHMARK_SYMBOL
+from aquest.market_data.benchmark import (
+    BENCHMARK_SPECS,
+    BENCHMARK_SYMBOL,
+    NASDAQ_BENCHMARK_SYMBOL,
+    SMALLCAP_BENCHMARK_SYMBOL,
+)
 from aquest.market_data.store import MarketDataStore
 from aquest.market_data.sync_session import (
     record_synced_session,
@@ -110,6 +115,13 @@ class _FakeSyncService:
                 (date(2015, 1, 6), 1.2),
                 (_PREVIOUS, 1.3),
                 (_TODAY, 1.4),
+            )
+        if symbol == SMALLCAP_BENCHMARK_SYMBOL:
+            return (
+                (date(2015, 1, 5), 2.1),
+                (date(2015, 1, 6), 2.2),
+                (_PREVIOUS, 2.3),
+                (_TODAY, 2.4),
             )
         return (
             (date(2015, 1, 5), 3.1),
@@ -253,9 +265,10 @@ def test_sync_refreshes_the_simulation_benchmark(tmp_path: Path) -> None:
 
         state = client.get(f"/api/v1/market-data/jobs/{job_id}").json()["data"]
         assert state["result"]["benchmark"]["status"] == "ok"
-        assert state["result"]["benchmark"]["bars"] == 8
+        assert state["result"]["benchmark"]["bars"] == 12
         assert set(state["result"]["benchmark"]["series"]) == {
             BENCHMARK_SYMBOL,
+            SMALLCAP_BENCHMARK_SYMBOL,
             NASDAQ_BENCHMARK_SYMBOL,
         }
         assert store.read_benchmark_bars(BENCHMARK_SYMBOL) == [
@@ -263,6 +276,12 @@ def test_sync_refreshes_the_simulation_benchmark(tmp_path: Path) -> None:
             (date(2015, 1, 6), 3.2),
             (_PREVIOUS, 4.0),
             (_TODAY, 4.1),
+        ]
+        assert store.read_benchmark_bars(SMALLCAP_BENCHMARK_SYMBOL) == [
+            (date(2015, 1, 5), 2.1),
+            (date(2015, 1, 6), 2.2),
+            (_PREVIOUS, 2.3),
+            (_TODAY, 2.4),
         ]
         assert store.read_benchmark_bars(NASDAQ_BENCHMARK_SYMBOL) == [
             (date(2015, 1, 5), 1.1),
@@ -274,11 +293,13 @@ def test_sync_refreshes_the_simulation_benchmark(tmp_path: Path) -> None:
         assert benchmark["rows"] == 4
         assert benchmark["end"] == _TODAY.isoformat()
         assert benchmark["last_sync"]["status"] == "ok"
-        assert benchmark["last_sync"]["bars"] == 8
+        assert benchmark["last_sync"]["bars"] == 12
         assert benchmark["last_sync"]["finished_at"]
         series = {item["symbol"]: item for item in benchmark["series"]}
         assert series[BENCHMARK_SYMBOL]["rows"] == 4
+        assert series[SMALLCAP_BENCHMARK_SYMBOL]["rows"] == 4
         assert series[NASDAQ_BENCHMARK_SYMBOL]["rows"] == 4
+        assert series[SMALLCAP_BENCHMARK_SYMBOL]["end"] == _TODAY.isoformat()
         assert series[NASDAQ_BENCHMARK_SYMBOL]["end"] == _TODAY.isoformat()
 
 
@@ -320,6 +341,7 @@ def test_covered_session_still_refreshes_a_missing_benchmark(tmp_path: Path) -> 
         state = client.get(f"/api/v1/market-data/jobs/{job_id}").json()["data"]
         assert state["result"]["benchmark"]["status"] == "ok"
         assert store.read_benchmark_bars(BENCHMARK_SYMBOL)
+        assert store.read_benchmark_bars(SMALLCAP_BENCHMARK_SYMBOL)
         assert store.read_benchmark_bars(NASDAQ_BENCHMARK_SYMBOL)
 
 

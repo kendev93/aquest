@@ -56,6 +56,10 @@ def test_detail_metrics_cover_trading_risk_ranges_and_stages():
         "dates": ["2026-11-23", "2026-11-24", "2026-11-25", "2026-11-26"],
         "totals": [1.0, 1.01, 1.02, 1.03],
     }
+    smallcap = {
+        "dates": ["2026-11-23", "2026-11-24", "2026-11-25", "2026-11-26"],
+        "totals": [2.0, 2.02, 2.04, 2.06],
+    }
     trades = [
         {"direction": "BUY", "rank": 1},
         {"direction": "BUY"},
@@ -72,6 +76,7 @@ def test_detail_metrics_cover_trading_risk_ranges_and_stages():
         positions=positions,
         benchmark=benchmark,
         holdings=holdings,
+        smallcap=smallcap,
         nasdaq=nasdaq,
     )
 
@@ -128,9 +133,11 @@ def test_detail_metrics_cover_trading_risk_ranges_and_stages():
     assert near_month["start"] == "2026-11-24"
     assert near_month["strategy"] == pytest.approx(0.05)
     assert near_month["benchmark"] == pytest.approx(4.3 / 4.1 - 1)
+    assert near_month["smallcap"] == pytest.approx(2.06 / 2.02 - 1)
     assert near_month["nasdaq"] == pytest.approx(1.03 / 1.01 - 1)
     assert near_month["holdings"] == pytest.approx(1.04 / 1.02 - 1)
     assert near_month["excess_benchmark"] == pytest.approx(0.05 - (4.3 / 4.1 - 1))
+    assert near_month["excess_smallcap"] == pytest.approx(0.05 - (2.06 / 2.02 - 1))
     assert near_month["excess_nasdaq"] == pytest.approx(0.05 - (1.03 / 1.01 - 1))
     assert near_month["excess_holdings"] == pytest.approx(0.05 - (1.04 / 1.02 - 1))
 
