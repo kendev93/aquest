@@ -20,7 +20,7 @@ from aquest.strategy_discovery.catalog import (
     _PRICE_SCALE_VALUE_IDS,
     default_indicator_catalog,
 )
-from aquest.strategy_discovery.models import DiscoveryRequest, StrategyCandidate
+from aquest.strategy_discovery.models import DiscoveryRequest, DiscoveryRun, StrategyCandidate
 from aquest.strategy_discovery.snapshot import (
     SNAPSHOT_SYMBOL_BATCH_SIZE,
     DiscoverySnapshot,
@@ -306,6 +306,30 @@ def test_snapshot_replay_matches_ordinary_portfolio_backtest(tmp_path: Path) -> 
             include_details=False,
         )
         snapshot_metadata = dict(snapshot.build_metadata)
+
+    unrestricted = replace(experiment, required_buy_conditions=(), required_sell_conditions=())
+    active_condition = ScreenCondition("technical.ma5", "gt", right_constant=0.0)
+    traded_candidate = replace(
+        candidate,
+        buy_rule=RuleGroup(conditions=(active_condition,)),
+        sell_rule=RuleGroup(conditions=(active_condition,)),
+    )
+    leaderboard = DiscoveryRun(unrestricted, (traded_candidate,), ()).to_dict()
+    applied_config = leaderboard["results_by_sharpe"][0]["config"]
+    assert applied_config["date_mode"] == "custom"
+    assert applied_config["start_date"] == "2024-03-01"
+    assert applied_config["end_date"] == "2024-03-10"
+    validation_config = PortfolioBacktestRequest.model_validate(applied_config).to_config()
+    with build_discovery_snapshot(store, unrestricted) as snapshot:
+        validation = portfolio.run_prepared_contexts(
+            validation_config,
+            snapshot.contexts_for_config(validation_config),
+            include_details=False,
+        )
+    applied = portfolio.run(validation_config)
+    assert applied.trades
+    assert validation.trades == applied.trades
+    assert validation.performance == applied.performance
 
     assert prepared.performance == ordinary.performance
     assert prepared.trades == ordinary.trades

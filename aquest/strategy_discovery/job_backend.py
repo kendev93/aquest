@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import time
 import uuid
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace
@@ -195,32 +196,35 @@ class FileStrategyJobBackend:
             worker_count=(
                 worker_count if worker_count is not None else self._resolved_worker_count()
             ),
+            metadata=metadata,
         )
-        if metadata:
-            self._job_store.update(job_id, metadata=metadata)
         return job_id
 
     def get(self, job_id: str) -> dict[str, object] | None:
         try:
-            self._job_store.recover_stale_running(stale_after_seconds=DEFAULT_STALE_AFTER_SECONDS)
             state = self._job_store.read_state(job_id)
+            if state is None:
+                return None
+            heartbeat = state.get("heartbeat_at")
+            if (
+                state.get("status") == "running"
+                and isinstance(heartbeat, (int, float))
+                and time.time() - heartbeat > DEFAULT_STALE_AFTER_SECONDS
+            ):
+                self._job_store.recover_stale_running(
+                    stale_after_seconds=DEFAULT_STALE_AFTER_SECONDS
+                )
+                state = self._job_store.read_state(job_id) or state
+            if self._reconcile_completed(job_id, state):
+                return self._job_store.read_state(job_id) or state
+            return state
         except ValueError:
             return None
-        if state is None:
-            return None
-        self._reconcile_completed(job_id, state)
-        refreshed = self._job_store.read_state(job_id)
-        return refreshed or state
 
     def result(self, job_id: str) -> dict[str, object] | None:
-        try:
-            self._job_store.recover_stale_running(stale_after_seconds=DEFAULT_STALE_AFTER_SECONDS)
-            state = self._job_store.read_state(job_id)
-        except ValueError:
+        state = self.get(job_id)
+        if state is None or state.get("status") != "completed":
             return None
-        if state is None:
-            return None
-        self._reconcile_completed(job_id, state)
         return self._job_store.read_result(job_id)
 
     def cancel(self, job_id: str) -> bool:
@@ -251,19 +255,19 @@ class FileStrategyJobBackend:
             return {"items": [], "total": 0, "limit": limit, "offset": offset}
         return cast(dict[str, object], history_reader(limit=limit, offset=offset))
 
-    def _reconcile_completed(self, job_id: str, state: Mapping[str, object]) -> None:
+    def _reconcile_completed(self, job_id: str, state: Mapping[str, object]) -> bool:
         if state.get("status") != "completed":
-            return
+            return False
         metadata = state.get("metadata")
         if isinstance(metadata, Mapping) and metadata.get("history_persisted") is True:
-            return
+            return False
         request = self._job_store.read_request(job_id)
         result = self._job_store.read_result(job_id)
         if request is None or result is None:
-            return
+            return False
         operation = request.get("operation")
         if not is_job_operation(operation):
-            return
+            return False
         try:
             normalized = decorate_result(
                 job_id,
@@ -282,6 +286,7 @@ class FileStrategyJobBackend:
                 job_id,
                 metadata={"history_persistence_error": str(exc)[:500]},
             )
+        return True
 
 
 class DatabaseStrategyJobBackend(FileStrategyJobBackend):
@@ -366,10 +371,11 @@ class InProcessStrategyJobBackend:
                     abort_check=lambda: self._runner.is_cancel_requested(job_id),
                 )
                 normalized = decorate_result(job_id, operation, result, started_at=started_at)
+                if not self._runner.begin_result_save(job_id):
+                    raise TaskCancelledError("策略实验已取消")
                 completion = completion_state(operation, normalized)
                 self._runner.update_callable_state(
                     job_id,
-                    phase="completed",
                     metadata=cast(dict[str, object], completion["metadata"]),
                     progress=1.0,
                     errors=cast(int | None, completion.get("errors")),

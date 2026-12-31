@@ -346,6 +346,7 @@ class DiscoveryRun:
             validation = self.request.splits.get("validation")
             if isinstance(config, dict) and validation is not None:
                 config = dict(config)
+                config["date_mode"] = "custom"
                 config["start_date"] = validation.get("start_date")
                 config["end_date"] = validation.get("end_date")
                 row["config"] = config

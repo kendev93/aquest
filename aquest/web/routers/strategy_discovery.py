@@ -418,8 +418,22 @@ def create_strategy_replay(
 ) -> JSONResponse:
     try:
         experiment = _experiment_or_404(experiment_id, request)
+        key = "results_by_sharpe" if payload.leaderboard == "sharpe" else "results_by_return"
+        board = experiment.get(key)
+        candidates = (
+            [candidate for candidate in board[:10] if isinstance(candidate, Mapping)]
+            if isinstance(board, (list, tuple))
+            else []
+        )
+        if not candidates:
+            raise ValueError("该榜单没有可用于全量复核的策略候选")
         job_payload: dict[str, object] = {
-            "experiment": experiment,
+            "experiment": {
+                "history_id": experiment_id,
+                "request": experiment.get("request"),
+                "data_fingerprint": experiment.get("data_fingerprint"),
+                key: candidates,
+            },
             "leaderboard": payload.leaderboard,
         }
         resource_estimate = _preflight_job(request, "replay", job_payload)

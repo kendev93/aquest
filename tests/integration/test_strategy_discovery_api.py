@@ -386,7 +386,7 @@ def test_strategy_replay_api_runs_persists_and_reads_the_selected_leaderboard(tm
             "validation_metadata": {},
             "algorithm_metadata": {},
             "data_fingerprint": "source-fingerprint",
-            "results_by_sharpe": [],
+            "results_by_sharpe": [{"candidate_hash": "candidate-1"}],
             "results_by_return": [],
             "duration_seconds": 1.0,
         },
@@ -425,6 +425,28 @@ def test_strategy_replay_api_runs_persists_and_reads_the_selected_leaderboard(tm
     assert result.json()["data"]["candidate_count"] == 1
     assert saved.status_code == 200
     assert saved.json()["data"]["replay_id"] == replay_job_id
+
+
+def test_strategy_replay_rejects_an_empty_board_before_queuing(tmp_path) -> None:
+    from aquest.market_data.store import MarketDataStore
+
+    store = MarketDataStore(tmp_path / "market-db")
+    store.save_strategy_discovery_history(
+        "empty-experiment",
+        {"request": {}, "results_by_sharpe": [], "results_by_return": []},
+    )
+    with TestClient(
+        create_app(
+            strategy_discovery_service=FakeDiscoveryService(),
+            market_data_store=store,
+        )
+    ) as client:
+        response = client.post(
+            "/api/v1/strategy-discovery/empty-experiment/replays",
+            json={"leaderboard": "return"},
+        )
+    assert response.status_code == 422
+    assert "没有可用于全量复核" in response.json()["error"]["message"]
 
 
 def test_strategy_replay_api_rejects_unknown_leaderboard(tmp_path) -> None:

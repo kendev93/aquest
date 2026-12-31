@@ -254,7 +254,9 @@ class StrategyDiscoveryHistoryMixin:
                 """
                 SELECT history_id, created_at, data_fingerprint,
                        started_at, finished_at, total_trials, duration_seconds,
-                       results_by_sharpe_json, results_by_return_json, request_json,
+                       (results_by_sharpe_json::jsonb -> 0)::text,
+                       (results_by_return_json::jsonb -> 0)::text,
+                       request_json,
                        search_metadata_json
                 FROM strategy_discovery_history
                 ORDER BY created_at DESC, history_id DESC
@@ -265,8 +267,8 @@ class StrategyDiscoveryHistoryMixin:
         summaries: list[dict[str, object]] = []
         for row in rows:
             try:
-                sharpe = json.loads(str(row[7]))
-                returns = json.loads(str(row[8]))
+                sharpe = json.loads(str(row[7])) if row[7] is not None else None
+                returns = json.loads(str(row[8])) if row[8] is not None else None
                 request = json.loads(str(row[9]))
                 search_metadata = json.loads(str(row[10]))
             except json.JSONDecodeError as exc:
@@ -299,8 +301,8 @@ class StrategyDiscoveryHistoryMixin:
                     "unique_evaluated_trials": unique_trials,
                     "duplicate_trials": _int_or_zero(search_map.get("duplicate_trials")),
                     "duration_seconds": float(row[6]),
-                    "best_sharpe": sharpe[0] if isinstance(sharpe, list) and sharpe else None,
-                    "best_return": returns[0] if isinstance(returns, list) and returns else None,
+                    "best_sharpe": sharpe if isinstance(sharpe, dict) else None,
+                    "best_return": returns if isinstance(returns, dict) else None,
                     "mode": mode,
                     "parent_history_id": refinement_map.get("parent_history_id"),
                     "parent_candidate_hash": refinement_map.get("parent_candidate_hash"),

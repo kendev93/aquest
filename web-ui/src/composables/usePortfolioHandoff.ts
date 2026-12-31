@@ -289,6 +289,7 @@ function readAppliedDiscoveryMeta(raw: unknown): AppliedDiscoveryCandidate | nul
   return {
     candidate_hash: value.candidate_hash,
     data_fingerprint: typeof value.data_fingerprint === 'string' ? value.data_fingerprint : null,
+    ...(value.data_fingerprint_scope === 'discovery_snapshot' ? { data_fingerprint_scope: 'discovery_snapshot' } : {}),
     validation_metrics: metrics && typeof metrics === 'object'
       ? metrics as Record<string, number | string | boolean | null>
       : null,
@@ -351,7 +352,8 @@ async function compareAppliedCandidate(backtest: PortfolioBacktestResult): Promi
       : '未提供',
     performance: performanceMatches ? '一致' : comparable.length ? '不一致' : '未提供',
     dataFingerprint: applied.data_fingerprint && backtest.data_fingerprint
-      ? applied.data_fingerprint === backtest.data_fingerprint ? '一致' : '不一致'
+      ? applied.data_fingerprint === backtest.data_fingerprint ? '一致'
+        : applied.data_fingerprint_scope === 'discovery_snapshot' ? '需核对取数窗口' : '不一致'
       : '未提供',
   }
 }

@@ -61,7 +61,7 @@ describe('StrategyDiscoveryPage', () => {
         candidate_hash: 's1', complexity: 3, human_readable_rules: '买入[MA5 > MA20]；卖出[RSI14 > 70]；持仓3个',
         config: { universe: 'all', selected_signals: [], combine_mode: 'all', minimum_matches: null, ranking_value: 'technical.ma5', max_positions: 3 },
         metrics: {
-          validation: { annual_return: 0.2, sharpe: 1.4, max_drawdown: 0.1, total_trades: 12 },
+          validation: { annual_return: 0.2, sharpe: 1.4, max_drawdown: 0.1, total_trades: 12, data_fingerprint: 'validation-data' },
           holdout: { annual_return: 0.1, sharpe: 0.9, max_drawdown: 0.12, total_trades: 5 },
         },
       }],
@@ -141,6 +141,10 @@ describe('StrategyDiscoveryPage', () => {
       ranking_value: 'technical.ma5',
       max_positions: 3,
     })
+    expect(JSON.parse(sessionStorage.getItem('aquest.strategy-discovery.apply-meta') ?? '{}')).toMatchObject({
+      data_fingerprint: 'validation-data',
+      data_fingerprint_scope: 'discovery_snapshot',
+    })
   })
 
   it('starts a refinement job from the selected parent candidate', async () => {
@@ -189,6 +193,57 @@ describe('StrategyDiscoveryPage', () => {
 
     expect((wrapper.get('[data-testid="strategy-discovery-universe"]').element as HTMLSelectElement).value).toBe('sh')
     expect((wrapper.get('[data-testid="strategy-discovery-positions"]').element as HTMLInputElement).value).toBe('4')
+  })
+
+  it('restores history with the original dates, search budget and seed', async () => {
+    vi.mocked(api.fetchStrategyDiscoveryHistory).mockResolvedValueOnce([{ history_id: 'original' }])
+    vi.mocked(api.getStrategyDiscoveryHistory).mockResolvedValueOnce({
+      history_id: 'original',
+      request: {
+        base_config: { universe: 'all', date_mode: 'recent5', start_date: '2019-01-01', end_date: '2024-01-01' },
+        max_trials: 750,
+        seed: 42,
+      },
+      results_by_sharpe: [], results_by_return: [], search_metadata: {}, validation_metadata: {},
+    })
+    const wrapper = mount(StrategyDiscoveryPage)
+    await flushPromises()
+    await wrapper.get('[data-testid="strategy-discovery-history"] .table-link').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="strategy-discovery-config"]').trigger('submit')
+    await flushPromises()
+    expect(api.createStrategyDiscovery).toHaveBeenCalledWith(expect.objectContaining({
+      date_mode: 'custom', start_date: '2019-01-01', end_date: '2024-01-01', max_trials: 750, seed: 42,
+    }))
+  })
+
+  it('discards an archived replay returned for the previous leaderboard', async () => {
+    const completed = await api.getStrategyDiscoveryResults('fixture')
+    vi.mocked(api.getStrategyDiscoveryResults).mockClear()
+    const history = { ...completed, history_id: 'original', results_by_return: completed.results_by_sharpe }
+    vi.mocked(api.fetchStrategyDiscoveryHistory).mockResolvedValueOnce([{ history_id: 'original' }])
+    vi.mocked(api.getStrategyDiscoveryHistory).mockResolvedValueOnce(history)
+    let release: (value: Awaited<ReturnType<typeof api.getStrategyReplayHistory>>) => void = () => {}
+    vi.mocked(api.getStrategyReplayHistory).mockImplementationOnce(() => new Promise((resolve) => { release = resolve }))
+    const wrapper = mount(StrategyDiscoveryPage)
+    await flushPromises()
+    await wrapper.get('[data-testid="strategy-discovery-history"] .table-link').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="strategy-discovery-return-board"]').trigger('click')
+    await flushPromises()
+    release({
+      replay_id: 'archived-sharpe', experiment_id: 'original', leaderboard: 'sharpe',
+      created_at: '', started_at: '', finished_at: '', data_start: '', data_end: '',
+      data_fingerprint: 'archived-data', duration_seconds: 0,
+      result: {
+        experiment_id: 'original', leaderboard: 'sharpe', data_start: '2020-01-01', data_end: '2024-12-31',
+        data_fingerprint: 'archived-data', source_data_fingerprint: '', data_changed: false,
+        candidate_count: 3, diagnostics: {}, candidates: [],
+      },
+    })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="strategy-replay-results"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="strategy-discovery-return-board"]').attributes('aria-selected')).toBe('true')
   })
 
   it('shows the elapsed time for each historical experiment', async () => {
@@ -273,7 +328,7 @@ describe('StrategyDiscoveryPage', () => {
     expect(progress.get('[data-testid="strategy-refinement-overall-progress"]').text()).toContain('总体 40%')
     expect(progress.text()).toContain('当前阶段 50 / 50')
     expect(progress.text()).toContain('预计剩余 30 秒')
-    await vi.advanceTimersByTimeAsync(220)
+    await vi.advanceTimersByTimeAsync(1000)
     await refinementPromise
     vi.useRealTimers()
   })
@@ -416,7 +471,7 @@ describe('StrategyDiscoveryPage', () => {
 
     expect(api.createStrategyReplay).toHaveBeenCalledWith('discovery-1', 'sharpe')
     expect(wrapper.get('[data-testid="strategy-replay-results"]').text()).toContain('55.00%')
-    expect(wrapper.get('[data-testid="strategy-replay-results"]').text()).toContain('行情已更新')
+    expect(wrapper.get('[data-testid="strategy-replay-results"]').text()).toContain('数据指纹不同')
     await wrapper.get('[data-testid="strategy-replay-period-ytd"]').trigger('click')
     expect(wrapper.get('[data-testid="strategy-replay-results"]').text()).toContain('18.00%')
     await wrapper.get('[data-testid="strategy-replay-period-annual"]').trigger('click')
@@ -456,7 +511,7 @@ describe('StrategyDiscoveryPage', () => {
     expect(wrapper.get('[data-testid="strategy-discovery-overall-progress"]').text()).toContain('总体 24%')
     expect(wrapper.get('[data-testid="strategy-discovery-progress"]').text()).toContain('寻优候选')
     expect(wrapper.get('[data-testid="strategy-discovery-remaining"]').text()).toContain('2 分钟')
-    await vi.advanceTimersByTimeAsync(220)
+    await vi.advanceTimersByTimeAsync(1000)
     await flushPromises()
     await submitPromise
     expect(wrapper.get('[data-testid="strategy-discovery-budget-stats"]').text()).toContain('请求候选 1000')
@@ -499,7 +554,9 @@ describe('StrategyDiscoveryPage', () => {
 
     const wrapper = mount(StrategyDiscoveryPage)
     await flushPromises()
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
     await wrapper.get('[data-testid="strategy-discovery-history"] .danger-link').trigger('click')
+    confirm.mockRestore()
     await flushPromises()
 
     expect(wrapper.get('[data-testid="strategy-discovery-message"]').text()).toContain('delete failed')

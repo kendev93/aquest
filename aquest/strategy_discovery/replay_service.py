@@ -153,13 +153,21 @@ class StrategyReplayService:
                 raise RuntimeError("策略复核已取消")
             try:
                 config = PortfolioBacktestRequest.model_validate(config_payload).to_config()
-                raw_report = self._portfolio_service.run(config)
+                raw_report = (
+                    self._portfolio_service.run(config, abort_check=abort_check)
+                    if isinstance(self._portfolio_service, PortfolioBacktestService)
+                    else self._portfolio_service.run(config)
+                )
+                if abort_check is not None and abort_check():
+                    raise RuntimeError("策略复核已取消")
                 report = (
                     raw_report.to_dict()
                     if isinstance(raw_report, PortfolioBacktestReport)
                     else dict(raw_report)
                 )
             except Exception as exc:  # noqa: BLE001 - isolate one candidate
+                if abort_check is not None and abort_check():
+                    raise RuntimeError("策略复核已取消") from exc
                 report = _error_report(str(exc))
             raw_results.append(report)
             if progress_callback is not None:
@@ -450,6 +458,7 @@ def _full_candidate_config(
 ) -> dict[str, object]:
     raw_config = candidate.get("config")
     config = dict(raw_config) if isinstance(raw_config, Mapping) else {}
+    config["date_mode"] = "custom"
     config["start_date"] = start_date.isoformat()
     config["end_date"] = end_date.isoformat()
     return config

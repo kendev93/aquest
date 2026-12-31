@@ -94,7 +94,7 @@ function chartPoints(candidate: StrategyReplayCandidate): string {
     .filter((point) => typeof point.total === 'number' && Number.isFinite(point.total))
   if (points.length < 2) return ''
   const sample = points.length > 120
-    ? points.filter((_, index) => index % Math.ceil(points.length / 120) === 0)
+    ? Array.from({ length: 120 }, (_, index) => points[Math.round(index * (points.length - 1) / 119)])
     : points
   const values = sample.map((point) => point.total)
   const minimum = Math.min(...values)
@@ -117,7 +117,7 @@ function selectCandidate(candidate: StrategyReplayCandidate): void {
     <div class="replay-meta">
       <span class="result-badge">全量复核 {{ props.result.candidate_count }} 个策略</span>
       <span>{{ props.result.data_start }} → {{ props.result.data_end }}</span>
-      <span v-if="props.result.data_changed" class="replay-warning" data-testid="strategy-replay-data-changed">行情已更新，数据指纹与实验时不同</span>
+      <span v-if="props.result.data_changed" class="replay-warning" data-testid="strategy-replay-data-changed">复核与实验的数据指纹不同，可能来自日期区间或本地行情差异</span>
     </div>
 
     <div class="formula-mode-tabs replay-period-tabs" role="tablist" aria-label="全量复核时间段">

@@ -211,6 +211,17 @@ def calculate_period_metrics(
 
     equity_rows = _equity_rows(equity_curve, start_date, end_date)
     trade_rows = _trade_rows(trades, start_date, end_date)
+    return _period_metrics_from_rows(equity_rows, trade_rows, key=key, label=label, partial=partial)
+
+
+def _period_metrics_from_rows(
+    equity_rows: list[dict[str, object]],
+    trade_rows: list[dict[str, object]],
+    *,
+    key: str,
+    label: str,
+    partial: bool,
+) -> StrategyPeriodMetrics:
     actual_start = _date_text(equity_rows[0]["date"]) if equity_rows else ""
     actual_end = _date_text(equity_rows[-1]["date"]) if equity_rows else ""
     if len(equity_rows) < 2:
@@ -263,6 +274,7 @@ def build_replay_candidate(
 
     source_config = source.get("config")
     config = dict(source_config) if isinstance(source_config, Mapping) else {}
+    config["date_mode"] = "custom"
     config["start_date"] = start_date.isoformat()
     config["end_date"] = end_date.isoformat()
     source_metrics = source.get("metrics")
@@ -285,18 +297,18 @@ def build_replay_candidate(
         "trade_fingerprint": trade_fingerprint(trades),
     }
     periods = build_period_windows(start_date, end_date)
-    period_metrics = {
-        window.key: calculate_period_metrics(
-            equity_curve,
-            trades,
+    equity_rows = _equity_rows(equity_curve, start_date, end_date)
+    trade_rows = _trade_rows(trades, start_date, end_date)
+    period_metrics: dict[str, StrategyPeriodMetrics] = {}
+    for window in periods:
+        start, end = window.start_date.isoformat(), window.end_date.isoformat()
+        period_metrics[window.key] = _period_metrics_from_rows(
+            [row for row in equity_rows if start <= str(row["date"]) <= end],
+            [row for row in trade_rows if start <= str(row["date"]) <= end],
             key=window.key,
             label=window.label,
-            start_date=window.start_date,
-            end_date=window.end_date,
             partial=window.partial,
         )
-        for window in periods
-    }
     annual_metrics = tuple(
         period_metrics[window.key] for window in periods if window.key.startswith("year_")
     )

@@ -57,6 +57,7 @@ class StrategyJobStore:
         payload: Mapping[str, object],
         description: str,
         worker_count: int | None = None,
+        metadata: Mapping[str, object] | None = None,
     ) -> None:
         self._validate_job_id(job_id)
         if operation not in _OPERATIONS:
@@ -83,6 +84,7 @@ class StrategyJobStore:
                 description=description,
                 worker_count=worker_count,
                 created_at=now,
+                metadata=metadata,
             ),
         )
 
@@ -317,6 +319,7 @@ def _initial_state(
     description: str,
     worker_count: int | None,
     created_at: float,
+    metadata: Mapping[str, object] | None = None,
 ) -> dict[str, object]:
     return {
         "job_id": job_id,
@@ -336,7 +339,7 @@ def _initial_state(
         "started_at": None,
         "finished_at": None,
         "phase": "queued",
-        "metadata": {},
+        "metadata": dict(metadata or {}),
         "cancel_requested": False,
         "heartbeat_at": created_at,
     }

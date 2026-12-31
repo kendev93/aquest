@@ -554,6 +554,7 @@ export interface PortfolioFormState {
 export interface AppliedDiscoveryCandidate {
   candidate_hash: string
   data_fingerprint: string | null
+  data_fingerprint_scope?: 'discovery_snapshot'
   validation_metrics: Record<string, number | string | boolean | null> | null
 }
 
@@ -562,5 +563,5 @@ export interface PortfolioReplayComparison {
   candidateHash: string
   tradeRecords: '一致' | '不一致' | '未提供'
   performance: '一致' | '不一致' | '未提供'
-  dataFingerprint: '一致' | '不一致' | '未提供'
+  dataFingerprint: '一致' | '不一致' | '需核对取数窗口' | '未提供'
 }

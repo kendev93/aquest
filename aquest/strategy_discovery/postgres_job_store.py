@@ -138,6 +138,7 @@ class PostgresStrategyJobStore(_JobPoolQueriesMixin):
         payload: Mapping[str, object],
         description: str,
         worker_count: int | None = None,
+        metadata: Mapping[str, object] | None = None,
     ) -> None:
         StrategyJobStore._validate_job_id(job_id)
         if not is_job_operation(operation):
@@ -154,6 +155,7 @@ class PostgresStrategyJobStore(_JobPoolQueriesMixin):
             description=description,
             worker_count=worker_count,
             created_at=now,
+            metadata=metadata,
         )
         with self._transaction() as connection:
             existing = connection.execute(

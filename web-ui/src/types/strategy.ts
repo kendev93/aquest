@@ -216,6 +216,7 @@ export interface StrategyReplayJobState {
   error_code?: string | null
   result: StrategyReplayResult | null
   phase?: string | null
+  cancel_requested?: boolean
   metadata?: Record<string, unknown>
 }
 
