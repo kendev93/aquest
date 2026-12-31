@@ -63,6 +63,7 @@ export interface ConditionResearchJobState {
   error: string | null
   result: ConditionResearchReport | null
   phase?: string | null
+  cancel_requested?: boolean
   metadata?: Record<string, unknown>
 }
 

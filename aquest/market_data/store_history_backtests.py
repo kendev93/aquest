@@ -8,6 +8,7 @@ import math
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
 
+from .models import BacktestHistoryType
 from .postgres_state import PostgresStateSession
 from .store_base import (
     _BACKTEST_HISTORY_TYPES,
@@ -460,16 +461,23 @@ class BacktestHistoryMixin:
     ) -> dict[tuple[str, str], str]:
         return _instrument_name_map(connection)
 
-    def delete_backtest_history(self, history_id: str) -> bool:
+    def delete_backtest_history(
+        self, history_id: str, *, backtest_type: BacktestHistoryType | None = None
+    ) -> bool:
         """Delete one backtest history record."""
 
         self._store._require_writer()
         normalized_id = history_id.strip()
         if not normalized_id:
             return False
+        where = "history_id = ?"
+        parameters = [normalized_id]
+        if backtest_type is not None:
+            where += " AND backtest_type = ?"
+            parameters.append(backtest_type)
         with self._store.history_write_connection() as connection:
             deleted = connection.execute(
-                "DELETE FROM backtest_history WHERE history_id = ? RETURNING history_id",
-                [normalized_id],
+                f"DELETE FROM backtest_history WHERE {where} RETURNING history_id",
+                parameters,
             ).fetchone()
         return deleted is not None

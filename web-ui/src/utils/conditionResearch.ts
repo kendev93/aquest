@@ -91,7 +91,7 @@ export function formatScreenConditionText(
 
 export function formatConditionText(
   values: ValueDefinition[],
-  candidate: ConditionResearchCandidate,
+  candidate: Pick<ConditionResearchCandidate, 'condition'>,
 ): string {
   return formatScreenConditionText(values, candidate.condition)
 }

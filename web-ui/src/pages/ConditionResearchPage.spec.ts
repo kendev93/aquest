@@ -651,6 +651,9 @@ describe('ConditionResearchPage', () => {
     await wrapper.get('[data-testid="condition-research-config"]').trigger('submit')
     await flushPromises()
     await wrapper.get('[data-testid="condition-ranking-top-n"]').setValue(3)
+    await wrapper.get('[data-testid="condition-advanced-toggle"]').trigger('click')
+    await wrapper.get('[data-testid="condition-commission"]').setValue(0.002)
+    await wrapper.get('[data-testid="condition-execution"]').setValue('next_close')
 
     await wrapper.get('[data-testid="condition-apply-to-portfolio"]').trigger('click')
 
@@ -660,6 +663,8 @@ describe('ConditionResearchPage', () => {
       rank_order: 'desc',
       max_positions: 3,
       formula_text: null,
+      commission: 0.002,
+      execution: 'next_close',
       // 只传绝对日期会让组合页「悄悄换个窗口」，mode 必须一起过去。
       date_mode: 'recent5',
     })

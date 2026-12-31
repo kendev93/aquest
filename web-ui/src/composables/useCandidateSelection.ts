@@ -84,6 +84,20 @@ export function useCandidateSelection(deps: CandidateSelectionDeps) {
       selectedCandidateIds.value.includes(candidate.candidate_id)
     ))
     if (!selected.length) return
+    const sell = deps.readRule('sell')
+    const sellRequired = sell.required_conditions ?? []
+    const separateSellTriggers = sell.conditions.length + sell.signals.length
+    const sellCanCombine = sellRequired.length === 0 && (
+      separateSellTriggers <= 1 || sell.combine_mode === 'any'
+      || (sell.combine_mode === 'at_least' && sell.minimum_matches === 1)
+    )
+    if (!deps.holdToEnd.value && !sellCanCombine && selected.some((candidate) =>
+      candidate.side === 'sell'
+      && ![...sellRequired, ...sell.conditions].some((condition) => isSameCondition(condition, candidate.condition)),
+    )) {
+      deps.message.value = '当前卖出规则包含组合条件，无法原样追加独立卖出触发。请调整基础卖出规则后再添加。'
+      return
+    }
     let added = 0
     for (const candidate of selected) {
       const incoming: ScreenCondition = { ...candidate.condition }
@@ -104,16 +118,18 @@ export function useCandidateSelection(deps: CandidateSelectionDeps) {
       }
       const isSell = candidate.side === 'sell'
       const target = deps.readRule(isSell ? 'sell' : 'buy')
-      if (target.conditions.some((item) => isSameCondition(item, incoming))) continue
-      // 买入候选是 AND 到基础买入规则上的（收窄入场），卖出候选是 OR 上去的
-      // （多一个离场触发）—— 后端 sell_mask |= condition_window，界面必须同口径，
-      // 否则重测跑的是与候选当初被评估时不同的规则。
-      const merged: RuleGroupPayload = {
-        ...target,
-        signals: [],
-        combine_mode: isSell ? 'any' : target.combine_mode,
-        conditions: [...target.conditions, incoming],
-      }
+      const required = target.required_conditions ?? []
+      if ([...required, ...target.conditions].some((item) => isSameCondition(item, incoming))) continue
+      const merged: RuleGroupPayload = isSell
+        ? {
+            ...target,
+            combine_mode: 'any',
+            minimum_matches: null,
+            conditions: [...target.conditions, incoming],
+          }
+        : target.combine_mode === 'all'
+          ? { ...target, conditions: [...target.conditions, incoming] }
+          : { ...target, required_conditions: [...required, incoming] }
       if (isSell) deps.setSellRule(merged)
       else deps.setBuyRule(merged)
       added += 1
@@ -122,8 +138,7 @@ export function useCandidateSelection(deps: CandidateSelectionDeps) {
       deps.message.value = '勾选的条件都已经在基础规则里了，无需重复添加。'
       return
     }
-    clearCandidateSelection()
-    await deps.submit()
+    if (await deps.submit()) clearCandidateSelection()
   }
 
   return {

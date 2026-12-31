@@ -18,6 +18,8 @@ import type { ValueDefinition } from '../types'
 const props = defineProps<{
   history: ResearchHistorySummary[]
   loading: boolean
+  error?: string
+  actionsDisabled?: boolean
   activeId: string
   values: ValueDefinition[]
   page: number
@@ -65,7 +67,8 @@ function summaryText(item: ResearchHistorySummary): string {
     </div>
   </div>
   <p class="helper">每次研究跑完会自动保存，只留最近 20 次。加载会一并还原当时的标的范围、买卖规则、日期区间和交易费用，方便在此基础上继续调整。</p>
-  <div v-if="!history.length" class="inline-empty">暂无历史研究记录。</div>
+  <p v-if="error" class="field-error" role="status">{{ error }}</p>
+  <div v-if="!history.length" class="inline-empty">{{ loading ? '正在读取历史研究…' : error ? '历史研究暂不可用。' : '暂无历史研究记录。' }}</div>
   <template v-else>
     <ul class="history-list">
       <li
@@ -96,8 +99,8 @@ function summaryText(item: ResearchHistorySummary): string {
           <span v-if="summaryNumber(item, 'top_instrument_count') !== null" class="history-metric">覆盖 <strong>{{ summaryNumber(item, 'top_instrument_count') }}</strong> 只</span>
         </div>
         <div class="history-card-actions">
-          <button class="table-link" type="button" :disabled="loading" :data-testid="`condition-history-load-${item.history_id}`" @click="emit('load', item.history_id)">加载</button>
-          <button class="table-link danger-link" type="button" :disabled="loading" :data-testid="`condition-history-remove-${item.history_id}`" @click="emit('remove', item.history_id)">删除</button>
+          <button class="table-link" type="button" :disabled="loading || actionsDisabled" :data-testid="`condition-history-load-${item.history_id}`" @click="emit('load', item.history_id)">加载</button>
+          <button class="table-link danger-link" type="button" :disabled="loading || actionsDisabled" :data-testid="`condition-history-remove-${item.history_id}`" @click="emit('remove', item.history_id)">删除</button>
         </div>
       </li>
     </ul>

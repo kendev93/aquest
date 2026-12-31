@@ -44,7 +44,8 @@ def test_spawn_worker_reuses_process_and_loads_each_phase_payload(tmp_path: Path
     observations = []
     with research_executor(plan, "postgres", str(store.database_path)) as executor:
         for payload in ("train", {"phase": "holdout"}, "train"):
-            with executor.submit_phase(payload, _phase_observation, refs) as futures:
+            with executor.submit_phase(payload, _phase_observation) as submit:
+                futures = [submit(ref) for ref in refs]
                 rows = [future.result(timeout=30) for future in futures]
             assert {code for _, code, _ in rows} == {"600000", "600001"}
             assert all(actual == payload for _, _, actual in rows)

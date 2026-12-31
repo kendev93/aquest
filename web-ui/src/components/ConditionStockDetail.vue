@@ -88,7 +88,8 @@ const filteredStockRows = computed(() => {
     }
     const leftValue = left[stockSort.value]
     const rightValue = right[stockSort.value]
-    return (rightValue ?? Number.NEGATIVE_INFINITY) - (leftValue ?? Number.NEGATIVE_INFINITY)
+    const difference = (rightValue ?? Number.NEGATIVE_INFINITY) - (leftValue ?? Number.NEGATIVE_INFINITY)
+    return difference || (left.market + left.code).localeCompare(right.market + right.code)
   })
 })
 
@@ -143,6 +144,7 @@ function conditionText(candidate: ConditionResearchCandidate): string {
   <div v-if="!selectedStockRows.length" class="inline-empty">
     {{ selectedStockView.startsWith('baseline') ? '基础规则没有可展示的逐股票结果。' : '此候选未进入对应区间复验列表。' }}
   </div>
+  <div v-else-if="!filteredStockRows.length" class="inline-empty">没有符合筛选条件的股票。</div>
   <template v-else>
     <div class="condition-stock-pagination">
       <span>筛选出 {{ filteredStockRows.length }} / {{ selectedStockRows.length }} 只股票 · 第 {{ stockPage }} / {{ stockPageCount }} 页</span>

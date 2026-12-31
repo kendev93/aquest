@@ -521,7 +521,9 @@ describe('ConditionResearchPage', () => {
 
     const wrapper = mount(ConditionResearchPage)
     await flushPromises()
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
     await wrapper.get('[data-testid="condition-history-remove-cond-0"]').trigger('click')
+    confirm.mockRestore()
     await flushPromises()
 
     expect(researchApi.deleteConditionResearchHistory).toHaveBeenCalledWith('cond-0')

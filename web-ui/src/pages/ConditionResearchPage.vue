@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import PageIntro from '../components/PageIntro.vue'
-import { computed, onActivated, onMounted, ref } from 'vue'
+import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref } from 'vue'
 
 import { describeError } from '../api/client'
 import { fetchMetadata } from '../api/formulaScreen'
@@ -25,6 +25,7 @@ import {
 import {
   STOCK_BOARD_OPTIONS,
   constraintText,
+  formatConditionText,
   formatNumber,
   formatPercent,
   hitRateTitle,
@@ -86,15 +87,26 @@ const presetAvailability = computed(() => ({
     ),
 }))
 
+const lifetime = new AbortController()
+const pageActive = ref(true)
+const restoringTask = ref(true)
+const metadataError = ref('')
+onDeactivated(() => { pageActive.value = false })
+onUnmounted(() => { lifetime.abort() })
+
 // 任务执行（提交/轮询/取消/恢复）在 composables/useConditionResearchJob；
 // 完成后的收尾（重置结果视图、清旧勾选、刷新历史并定位新记录）写的是页面状态，在这里注入。
-const { job, report, loading, submit, cancel, resumeActiveJob } = useConditionResearchJob({
+const { job, report, loading, trackingLost, submit, cancel, reconnect, resumeActiveJob } = useConditionResearchJob({
   validate,
   errors,
   buildPayload,
   message,
   describeError: apiMessage,
+  signal: lifetime.signal,
+  pageActive: () => pageActive.value,
+  canStart: () => !restoringTask.value && !!metadata.value && !customParseLoading.value && !historyActionBusy.value,
   onReportReady: async (jobId) => {
+    activeHistoryId.value = ''
     selectedStockView.value = 'baseline:full'
     // 旧候选 id 已经不属于这份结果，勾选状态一并作废。
     clearCandidateSelection()
@@ -208,6 +220,11 @@ function applyToPortfolio(): void {
     max_positions: rankingTopN.value,
     formula_text: mode.value === 'custom' ? form.formulaText.trim() : null,
     formula_parameters: mode.value === 'custom' ? { ...form.formulaParameters } : {},
+    commission: form.commission,
+    min_commission: form.minCommission,
+    stamp_tax: form.stampTax,
+    slippage: form.slippage,
+    execution: form.execution,
   }))
   if (import.meta.env.MODE !== 'test') window.location.assign('/portfolio-backtest')
 }
@@ -266,6 +283,8 @@ const {
 
 const {
   loadHistory,
+  historyError,
+  historyActionBusy,
   loadHistoryDetail,
   removeHistory,
   consumeHandoffs,
@@ -273,6 +292,8 @@ const {
   form,
   history,
   historyLoading,
+  canRestore: () => !loading.value && !trackingLost.value,
+  signal: lifetime.signal,
   report,
   selectedStockView,
   activeHistoryId,
@@ -294,26 +315,35 @@ function apiMessage(error: unknown): string {
 // 首次挂载交给 onMounted 自己跑。
 let booted = false
 
-onMounted(async () => {
+async function loadFormulaMetadata(): Promise<void> {
+  metadataError.value = ''
   try {
-    metadata.value = await fetchMetadata()
+    const loaded = await fetchMetadata()
+    if (lifetime.signal.aborted) return
+    metadata.value = loaded
     resetRules()
     await consumeHandoffs()
-    await refreshResearchPresets()
-    await loadHistory()
-    await resumeActiveJob()
   } catch (error) {
-    message.value = apiMessage(error)
+    if (!lifetime.signal.aborted) metadataError.value = apiMessage(error)
   } finally {
     booted = true
   }
+}
+
+onMounted(() => {
+  void loadHistory()
+  void refreshResearchPresets()
+  void resumeActiveJob().finally(() => {
+    restoringTask.value = false
+    if (metadata.value && !lifetime.signal.aborted) void consumeHandoffs()
+  })
+  void loadFormulaMetadata()
 })
 
 onActivated(() => {
-  if (!booted) return
-  consumeHandoffs().catch((error: unknown) => {
-    message.value = apiMessage(error)
-  })
+  pageActive.value = true
+  if (trackingLost.value && !loading.value) void reconnect()
+  if (booted && metadata.value) void consumeHandoffs()
 })
 </script>
 
@@ -434,6 +464,15 @@ onActivated(() => {
             :max-conditions="3"
             @update:model-value="setBuyRule"
           />
+          <div v-if="!alwaysInMarket && form.buyRule.required_conditions?.length" class="helper">
+            <strong>须额外满足的买入条件</strong>
+            <ul>
+              <li v-for="(condition, index) in form.buyRule.required_conditions" :key="index">
+                {{ formatConditionText(availableValues, { condition }) }}
+                <button type="button" class="text-button" @click="setBuyRule({ ...form.buyRule, required_conditions: form.buyRule.required_conditions?.filter((_, position) => position !== index) })">移除</button>
+              </li>
+            </ul>
+          </div>
           <p v-if="errors.buyRule" class="field-error" data-testid="condition-buy-error">{{ errors.buyRule }}</p>
           <div class="condition-hold-to-end">
             <label>
@@ -599,13 +638,17 @@ onActivated(() => {
             </div>
           </div>
 
+          <div v-if="metadataError" class="field-error">
+            {{ metadataError }} <button class="text-button" type="button" @click="loadFormulaMetadata">重试读取公式</button>
+          </div>
           <div class="action-stack">
-            <button class="primary-button" data-testid="start-condition-research" type="submit" :disabled="loading || !metadata">
+            <button class="primary-button" data-testid="start-condition-research" type="submit" :disabled="loading || trackingLost || restoringTask || !metadata || customParseLoading || historyActionBusy">
               <span v-if="loading" class="spinner" aria-hidden="true"></span>
               {{ loading ? '正在研究…' : '开始买卖条件研究' }}
             </button>
-            <button v-if="loading" class="secondary-button" data-testid="cancel-condition-research" type="button" @click="cancel">取消任务</button>
+            <button v-if="loading" class="secondary-button" data-testid="cancel-condition-research" type="button" :disabled="!job || job.cancel_requested || job.phase === 'saving'" @click="cancel">{{ job?.cancel_requested ? '取消中…' : '取消任务' }}</button>
           </div>
+          <button v-if="trackingLost && !loading" class="text-button" type="button" @click="reconnect">重新连接研究任务</button>
           <p class="privacy-note">所有股票独立回测，不生成组合净值；历史发现不代表未来收益。</p>
         </form>
 
@@ -675,9 +718,6 @@ onActivated(() => {
                 <template v-else>注意两件事不一样：这里评的是「什么时候进、什么时候出」，选股只回答「某一天是否满足」，不带卖出条件。</template>
               </small>
             </div>
-            <div v-if="loading && job" class="progress-track condition-progress" aria-label="条件研究进度">
-              <span :style="{ width: Math.round(job.progress * 100) + '%' }"></span>
-            </div>
             <div v-if="!report.candidates.length" class="inline-empty">
               {{ report.diagnostic ?? '没有候选条件同时满足样本数和股票覆盖要求。' }}
             </div>
@@ -695,7 +735,7 @@ onActivated(() => {
                   class="secondary-button"
                   data-testid="apply-selected-conditions"
                   type="button"
-                  :disabled="loading || !selectedCandidateIds.length"
+                  :disabled="loading || trackingLost || restoringTask || historyActionBusy || customParseLoading || !selectedCandidateIds.length"
                   @click="applySelectedCandidates"
                 >加入基础规则并重测</button>
                 <button
@@ -823,15 +863,17 @@ onActivated(() => {
       </div>
 
       <div v-if="loading && job" class="task-progress task-progress-panel" data-testid="condition-research-progress">
-        <div class="task-progress-heading"><span>{{ job.phase ?? '买卖条件研究进度' }}</span><strong>{{ Math.round(job.progress * 100) }}%</strong></div>
+        <div class="task-progress-heading"><span>{{ job.cancel_requested ? '正在取消研究' : job.phase === 'saving' ? '正在保存研究历史' : job.phase ?? '买卖条件研究进度' }}</span><strong>{{ Math.round(job.progress * 100) }}%</strong></div>
         <div class="progress-track"><span :style="{ width: Math.round(job.progress * 100) + '%' }"></span></div>
-        <small>本阶段已处理 {{ phaseCount(job, 'phase_current') }} / {{ phaseCount(job, 'phase_total') }} 只股票</small>
+        <small v-if="phaseCount(job, 'phase_total')">本阶段已处理 {{ phaseCount(job, 'phase_current') }} / {{ phaseCount(job, 'phase_total') }} 只股票</small>
       </div>
 
       <ConditionHistoryPanel
         v-model:page="historyPage"
         :history="history"
         :loading="historyLoading"
+        :error="historyError"
+        :actions-disabled="loading || trackingLost || historyActionBusy"
         :active-id="activeHistoryId"
         :values="availableValues"
         @refresh="loadHistory"

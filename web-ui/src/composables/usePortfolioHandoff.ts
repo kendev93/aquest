@@ -160,6 +160,11 @@ async function applyStoredResearch(raw: unknown, notice?: string): Promise<void>
     form.rankingValue = config.ranking_value
   }
   form.rankOrder = enumValue(config.rank_order, ['asc', 'desc'] as const, form.rankOrder)
+  form.commission = finiteNumber(config.commission, form.commission)
+  form.minCommission = finiteNumber(config.min_commission, form.minCommission)
+  form.stampTax = finiteNumber(config.stamp_tax, form.stampTax)
+  form.slippage = finiteNumber(config.slippage, form.slippage)
+  form.execution = enumValue(config.execution, ['next_open', 'next_close'] as const, form.execution)
   // 日期要连 mode 一起还原：只回填绝对日期会让下拉仍显示「最近五年」，
   // 而研究跑的其实是全历史。
   const dateMode = enumValue(config.date_mode, ['recent5', 'full', 'custom'] as const, form.dateMode)

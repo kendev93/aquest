@@ -6,6 +6,7 @@ from collections import Counter
 from collections.abc import Callable, Collection, Mapping, MutableMapping, Sequence
 from concurrent.futures import FIRST_COMPLETED, wait
 from concurrent.futures.process import BrokenProcessPool
+from itertools import islice
 from typing import cast
 
 from aquest.market_data.models import StockRef
@@ -190,7 +191,9 @@ class _ConditionRolloutMixin(_ConditionServiceBase):
         else:
             try:
                 self._raise_if_cancelled(cancel_check)
-                with executor.submit_phase(payload, task, refs) as pending:
+                with executor.submit_phase(payload, task) as submit:
+                    remaining = iter(refs)
+                    pending = {submit(ref) for ref in islice(remaining, executor.max_pending)}
                     completed = 0
                     while pending:
                         if cancel_check is not None and cancel_check():
@@ -215,6 +218,8 @@ class _ConditionRolloutMixin(_ConditionServiceBase):
                                 completed,
                                 len(refs),
                             )
+                        self._raise_if_cancelled(cancel_check)
+                        pending.update(submit(ref) for ref in islice(remaining, len(done)))
             except BrokenProcessPool as exc:
                 raise TaskUserError("买卖条件研究工作进程意外退出，请重试或减少并发数") from exc
         outcomes.sort(key=lambda outcome: order.get(outcome.key, len(order)))

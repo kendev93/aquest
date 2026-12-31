@@ -159,6 +159,7 @@ class ConditionResearchService(_ConditionRolloutMixin, _ConditionReportingMixin)
         progress_callback: ProgressCallback | None = None,
         cancel_check: CancelCheck | None = None,
     ) -> dict[str, object]:
+        self._raise_if_cancelled(cancel_check)
         refs = self._list_stock_refs(config)
         if not refs:
             raise ValueError("所选市场没有可用于研究的本地股票行情")
@@ -298,6 +299,8 @@ class ConditionResearchService(_ConditionRolloutMixin, _ConditionReportingMixin)
         # The ranking advice needs only the signal samples, not the mined
         # candidates, so it is computed first: that lets mining score every
         # candidate under the slot limit the portfolio will actually face.
+        self._raise_if_cancelled(ctx.cancel_check)
+        self._progress(ctx.progress_callback, len(ctx.refs), ctx.work_total, "挖掘候选条件", 0, 0)
         ranking = self._ranking_assessment(config, buy_samples, ctx.feature_ids)
         ranking_value, rank_order = _resolved_ranking(config, ranking)
         self._raise_if_cancelled(ctx.cancel_check)
@@ -524,6 +527,7 @@ class ConditionResearchService(_ConditionRolloutMixin, _ConditionReportingMixin)
         config = ctx.config
         results: list[dict[str, object]] = []
         for candidate_id, side, candidate in mined:
+            self._raise_if_cancelled(ctx.cancel_check)
             summary = summarize_backtests(
                 validation_candidates[candidate_id],
                 baseline_reports=validation_baseline,

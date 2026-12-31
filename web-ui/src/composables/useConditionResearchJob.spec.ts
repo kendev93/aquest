@@ -127,9 +127,20 @@ describe('useConditionResearchJob', () => {
     expect(cancelConditionResearch).toHaveBeenCalledWith('job-1')
     expect(deps.message.value).toBe('已请求取消，等待当前股票回测结束。')
 
+    await research.cancel()
+    expect(cancelConditionResearch).toHaveBeenCalledTimes(1)
+    research.job.value = jobState({ status: 'running' })
     vi.mocked(cancelConditionResearch).mockRejectedValueOnce(new Error('任务已结束'))
     await research.cancel()
     expect(deps.message.value).toBe('任务已结束')
+  })
+
+  it('preserves the previous report when a new submission is rejected', async () => {
+    const research = useConditionResearchJob(deps)
+    research.report.value = report
+    vi.mocked(createConditionResearch).mockRejectedValueOnce(new Error('已有任务'))
+    await expect(research.submit()).resolves.toBe(false)
+    expect(research.report.value).toBe(report)
   })
 
   it('re-attaches a research job the backend is still running', async () => {

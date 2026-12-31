@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Callable
+from datetime import date
 from typing import Protocol, cast
 
 from fastapi import APIRouter, HTTPException, Request, status
@@ -20,6 +21,7 @@ from aquest.screening.jobs import (
     ActiveJobConflictError,
     JobState,
     ProgressReporter,
+    TaskCancelledError,
     TaskUserError,
 )
 from aquest.web.app_errors import TaskFailedError
@@ -124,6 +126,8 @@ def _condition_research_task(
             )
         except ValueError as exc:
             raise TaskUserError(str(exc)) from exc
+        if not _runner(request).begin_result_save(job_id):
+            raise TaskCancelledError("买卖条件研究任务已取消")
         finished_at = utc_now()
         save_completed_backtest_history(
             _store(request),
@@ -145,14 +149,19 @@ def create_condition_research(
     request: Request,
 ) -> JSONResponse:
     try:
-        store_status = resolve_market_status(request)
-        start_date, end_date = resolve_date_range(
-            mode=payload.date_mode,
-            requested_start=payload.start_date,
-            requested_end=payload.end_date,
-            available_start=store_status.data_start,
-            available_end=store_status.data_end,
-        )
+        start_date: date | None
+        end_date: date | None
+        if payload.start_date is not None and payload.end_date is not None:
+            start_date, end_date = payload.start_date, payload.end_date
+        else:
+            store_status = resolve_market_status(request)
+            start_date, end_date = resolve_date_range(
+                mode=payload.date_mode,
+                requested_start=payload.start_date,
+                requested_end=payload.end_date,
+                available_start=store_status.data_start,
+                available_end=store_status.data_end,
+            )
         resolved_payload = payload.model_copy(
             update={
                 "date_mode": "custom",
@@ -218,11 +227,9 @@ def delete_condition_research_history(
     request: Request,
 ) -> dict[str, object]:
     with store_guard("买卖条件研究历史暂不可用", include_runtime=False):
-        record = _store(request).read_backtest_history(history_id)
-    # 别的历史类型共用一张表，删错了只剩一句「已删除」会让人以为删的是研究。
-    if record is None or record.get("backtest_type") != "condition_research":
-        return {"data": {"deleted": False}}
-    deleted = _store(request).delete_backtest_history(history_id)
+        deleted = _store(request).delete_backtest_history(
+            history_id, backtest_type="condition_research"
+        )
     return {"data": {"deleted": deleted}}
 
 
@@ -236,7 +243,15 @@ def condition_research_status(job_id: str, request: Request) -> dict[str, object
 
 @router.get("/{job_id}/results")
 def condition_research_results(job_id: str, request: Request) -> dict[str, object]:
-    state = _state_or_404(job_id, request)
+    state = _runner(request).get(job_id)
+    if state is None:
+        with store_guard("买卖条件研究历史暂不可用", include_runtime=False):
+            record = _store(request).read_backtest_history(job_id)
+        if record is not None and record.get("backtest_type") == "condition_research":
+            return {"data": record["result"]}
+        raise HTTPException(status_code=404, detail="买卖条件研究任务不存在或已过期")
+    if state.description != "买卖条件研究":
+        raise HTTPException(status_code=404, detail="买卖条件研究任务不存在或已过期")
     if state.status == "failed":
         raise TaskFailedError(state.error or "买卖条件研究失败", job_id=job_id)
     if state.status == "cancelled":

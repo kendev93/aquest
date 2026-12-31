@@ -1,4 +1,4 @@
-import { computed, reactive, ref, type ComputedRef, type Ref } from 'vue'
+import { computed, reactive, ref, watch, type ComputedRef, type Ref } from 'vue'
 
 import { describeError } from '../api/client'
 import { parseFormula } from '../api/formulaScreen'
@@ -86,6 +86,8 @@ export function useConditionResearchForm(): ConditionResearchFormState {
   const metadata = ref<FormulaScreenMetadata | null>(null)
   const customMetadata = ref<CustomFormulaMetadata | null>(null)
   const parsedFormulaText = ref('')
+  let pendingFormulaText = ''
+  let parseSequence = 0
   const mode = ref<'preset' | 'custom'>('preset')
   const form = reactive({
     universe: 'all' as 'all' | 'sh' | 'sz',
@@ -199,13 +201,13 @@ export function useConditionResearchForm(): ConditionResearchFormState {
   function setHoldToEnd(next: boolean): void {
     holdToEnd.value = next
     // 关掉开关后必须有卖出条件可填，否则提交会被拦下来；回到默认写法最省事。
-    if (!next && !form.sellRule.conditions.length) form.sellRule = initialRule('sell')
+    if (!next && !form.sellRule.conditions.length && !form.sellRule.required_conditions?.length) form.sellRule = initialRule('sell')
   }
 
   function setAlwaysInMarket(next: boolean): void {
     alwaysInMarket.value = next
     // 同理：关掉开关后买入条件不能是空的。
-    if (!next && !form.buyRule.conditions.length) form.buyRule = initialRule('buy')
+    if (!next && !form.buyRule.conditions.length && !form.buyRule.required_conditions?.length) form.buyRule = initialRule('buy')
   }
 
   function toggleBoard(board: InstrumentBoard): void {
@@ -225,6 +227,9 @@ export function useConditionResearchForm(): ConditionResearchFormState {
   function setMode(next: 'preset' | 'custom'): void {
     if (mode.value === next) return
     mode.value = next
+    parseSequence += 1
+    pendingFormulaText = ''
+    customParseLoading.value = false
     customMetadata.value = null
     customParseError.value = ''
     if (next === 'preset') {
@@ -238,40 +243,68 @@ export function useConditionResearchForm(): ConditionResearchFormState {
 
   async function parseCustomFormula(): Promise<void> {
     customParseError.value = ''
-    if (!form.formulaText.trim()) {
+    const text = form.formulaText.trim()
+    const request = ++parseSequence
+    pendingFormulaText = text
+    if (!text) {
+      customParseLoading.value = false
       customParseError.value = '请输入通达信公式后再解析。'
       return
     }
+    const isCurrent = () => request === parseSequence
+      && form.formulaText.trim() === text && mode.value === 'custom'
     customParseLoading.value = true
     try {
-      const parsed = await parseFormula(form.formulaText.trim())
+      const parsed = await parseFormula(text)
+      if (!isCurrent()) return
+      const sameFormula = parsedFormulaText.value === text && customMetadata.value !== null
       customMetadata.value = parsed
-      parsedFormulaText.value = form.formulaText.trim()
+      parsedFormulaText.value = text
       form.formulaParameters = Object.fromEntries(
         parsed.parameters.map((parameter) => [
           parameter.name,
           form.formulaParameters[parameter.name] ?? parameter.default,
         ]),
       )
-      form.buyRule = initialRule('buy')
-      form.sellRule = initialRule('sell')
+      if (!sameFormula) {
+        form.buyRule = initialRule('buy')
+        form.sellRule = initialRule('sell')
+      }
+      if (rankingValue.value && !parsed.values?.some((value) => value.id === rankingValue.value)) {
+        rankingValue.value = ''
+      }
       errors.value = {}
     } catch (error) {
+      if (!isCurrent()) return
       customMetadata.value = null
-      form.buyRule = emptyRule()
-      form.sellRule = emptyRule()
+      parsedFormulaText.value = ''
       customParseError.value = describeError(error, { fallback: '公式解析失败，请检查语法。' })
     } finally {
-      customParseLoading.value = false
+      if (request === parseSequence) {
+        pendingFormulaText = ''
+        customParseLoading.value = false
+      }
     }
   }
 
+  watch(() => form.formulaText.trim(), (text) => {
+    if (mode.value !== 'custom' || text === parsedFormulaText.value
+      || (customParseLoading.value && text === pendingFormulaText)) return
+    if (customMetadata.value === null && !customParseLoading.value) return
+    parseSequence += 1
+    pendingFormulaText = ''
+    customParseLoading.value = false
+    customMetadata.value = null
+    parsedFormulaText.value = ''
+    customParseError.value = '公式已修改，请重新解析。'
+  })
+
   function validate(): Record<string, string> {
     const next: Record<string, string> = {}
-    if (!alwaysInMarket.value && !form.buyRule.conditions.length) {
+    if (!alwaysInMarket.value && !form.buyRule.conditions.length && !form.buyRule.required_conditions?.length) {
       next.buyRule = '请至少设置一个买入指标条件，或勾选「持续满仓」。'
     }
-    if (!holdToEnd.value && !form.sellRule.conditions.length) {
+    if (!holdToEnd.value && !form.sellRule.conditions.length && !form.sellRule.required_conditions?.length) {
       next.sellRule = '请至少设置一个卖出指标条件，或勾选「持有到期末」。'
     }
     if (alwaysInMarket.value && holdToEnd.value) {
@@ -282,12 +315,13 @@ export function useConditionResearchForm(): ConditionResearchFormState {
       else if (!customMetadata.value || parsedFormulaText.value !== form.formulaText.trim()) {
         next.formulaText = '请先解析当前公式。'
       }
-      if (!availableValues.value.length) next.formulaText = '公式需要包含至少一个数值输出供条件挖掘。'
+      else if (!availableValues.value.length) next.formulaText = '公式需要包含至少一个数值输出供条件挖掘。'
     }
     if (form.dateMode === 'custom') {
       if (!form.startDate) next.startDate = '请选择开始日期。'
       if (!form.endDate) next.endDate = '请选择结束日期。'
-      if (form.startDate && form.endDate && form.startDate >= form.endDate) {
+      if (form.startDate && form.endDate
+        && Date.parse(form.endDate) - Date.parse(form.startDate) < 2 * 86400000) {
         next.dateRange = '研究区间至少需要 3 天，结束日期必须晚于开始日期。'
       }
     }

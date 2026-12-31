@@ -3,6 +3,7 @@ from __future__ import annotations
 import time
 from datetime import date, datetime, timezone
 from pathlib import Path
+from threading import Event
 
 import numpy as np
 import pandas as pd
@@ -134,6 +135,37 @@ def test_condition_research_job_returns_results_and_persists_history(tmp_path: P
     assert service.config.start_date == date(2020, 1, 1)
     assert service.config.end_date == date(2020, 4, 29)
     assert not hasattr(service.config, "max_positions")
+
+
+def test_cancelled_condition_research_does_not_create_history(tmp_path: Path) -> None:
+    entered = Event()
+    release = Event()
+
+    class FinishingService(FakeConditionResearchService):
+        def run(self, config, progress_callback=None, cancel_check=None):
+            entered.set()
+            assert release.wait(timeout=5)
+            return super().run(config, progress_callback, cancel_check)
+
+    store = MarketDataStore(tmp_path / "market-db")
+    with TestClient(
+        create_app(
+            market_data_store=store,
+            condition_research_service=FinishingService(),
+            auto_sync_enabled=False,
+        )
+    ) as client:
+        created = client.post("/api/v1/condition-research", json=payload(tmp_path))
+        assert created.status_code == 202
+        job_id = created.json()["data"]["job_id"]
+        try:
+            assert entered.wait(timeout=5)
+            response = client.post(f"/api/v1/condition-research/{job_id}/cancel")
+            assert response.json()["data"]["cancelled"] is True
+        finally:
+            release.set()
+        assert wait_for_job(client, job_id)["status"] == "cancelled"
+        assert client.get(f"/api/v1/condition-research/history/{job_id}").status_code == 404
 
 
 def test_condition_research_history_can_be_deleted_and_spares_other_types(

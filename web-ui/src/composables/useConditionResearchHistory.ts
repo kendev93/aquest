@@ -1,4 +1,4 @@
-import type { Ref } from 'vue'
+import { ref, type Ref } from 'vue'
 
 import {
   deleteConditionResearchHistory,
@@ -23,6 +23,8 @@ interface ConditionResearchHistoryOptions {
   form: ConditionResearchFormState
   history: Ref<ResearchHistorySummary[]>
   historyLoading: Ref<boolean>
+  canRestore?: () => boolean
+  signal?: AbortSignal
   report: Ref<ConditionResearchReport | null>
   selectedStockView: Ref<string>
   activeHistoryId: Ref<string>
@@ -54,14 +56,21 @@ export function useConditionResearchHistory(options: ConditionResearchHistoryOpt
     apiMessage,
   } = options
 
+  const historyError = ref('')
+  const historyActionBusy = ref(false)
+  let listRequest = 0
+
   async function loadHistory(): Promise<void> {
+    const request = ++listRequest
     historyLoading.value = true
+    historyError.value = ''
     try {
-      history.value = await fetchConditionResearchHistory() as ResearchHistorySummary[]
+      const items = await fetchConditionResearchHistory() as ResearchHistorySummary[]
+      if (request === listRequest && !options.signal?.aborted) history.value = items
     } catch (error) {
-      message.value = apiMessage(error)
+      if (request === listRequest && !options.signal?.aborted) historyError.value = apiMessage(error)
     } finally {
-      historyLoading.value = false
+      if (request === listRequest) historyLoading.value = false
     }
   }
 
@@ -79,17 +88,22 @@ export function useConditionResearchHistory(options: ConditionResearchHistoryOpt
   }
 
   async function loadHistoryDetail(historyId: string): Promise<void> {
-    if (!historyId) return
+    if (!historyId || historyActionBusy.value || options.canRestore?.() === false) return
+    historyActionBusy.value = true
     try {
       const saved = await getConditionResearchHistory(historyId)
+      if (options.signal?.aborted || options.canRestore?.() === false) return
       await applyStoredRequest(saved.request)
+      if (options.signal?.aborted) return
       report.value = saved.result
       selectedStockView.value = 'baseline:full'
       clearCandidateSelection()
       activeHistoryId.value = historyId
       message.value = '已加载历史买卖条件研究，并还原当时的研究配置。'
     } catch (error) {
-      message.value = apiMessage(error)
+      if (!options.signal?.aborted) message.value = apiMessage(error)
+    } finally {
+      historyActionBusy.value = false
     }
   }
 
@@ -100,6 +114,9 @@ export function useConditionResearchHistory(options: ConditionResearchHistoryOpt
    * 清空会让人以为点错了，还得重新加载一遍才看得见。
    */
   async function removeHistory(historyId: string): Promise<void> {
+    if (historyActionBusy.value || options.canRestore?.() === false
+      || !window.confirm('删除这条历史研究记录？')) return
+    historyActionBusy.value = true
     try {
       const deleted = await deleteConditionResearchHistory(historyId)
       if (!deleted) {
@@ -111,7 +128,9 @@ export function useConditionResearchHistory(options: ConditionResearchHistoryOpt
       await loadHistory()
       message.value = '历史记录已删除；页面上的结果保持不变，可以直接另存或继续调整。'
     } catch (error) {
-      message.value = apiMessage(error)
+      if (!options.signal?.aborted) message.value = apiMessage(error)
+    } finally {
+      historyActionBusy.value = false
     }
   }
 
@@ -148,11 +167,19 @@ export function useConditionResearchHistory(options: ConditionResearchHistoryOpt
    * 所以两处都要接得住。
    */
   async function consumeHandoffs(): Promise<void> {
-    await restoreFromCandidateLibrary()
-    applySwingPlan()
+    if (historyActionBusy.value || options.canRestore?.() === false) return
+    historyActionBusy.value = true
+    try {
+      await restoreFromCandidateLibrary()
+      if (!options.signal?.aborted) applySwingPlan()
+    } finally {
+      historyActionBusy.value = false
+    }
   }
 
   return {
+    historyError,
+    historyActionBusy,
     loadHistory,
     restoreFromCandidateLibrary,
     loadHistoryDetail,

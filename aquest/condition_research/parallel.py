@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import multiprocessing
 import pickle
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping
 from concurrent.futures import Future, ProcessPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -171,20 +171,21 @@ def _run_phase_task(
 
 
 class ResearchExecutor:
-    def __init__(self, executor: ProcessPoolExecutor, directory: Path) -> None:
+    def __init__(self, executor: ProcessPoolExecutor, directory: Path, workers: int) -> None:
         self._executor = executor
         self._directory = directory
         self._phase = 0
+        self.max_pending = workers * 2
 
     @contextmanager
     def submit_phase(
-        self, payload: object, task: Callable[[StockRef], OutcomeT], refs: Sequence[StockRef]
-    ) -> Iterator[set[Future[OutcomeT]]]:
+        self, payload: object, task: Callable[[StockRef], OutcomeT]
+    ) -> Iterator[Callable[[StockRef], Future[OutcomeT]]]:
         self._phase += 1
         path = self._directory / f"{self._phase}.pickle"
         with path.open("wb") as stream:
             pickle.dump(payload, stream, protocol=pickle.HIGHEST_PROTOCOL)
-        yield {self._executor.submit(_run_phase_task, path, task, ref) for ref in refs}
+        yield lambda ref: self._executor.submit(_run_phase_task, path, task, ref)
         # On failure the run shuts down the pool before deleting the directory,
         # so already queued tasks can still open the phase payload.
         path.unlink()
@@ -205,7 +206,7 @@ def research_executor(
             initargs=(adapter_kind, database_path),
         )
         try:
-            yield ResearchExecutor(executor, Path(directory))
+            yield ResearchExecutor(executor, Path(directory), plan.selected_workers)
         finally:
             executor.shutdown(wait=True, cancel_futures=True)
 

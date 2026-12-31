@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from datetime import datetime
 
+from .models import BacktestHistoryType
 from .store_base import BACKTEST_HISTORY_LIMIT
 from .store_history import STOCK_GROUP_SOURCE_MANUAL, HistoryStore
 
@@ -152,8 +153,10 @@ class _MarketDataStoreHistoryMixin:
     ) -> list[dict[str, object]]:
         return self._history.read_backtest_histories(history_ids)
 
-    def delete_backtest_history(self, history_id: str) -> bool:
-        return self._history.delete_backtest_history(history_id)
+    def delete_backtest_history(
+        self, history_id: str, *, backtest_type: BacktestHistoryType | None = None
+    ) -> bool:
+        return self._history.delete_backtest_history(history_id, backtest_type=backtest_type)
 
     def strategy_name_taken(self, name: str, *, exclude_strategy_id: str = "") -> bool:
         return self._history.strategy_name_taken(name, exclude_strategy_id=exclude_strategy_id)

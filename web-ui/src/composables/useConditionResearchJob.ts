@@ -7,17 +7,21 @@
  * 通过 onReportReady 注入——这些动作写的都是页面自己的状态。
  */
 
-import { ref } from 'vue'
+import { ref, shallowRef } from 'vue'
 import type { Ref } from 'vue'
 
 import { createConditionResearch, cancelConditionResearch, getConditionResearch, getConditionResearchResults } from '../api/conditionResearch'
 import { adoptActiveJob, useActiveJobResume } from '../composables/useActiveJobResume'
-import { pollUntil } from './usePolling'
+import { ApiError } from '../api/client'
+import { INTERACTIVE_JOB_TIMEOUT_MS, PollTimeoutError, pollUntil } from './usePolling'
 import type { ConditionResearchJobState, ConditionResearchReport, ConditionResearchPayload } from '../types'
 
 export interface ConditionResearchJobDeps {
   /** 本地校验；返回的对象里有错误信息时 submit 不发请求。 */
   validate: () => Record<string, string>
+  canStart?: () => boolean
+  signal?: AbortSignal
+  pageActive?: () => boolean
   /** 校验结果写回这里，表单在各字段下显示内联错误。 */
   errors: Ref<Record<string, string>>
   /** 组装请求 payload。 */
@@ -32,24 +36,34 @@ export interface ConditionResearchJobDeps {
 
 export function useConditionResearchJob(deps: ConditionResearchJobDeps) {
   const job = ref<ConditionResearchJobState | null>(null)
-  const report = ref<ConditionResearchReport | null>(null)
+  const report = shallowRef<ConditionResearchReport | null>(null)
   const loading = ref(false)
+  const trackingLost = ref(false)
 
   async function pollJob(jobId: string): Promise<void> {
+    trackingLost.value = false
     const state = await pollUntil(
       async () => {
         const current = await getConditionResearch(jobId)
-        job.value = current
+        if (!deps.signal?.aborted) job.value = current
         return current
       },
       {
-        intervalMs: 220,
+        intervalMs: 750,
+        signal: deps.signal,
+        shouldContinue: deps.pageActive,
+        timeoutMs: INTERACTIVE_JOB_TIMEOUT_MS,
+        retryableError: (error, count) =>
+          error instanceof ApiError && [0, 500, 502, 503, 504].includes(error.status) && count <= 4
+            ? count * 500 : null,
         until: (current) =>
           current.status === 'completed' || current.status === 'failed' || current.status === 'cancelled',
       },
     )
     if (state.status === 'completed') {
-      report.value = await getConditionResearchResults(jobId)
+      const completed = await getConditionResearchResults(jobId)
+      if (deps.signal?.aborted || job.value?.job_id !== jobId) return
+      report.value = completed
       deps.message.value = '研究完成：处理 ' + report.value.processed + ' 只股票，发现 '
         + report.value.candidates.length + ' 条候选规则。'
       await deps.onReportReady(jobId)
@@ -60,13 +74,17 @@ export function useConditionResearchJob(deps: ConditionResearchJobDeps) {
   }
 
   async function submit(): Promise<boolean> {
+    if (loading.value || trackingLost.value || deps.canStart?.() === false) return false
     deps.errors.value = deps.validate()
     deps.message.value = ''
     if (Object.values(deps.errors.value).some(Boolean)) return false
     loading.value = true
-    report.value = null
+    let submitted = false
     try {
       const created = await createConditionResearch(deps.buildPayload())
+      if (deps.signal?.aborted) return false
+      submitted = true
+      report.value = null
       job.value = {
         job_id: created.job_id,
         status: 'queued',
@@ -81,20 +99,51 @@ export function useConditionResearchJob(deps: ConditionResearchJobDeps) {
       await pollJob(created.job_id)
       return true
     } catch (error) {
-      deps.message.value = deps.describeError(error)
+      if (!deps.signal?.aborted) {
+        if (submitted) reportTrackingError(error)
+        else deps.message.value = deps.describeError(error)
+      }
       return false
     } finally {
       loading.value = false
     }
   }
 
-  async function cancel(): Promise<void> {
-    if (!job.value || !loading.value) return
+  function reportTrackingError(error: unknown): void {
+    if (deps.signal?.aborted) return
+    trackingLost.value = job.value !== null
+      && !(error instanceof ApiError && error.status === 404)
+    deps.message.value = error instanceof PollTimeoutError
+      ? '页面已停止等待，研究仍在后台运行，可重新连接或在结束后查看历史。'
+      : deps.describeError(error)
+  }
+
+  async function reconnect(): Promise<void> {
+    if (loading.value || !job.value || deps.signal?.aborted) return
+    loading.value = true
     try {
-      await cancelConditionResearch(job.value.job_id)
-      deps.message.value = '已请求取消，等待当前股票回测结束。'
+      await pollJob(job.value.job_id)
     } catch (error) {
-      deps.message.value = deps.describeError(error)
+      reportTrackingError(error)
+    } finally {
+      loading.value = false
+    }
+  }
+
+  async function cancel(): Promise<void> {
+    const active = job.value
+    if (!active || !loading.value || active.cancel_requested || active.phase === 'saving'
+      || !['queued', 'running'].includes(active.status)) return
+    try {
+      const response = await cancelConditionResearch(active.job_id)
+      const current = job.value
+      if (response.cancelled && current?.job_id === active.job_id
+        && ['queued', 'running'].includes(current.status)) {
+        job.value = { ...current, cancel_requested: true }
+        deps.message.value = '已请求取消，等待当前股票回测结束。'
+      }
+    } catch (error) {
+      if (!deps.signal?.aborted) deps.message.value = deps.describeError(error)
     }
   }
 
@@ -108,8 +157,8 @@ export function useConditionResearchJob(deps: ConditionResearchJobDeps) {
       poll: (active) => pollJob(active.job_id),
       setLoading: (value) => { loading.value = value },
     }],
-    reportError: (error) => { deps.message.value = deps.describeError(error) },
+    reportError: reportTrackingError,
   })
 
-  return { job, report, loading, submit, cancel, resumeActiveJob }
+  return { job, report, loading, trackingLost, submit, cancel, reconnect, resumeActiveJob }
 }

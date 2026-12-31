@@ -176,6 +176,31 @@ describe('useCandidateSelection', () => {
     expect(dup.selectedCandidateIds.value).toEqual(['c-buy', 'c-sell'])
   })
 
+  it('makes a buy filter mandatory without replacing the base OR', async () => {
+    const base = [condition({ right_constant: 3 }), condition({ right_constant: 4 })]
+    deps = makeDeps({ readRule: () => rule(base, { combine_mode: 'any' }) })
+    const selection = useCandidateSelection(deps)
+    selection.toggleCandidate('c-buy')
+    await selection.applySelectedCandidates()
+    expect(deps.setBuyRule).toHaveBeenCalledWith(expect.objectContaining({
+      combine_mode: 'any', conditions: base, required_conditions: [buyCondition],
+    }))
+    expect(deps.submit).toHaveBeenCalledOnce()
+  })
+
+  it('keeps a compound sell expression intact when an independent trigger cannot be represented', async () => {
+    const base = [condition({ right_constant: 3 }), condition({ right_constant: 4 })]
+    deps = makeDeps({ readRule: () => rule(base) })
+    const selection = useCandidateSelection(deps)
+    selection.toggleCandidate('c-buy')
+    selection.toggleCandidate('c-sell')
+    await selection.applySelectedCandidates()
+    expect(deps.setBuyRule).not.toHaveBeenCalled()
+    expect(deps.setSellRule).not.toHaveBeenCalled()
+    expect(deps.submit).not.toHaveBeenCalled()
+    expect(deps.message.value).toContain('无法原样追加')
+  })
+
   it('does nothing once the report is gone', async () => {
     deps = makeDeps({ report: ref(null) })
     const selection = useCandidateSelection(deps)
