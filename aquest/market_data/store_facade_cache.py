@@ -73,6 +73,9 @@ class _MarketDataStoreIndicatorCacheMixin:
     ) -> list[dict[str, object]]:
         return self._indicator_cache.indicator_cache_chunk_index(keys)
 
+    def bar_year_revisions(self) -> dict[tuple[str, str], list[tuple[int, int]]]:
+        return self._indicator_cache.bar_year_revisions()
+
     def data_revisions(
         self,
         refs: Iterable[tuple[str, str]] | None = None,

@@ -199,21 +199,34 @@ class IndicatorCache(_CachePersistenceMixin):
         with self._lock:
             self._revisions.update(fetched)
 
-    def refresh_revisions(self, refs: Iterable[tuple[str, str]]) -> None:
-        """Force-refresh revisions after a source-data write."""
-
+    def refresh_revisions(self, refs: Iterable[tuple[str, str]]) -> dict[tuple[str, str], str]:
+        """Force-refresh revisions and return this call's snapshot."""
         if self._store is None:
-            return
+            return {}
         normalized = [(str(market).strip().upper(), str(code).strip()) for market, code in refs]
         try:
             fetched = self._store.data_revisions(normalized)
         except (AttributeError, RuntimeError, OSError):
-            return
+            return {}
         with self._lock:
             self._revisions.update(fetched)
+        return fetched
 
-    def revision_for(self, market: str, code: str, frame: pd.DataFrame) -> str:
-        return self._revision(market, code, frame)
+    def bar_year_revisions(self) -> dict[tuple[str, str], list[tuple[int, int]]]:
+        if self._store is None:
+            return {}
+        try:
+            return self._store.bar_year_revisions()
+        except (AttributeError, RuntimeError, OSError):
+            return {}
+
+    def revision_for(
+        self, market: str, code: str, frame: pd.DataFrame, *, snapshot: str | None = None
+    ) -> str:
+        if snapshot is None:
+            return self._revision(market, code, frame)
+        adjustment = frame_adjust_version(frame)
+        return f"{snapshot}{_ADJUST_VERSION_MARKER}{adjustment}" if adjustment else snapshot
 
     def bar_counts_before(
         self, instruments: Iterable[InstrumentRef | StockRef], *, before_date: date

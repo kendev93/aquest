@@ -147,6 +147,13 @@ MARKET_TABLES: dict[str, tuple[str, ...]] = {
         "bar_status text NOT NULL",
         "imported_at timestamp NOT NULL",
     ),
+    "indicator_bar_year_revisions": (
+        "market text NOT NULL",
+        "code text NOT NULL",
+        "bar_year integer NOT NULL",
+        "generation bigint NOT NULL",
+        "PRIMARY KEY (market, code, bar_year)",
+    ),
     "market_trading_calendar": (
         "trade_date date PRIMARY KEY",
         "source text NOT NULL",
@@ -456,6 +463,7 @@ _FUNCTION_NAMES = (
     "aquest_try_boolean",
     "aquest_claim_strategy_job",
     "aquest_update_strategy_progress",
+    "aquest_record_bar_year_changes",
 )
 
 _SCHEMA_NAME = re.compile(r"^[a-z_][a-z0-9_]*$")
@@ -481,6 +489,51 @@ def validate_schema_name(schema: str) -> str:
     return schema
 
 
+def _bar_year_revision_ddl() -> str:
+    # Transition tables let an entire COPY or merge advance each affected year once.
+    function = """
+        CREATE OR REPLACE FUNCTION aquest_record_bar_year_changes() RETURNS trigger
+        LANGUAGE plpgsql AS $$
+        DECLARE
+            affected text;
+            year_expression text := CASE WHEN TG_TABLE_NAME = 'corporate_actions' THEN '0'
+                ELSE 'EXTRACT(YEAR FROM trade_date)::integer' END;
+        BEGIN
+            IF TG_OP = 'TRUNCATE' THEN
+                UPDATE indicator_bar_year_revisions SET generation = generation + 1;
+                RETURN NULL;
+            ELSIF TG_OP = 'INSERT' THEN
+                affected := 'SELECT * FROM new_rows';
+            ELSIF TG_OP = 'DELETE' THEN
+                affected := 'SELECT * FROM old_rows';
+            ELSE
+                affected := 'SELECT * FROM new_rows UNION ALL SELECT * FROM old_rows';
+            END IF;
+            EXECUTE 'INSERT INTO indicator_bar_year_revisions (market, code, bar_year, generation)
+                     SELECT DISTINCT market, code, ' || year_expression || ', 1
+                     FROM (' || affected || ') AS bars ORDER BY 1, 2, 3
+                     ON CONFLICT (market, code, bar_year) DO UPDATE
+                     SET generation = indicator_bar_year_revisions.generation + 1';
+            RETURN NULL;
+        END;
+        $$
+    """
+    transitions = {
+        "INSERT": "REFERENCING NEW TABLE AS new_rows",
+        "UPDATE": "REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows",
+        "DELETE": "REFERENCING OLD TABLE AS old_rows",
+        "TRUNCATE": "",
+    }
+    triggers = [
+        f"CREATE OR REPLACE TRIGGER aquest_bar_year_{operation.lower()} "
+        f"AFTER {operation} ON {table} {reference} FOR EACH STATEMENT "
+        "EXECUTE FUNCTION aquest_record_bar_year_changes()"
+        for table in ("daily_bars", "corporate_actions")
+        for operation, reference in transitions.items()
+    ]
+    return ";\n".join([function, *triggers])
+
+
 @lru_cache(maxsize=1)
 def _schema_ddl() -> str:
     """生成完整建表、索引与函数 SQL，全部使用当前 search_path 下的未限定名称。"""
@@ -490,6 +543,7 @@ def _schema_ddl() -> str:
         constraints = (*definitions, *TABLE_CONSTRAINTS.get(table, ()))
         statements.append(f"CREATE TABLE IF NOT EXISTS {table} ({', '.join(constraints)})")
     statements.extend(_INDEXES)
+    statements.append(_bar_year_revision_ddl())
     for name in ("postgres_state_compat.sql", "postgres_queue.sql"):
         statements.append((_SQL_DIR / name).read_text(encoding="utf-8"))
     return ";\n".join(statement.rstrip().rstrip(";") for statement in statements) + ";\n"

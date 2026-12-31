@@ -22,6 +22,7 @@ from aquest.indicators.precompute import (
     _year_windows,
 )
 from aquest.market_data.adapter import StoreMarketDataAdapter
+from aquest.market_data.adjustment import CorporateAction
 from aquest.market_data.models import StockRef
 from aquest.market_data.store import MarketDataStore
 from aquest.market_data.store_indicator_cache import _fingerprint_matches_revision
@@ -598,6 +599,76 @@ def test_precompute_only_changed_skips_fresh_instruments(tmp_path: Path) -> None
     store.replace_local_bars("SH", "600000", "stock", changed)
     third = service.run(vipdoc_path=str(tmp_path), universe="all", only_changed=True)
     assert third.processed == 1
+
+
+def test_precompute_year_proofs_match_cold_rebuild_after_bar_and_action_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = MarketDataStore(tmp_path / "market-db")
+    adapter = StoreMarketDataAdapter(store)
+    registry = _counting_registry({})
+    bars = _bars(1300, start="2022-01-01")
+
+    def upsert(frame: pd.DataFrame) -> None:
+        store.upsert_local_bars(frame.assign(market="SH", code="600000", instrument_type="stock"))
+
+    upsert(bars.drop(index=[10, 1298, 1299]))
+    read_years: list[int] = []
+    reader = adapter.read_many_stocks
+
+    def record(*args, start_date=None, **kwargs):
+        read_years.append(start_date.year)
+        return reader(*args, start_date=start_date, **kwargs)
+
+    monkeypatch.setattr(adapter, "read_many_stocks", record)
+
+    def run(*, only_changed: bool) -> None:
+        service = IndicatorPrecomputeService(
+            adapter, IndicatorCache(store, registry=registry), registry
+        )
+        report = service.run(
+            vipdoc_path=tmp_path, years=4, end_year=2025, only_changed=only_changed
+        )
+        assert report.errors == 0
+
+    def snapshot():
+        return _cache_rows(
+            store,
+            "SELECT formula_id, bar_offset, data_start, data_end, values_blob, signals_blob "
+            "FROM indicator_cache ORDER BY formula_id, bar_offset",
+        )
+
+    def check(expected_years):
+        read_years.clear()
+        run(only_changed=True)
+        assert read_years == expected_years
+        incremental = snapshot()
+        assert len(incremental) == 4
+        store.clear_indicator_caches()
+        run(only_changed=False)
+        assert snapshot() == incremental
+
+    run(only_changed=False)
+    upsert(bars.iloc[[-2]])
+    check([2025])
+
+    upsert(bars.iloc[[10]])
+    check([2022, 2023, 2024, 2025])
+
+    revised = bars.iloc[[400]].copy()
+    revised["close"] += 0.1
+    upsert(revised)
+    check([2023, 2024, 2025])
+
+    store.upsert_corporate_actions(
+        [
+            CorporateAction("SH", "600000", date(2023, 4, 1), 0.0, 0.0, 1.2, "split"),
+        ]
+    )
+    check([2022, 2023, 2024, 2025])
+
+    upsert(bars.iloc[[-1]])
+    check([2025])
 
 
 def test_precompute_uses_eight_workers_for_independent_instruments(

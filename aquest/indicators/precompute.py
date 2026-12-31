@@ -9,6 +9,7 @@ from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import date
+from hashlib import blake2b
 from pathlib import Path
 from time import perf_counter
 from typing import Protocol, cast
@@ -29,6 +30,7 @@ from aquest.indicators.cache import (
     chunk_source_hash,
     frame_fingerprint,
 )
+from aquest.market_data.adapter import StoreMarketDataAdapter
 from aquest.market_data.adjustment import CorporateAction, mark_adjusted
 from aquest.market_data.models import InstrumentBoard, InstrumentType, StockRef
 from aquest.market_data.store_base import DEFAULT_PRICE_BASIS
@@ -189,9 +191,53 @@ def _matched_cached_chunk(
     )
 
 
+def _unchanged_year_chunks(
+    key: tuple[str, str],
+    cached_index: Mapping[tuple[str, str, str], Sequence[Mapping[str, object]]],
+    formula_ids: Sequence[str],
+    revision: str,
+    proof: str,
+    offset: int,
+    year_start: date,
+    year_end: date,
+) -> list[Mapping[str, object]] | None:
+    # Only closed years can be copied. A subsequent first bar in this year must
+    # extend/recompute a partial chunk through the ordinary path.
+    parts = revision.split("|", 3)
+    if len(parts) != 4 or (last_date := _cache_date(parts[1])) is None or last_date <= year_end:
+        return None
+    matches = []
+    bounds = None
+    for formula_id in formula_ids:
+        match = None
+        for row in cached_index.get((*key, formula_id), ()):
+            fingerprint = str(row.get("data_fingerprint"))
+            start = _cache_date(row.get("data_start"))
+            end = _cache_date(row.get("data_end"))
+            length = _cache_int(row.get("data_length"))
+            if (
+                fingerprint.endswith(f"~years:{proof}")
+                and _cache_int(row.get("bar_offset")) == offset
+                and start is not None
+                and end is not None
+                and year_start <= start <= end <= year_end
+                and length > 0
+            ):
+                match = row
+                if bounds is None:
+                    bounds = (start, end, length)
+                elif bounds != (start, end, length):
+                    return None
+                break
+        if match is None:
+            return None
+        matches.append(match)
+    return matches or None
+
+
 def _retag_entry(
     key: tuple[str, str],
-    prepared: pd.DataFrame,
+    price_basis: str,
     *,
     formula_id: str,
     formula_version: str,
@@ -206,7 +252,7 @@ def _retag_entry(
         "market": key[0],
         "code": key[1],
         "timeframe": "daily",
-        "price_basis": _frame_price_basis(prepared),
+        "price_basis": price_basis,
         "formula_id": formula_id,
         "formula_version": formula_version,
         "old_data_fingerprint": str(matched["data_fingerprint"]),
@@ -256,7 +302,7 @@ class IndicatorPrecomputeService:
             boards=boards,
         )
         formula_ids = self._registry.all_formula_ids()
-        self._cache.refresh_revisions((ref.market, ref.code) for ref in refs)
+        revisions = self._cache.refresh_revisions((ref.market, ref.code) for ref in refs)
         if only_changed:
             refs = self._changed_refs(refs, formula_ids)
         minimum_bars = {
@@ -264,6 +310,11 @@ class IndicatorPrecomputeService:
             for formula_id in formula_ids
         }
         windows = _year_windows(years, end_year)
+        generations = (
+            self._cache.bar_year_revisions()
+            if type(self._adapter) is StoreMarketDataAdapter
+            else {}
+        )
         totals = _PrecomputeTotals()
         totals.stage_seconds["select_candidates"] = perf_counter() - started
         progress_count = 0
@@ -276,6 +327,9 @@ class IndicatorPrecomputeService:
                 formula_ids=formula_ids,
                 minimum_bars=minimum_bars,
                 windows=windows,
+                generations=generations,
+                revisions=revisions,
+                only_changed=only_changed,
                 warmup_bars=warmup_bars,
                 abort_check=abort_check,
                 totals=totals,
@@ -303,6 +357,9 @@ class IndicatorPrecomputeService:
         formula_ids: tuple[str, ...],
         minimum_bars: Mapping[str, int],
         windows: Sequence[tuple[date, date]],
+        generations: Mapping[tuple[str, str], list[tuple[int, int]]],
+        revisions: Mapping[tuple[str, str], str],
+        only_changed: bool,
         warmup_bars: int,
         abort_check: AbortCheck | None,
         totals: _PrecomputeTotals,
@@ -320,8 +377,69 @@ class IndicatorPrecomputeService:
         for year_start, year_end in windows:
             if abort_check is not None and abort_check():
                 raise PrecomputeCancelledError("指标预计算已取消")
+            started = perf_counter()
+            proofs = {}
+            pending = []
+            for ref in batch:
+                key = (str(ref.market).strip().upper(), str(ref.code).strip())
+                revision = revisions.get(key)
+                changes = generations.get(key)
+                proof = None
+                if revision and changes:
+                    action_digest = revision.rsplit("|", 1)[-1]
+                    history = tuple(item for item in changes if item[0] <= year_start.year)
+                    proof = blake2b(
+                        repr((year_start.year, warmup_bars, action_digest, history)).encode(),
+                        digest_size=16,
+                    ).hexdigest()
+                    proofs[key] = proof
+                matches = (
+                    _unchanged_year_chunks(
+                        key,
+                        cached_index,
+                        formula_ids,
+                        revision,
+                        proof,
+                        offsets_by_key[key],
+                        year_start,
+                        year_end,
+                    )
+                    if only_changed and revision and proof
+                    else None
+                )
+                if matches is None or revision is None:
+                    pending.append(ref)
+                    continue
+                length = _cache_int(matches[0]["data_length"])
+                offset = offsets_by_key[key]
+                offsets_by_key[key] += length
+                seen_keys.add(key)
+                totals.cache_hits += len(matches)
+                for formula_id, row in zip(formula_ids, matches, strict=True):
+                    fingerprint = str(row["data_fingerprint"])
+                    previous_revision, _, suffix = fingerprint.partition("|chunk:")
+                    adjustment = previous_revision.partition("~adj:")[2]
+                    new_revision = revision + (f"~adj:{adjustment}" if adjustment else "")
+                    if previous_revision != new_revision:
+                        retags.append(
+                            _retag_entry(
+                                key,
+                                DEFAULT_PRICE_BASIS,
+                                formula_id=formula_id,
+                                formula_version=str(row["formula_version"]),
+                                matched=row,
+                                current_fingerprint=f"{new_revision}|chunk:{suffix}",
+                                old_offset=offset,
+                                bar_offset=offset,
+                            )
+                        )
+            totals.stage_seconds["cache_metadata"] += perf_counter() - started
+            if not pending:
+                continue
             work = self._collect_year_work(
-                batch,
+                pending,
+                proofs=proofs,
+                revisions=revisions,
                 batch_keys=batch_keys,
                 cached_index=cached_index,
                 offsets_by_key=offsets_by_key,
@@ -356,6 +474,8 @@ class IndicatorPrecomputeService:
         batch: list[StockRef],
         *,
         batch_keys: set[tuple[str, str]],
+        proofs: Mapping[tuple[str, str], str],
+        revisions: Mapping[tuple[str, str], str],
         cached_index: Mapping[tuple[str, str, str], Sequence[Mapping[str, object]]],
         offsets_by_key: dict[tuple[str, str], int],
         formula_ids: tuple[str, ...],
@@ -386,6 +506,8 @@ class IndicatorPrecomputeService:
             item = self._prepare_year_work(
                 key,
                 frame,
+                proof=proofs.get(key),
+                revision_snapshot=revisions.get(key),
                 cached_index=cached_index,
                 offsets_by_key=offsets_by_key,
                 formula_ids=formula_ids,
@@ -405,6 +527,8 @@ class IndicatorPrecomputeService:
         key: tuple[str, str],
         frame: pd.DataFrame,
         *,
+        proof: str | None,
+        revision_snapshot: str | None,
         cached_index: Mapping[tuple[str, str, str], Sequence[Mapping[str, object]]],
         offsets_by_key: dict[tuple[str, str], int],
         formula_ids: tuple[str, ...],
@@ -431,8 +555,10 @@ class IndicatorPrecomputeService:
         offsets_by_key[key] = bar_offset + year_bars
         seen_keys.add(key)
         source_hash = frame_fingerprint(prepared)
-        revision = self._cache.revision_for(key[0], key[1], prepared)
+        revision = self._cache.revision_for(key[0], key[1], prepared, snapshot=revision_snapshot)
         current_fingerprint = chunk_data_fingerprint(revision, prepared, source_hash=source_hash)
+        if proof:
+            current_fingerprint += f"~years:{proof}"
         stale_formulas: list[str] = []
         for formula_id in formula_ids:
             if abort_check is not None and abort_check():
@@ -458,7 +584,7 @@ class IndicatorPrecomputeService:
                 retags.append(
                     _retag_entry(
                         key,
-                        prepared,
+                        _frame_price_basis(prepared),
                         formula_id=formula_id,
                         formula_version=definition.cache_version,
                         matched=matched,

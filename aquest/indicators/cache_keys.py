@@ -195,7 +195,7 @@ def chunk_source_hash(data_fingerprint: object) -> str | None:
 
     value = str(data_fingerprint)
     _revision, separator, digest = value.partition(_CHUNK_FINGERPRINT_MARKER)
-    return digest if separator and digest else None
+    return digest.partition("~years:")[0] if separator and digest else None
 
 
 def _price_basis(frame: pd.DataFrame) -> str:

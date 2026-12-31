@@ -88,6 +88,20 @@ def _corporate_action_digests(connection: object) -> dict[tuple[str, str], str]:
 class _IndicatorCacheReadMixin(_IndicatorCacheStoreBase):
     """Data revisions and indicator cache read operations."""
 
+    def bar_year_revisions(self) -> dict[tuple[str, str], list[tuple[int, int]]]:
+        """Return the committed year generations recorded with bar writes."""
+        with self._store.read_session() as connection:
+            rows = connection.execute(
+                "SELECT market, code, bar_year, generation FROM indicator_bar_year_revisions "
+                "ORDER BY market, code, bar_year"
+            ).fetchall()
+        result: dict[tuple[str, str], list[tuple[int, int]]] = {}
+        for market, code, year, generation in rows:
+            result.setdefault((str(market), str(code)), []).append(
+                (int(cast(int, year)), int(cast(int, generation)))
+            )
+        return result
+
     def data_revisions(
         self,
         refs: Iterable[tuple[str, str]] | None = None,
