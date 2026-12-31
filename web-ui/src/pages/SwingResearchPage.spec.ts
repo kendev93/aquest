@@ -225,6 +225,8 @@ describe('SwingResearchPage', () => {
     expect(studyInput.value).toBe(start)
 
     await wrapper.get('[data-testid="swing-overview-run"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="swing-overview-start"]').setValue('2024-01-01')
     await wrapper.get('[data-testid="swing-study-run"]').trigger('click')
     await flushPromises()
 
@@ -232,6 +234,7 @@ describe('SwingResearchPage', () => {
     const studyCall = vi.mocked(swingApi.runSwingIndicatorStudy).mock.calls[0]?.[0]
     expect(overviewCall?.start_date).toBe(start)
     expect(studyCall?.start_date).toBe(start)
+    expect(studyCall?.overview_request?.startDate).toBe(start)
   })
 
   it('shows the stage of the running study on a progress bar', async () => {

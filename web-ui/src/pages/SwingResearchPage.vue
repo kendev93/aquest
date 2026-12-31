@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import PageIntro from '../components/PageIntro.vue'
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, shallowRef } from 'vue'
 
 import {
   runSwingIndicatorStudy,
@@ -90,14 +90,22 @@ const study = reactive({
 const message = ref('')
 const overviewRunning = ref(false)
 const studyRunning = ref(false)
-const overviewResult = ref<SwingOverviewResult | null>(null)
-const studyResult = ref<SwingStudyResult | null>(null)
+const overviewResult = shallowRef<SwingOverviewResult | null>(null)
+const studyResult = shallowRef<SwingStudyResult | null>(null)
+const lifetime = new AbortController()
+const overviewSnapshot = shallowRef<typeof overview | null>(null)
+const scorePage = ref(1)
+const scorePages = computed(() => Math.max(1, Math.ceil((studyResult.value?.scores.length ?? 0) / 50)))
+const visibleScores = computed(() => studyResult.value?.scores.slice((scorePage.value - 1) * 50, scorePage.value * 50) ?? [])
+onUnmounted(() => { lifetime.abort() })
 const copied = ref(false)
 const overviewProgress = ref<SwingProgress | null>(null)
 const studyProgress = ref<SwingProgress | null>(null)
 const {
   history,
   historyLoading,
+  historyBusy,
+  historyError,
   activeHistoryId,
   historyPage,
   historyPageCount,
@@ -120,6 +128,8 @@ const {
   studyResult,
   message,
   errorMessage,
+  canChange: () => !overviewRunning.value && !studyRunning.value,
+  onOverviewRestored: (snapshot) => { overviewSnapshot.value = snapshot; scorePage.value = 1 },
 })
 
 function isTradeable(label: SwingLabel): boolean {
@@ -147,11 +157,13 @@ function errorMessage(error: unknown): string {
 }
 
 async function runOverview(): Promise<void> {
+  if (overviewRunning.value || studyRunning.value || historyBusy.value) return
+  const snapshot = { ...overview }
   overviewRunning.value = true
   message.value = ''
   overviewProgress.value = { current: 0, total: 0, stage: '准备中', ratio: 0 }
   try {
-    overviewResult.value = await runSwingOverview(
+    const completed = await runSwingOverview(
       {
         universe: overview.universe,
         start_date: optionalDate(overview.startDate),
@@ -162,17 +174,22 @@ async function runOverview(): Promise<void> {
         limit_stocks: overview.limitStocks > 0 ? overview.limitStocks : null,
       },
       (progress) => {
-        overviewProgress.value = progress
+        if (!lifetime.signal.aborted) overviewProgress.value = progress
       },
+      lifetime.signal,
     )
+    if (lifetime.signal.aborted) return
+    overviewSnapshot.value = snapshot
+    overviewResult.value = completed
   } catch (error) {
-    message.value = errorMessage(error)
+    if (!lifetime.signal.aborted) message.value = errorMessage(error)
   } finally {
     overviewRunning.value = false
   }
 }
 
 async function runStudy(): Promise<void> {
+  if (overviewRunning.value || studyRunning.value || historyBusy.value || !study.labels.length) return
   studyRunning.value = true
   message.value = ''
   studyProgress.value = { current: 0, total: 0, stage: '准备中', ratio: 0 }
@@ -195,14 +212,18 @@ async function runStudy(): Promise<void> {
         limit_stocks: study.limitStocks > 0 ? study.limitStocks : null,
         // 第一步的表单与结果只活在浏览器里，不一起存档的话，加载历史后
         // 第一步的校准表会是空的。后端只负责原样存起来。
-        overview_request: { ...overview },
+        overview_request: overviewSnapshot.value ?? { ...overview },
         overview_result: overviewResult.value,
       },
       (progress) => {
-        studyProgress.value = progress
+        if (!lifetime.signal.aborted) studyProgress.value = progress
       },
+      lifetime.signal,
     )
+    if (lifetime.signal.aborted) return
+    scorePage.value = 1
     studyResult.value = outcome.result
+    activeHistoryId.value = ''
     await loadHistory()
     if (outcome.historyId) {
       // 新记录排在最前面；不回到第一页的话，看起来就像这次没被保存。
@@ -210,7 +231,7 @@ async function runStudy(): Promise<void> {
       activeHistoryId.value = outcome.historyId
     }
   } catch (error) {
-    message.value = errorMessage(error)
+    if (!lifetime.signal.aborted) message.value = errorMessage(error)
   } finally {
     studyRunning.value = false
   }
@@ -445,7 +466,7 @@ async function copyPlan(): Promise<void> {
           </div>
         </div>
 
-        <button class="primary-button" type="button" :disabled="overviewRunning" data-testid="swing-overview-run" @click="runOverview">
+        <button class="primary-button" type="button" :disabled="overviewRunning || studyRunning || historyBusy" data-testid="swing-overview-run" @click="runOverview">
           <span v-if="overviewRunning" class="spinner" aria-hidden="true"></span>
           {{ overviewRunning ? '切分中…' : '运行切分校准' }}
         </button>
@@ -612,7 +633,7 @@ async function copyPlan(): Promise<void> {
           </p>
         </fieldset>
 
-        <button class="primary-button" type="button" :disabled="studyRunning || study.labels.length === 0" data-testid="swing-study-run" @click="runStudy">
+        <button class="primary-button" type="button" :disabled="overviewRunning || studyRunning || historyBusy || study.labels.length === 0" data-testid="swing-study-run" @click="runStudy">
           <span v-if="studyRunning" class="spinner" aria-hidden="true"></span>
           {{ studyRunning ? '计算中…' : '运行指标研究' }}
         </button>
@@ -770,7 +791,7 @@ async function copyPlan(): Promise<void> {
                   </tr>
                 </thead>
                 <tbody>
-                  <tr v-for="score in studyResult.scores" :key="`${score.value_id}-${score.label}`" data-testid="swing-score-row">
+                  <tr v-for="score in visibleScores" :key="`${score.value_id}-${score.label}`" data-testid="swing-score-row">
                     <td><strong :title="score.value_id">{{ score.display_name }}</strong></td>
                     <td>{{ labelName(score.label) }}</td>
                     <td>
@@ -792,6 +813,11 @@ async function copyPlan(): Promise<void> {
                   </tr>
                 </tbody>
               </table>
+              <nav v-if="scorePages > 1" class="pagination" aria-label="指标评分分页">
+                <button type="button" :disabled="scorePage <= 1" @click="scorePage -= 1">上一页</button>
+                <span>{{ scorePage }} / {{ scorePages }}</span>
+                <button type="button" :disabled="scorePage >= scorePages" @click="scorePage += 1">下一页</button>
+              </nav>
             </div>
           </div>
 
@@ -839,6 +865,7 @@ async function copyPlan(): Promise<void> {
             <span v-if="historyLoading" class="history-status">读取中…</span>
             <button class="secondary-button" type="button" :disabled="historyLoading" data-testid="swing-history-refresh" @click="loadHistory">刷新</button>
           </div>
+          <p v-if="historyError" class="field-error">{{ historyError }}</p>
         </div>
         <p class="helper">第二步跑完会自动保存一条，只留最近 20 次。加载会还原当时两步的参数和结论，包括第一步的校准表。</p>
         <div v-if="!history.length" class="inline-empty">暂无历史研究记录。</div>
@@ -873,8 +900,8 @@ async function copyPlan(): Promise<void> {
                 <span v-for="label in summaryStrings(item, 'label_names')" :key="label" class="history-chip">{{ label }}</span>
               </div>
               <div class="history-card-actions">
-                <button class="table-link" type="button" :disabled="historyLoading" :data-testid="`swing-history-load-${item.history_id}`" @click="loadHistoryDetail(item.history_id)">加载</button>
-                <button class="table-link danger-link" type="button" :disabled="historyLoading" :data-testid="`swing-history-remove-${item.history_id}`" @click="removeHistory(item.history_id)">删除</button>
+                <button class="table-link" type="button" :disabled="historyLoading || historyBusy || overviewRunning || studyRunning" :data-testid="`swing-history-load-${item.history_id}`" @click="loadHistoryDetail(item.history_id)">加载</button>
+                <button class="table-link danger-link" type="button" :disabled="historyLoading || historyBusy || overviewRunning || studyRunning" :data-testid="`swing-history-remove-${item.history_id}`" @click="removeHistory(item.history_id)">删除</button>
               </div>
             </li>
           </ul>

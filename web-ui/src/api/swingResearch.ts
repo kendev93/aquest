@@ -93,11 +93,13 @@ async function streamRequest<T>(
   path: string,
   payload: SwingOverviewPayload | SwingStudyPayload,
   onProgress?: (progress: SwingProgress) => void,
+  signal?: AbortSignal,
 ): Promise<StreamOutcome<T>> {
   const response = await fetch(`${API_BASE}${path}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
+    ...(signal ? { signal } : {}),
   })
   if (!response.ok) {
     const failed = (await response.json().catch(() => ({}))) as ApiErrorPayload
@@ -142,18 +144,24 @@ async function streamRequest<T>(
     }
   }
 
-  while (true) {
-    const { done, value } = await reader.read()
-    if (done) break
-    buffer += decoder.decode(value, { stream: true })
-    let split = buffer.indexOf('\n\n')
-    while (split >= 0) {
-      handle(buffer.slice(0, split))
-      buffer = buffer.slice(split + 2)
-      split = buffer.indexOf('\n\n')
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      let split = buffer.indexOf('\n\n')
+      while (split >= 0) {
+        handle(buffer.slice(0, split))
+        buffer = buffer.slice(split + 2)
+        split = buffer.indexOf('\n\n')
+      }
     }
+    handle(buffer)
+
+  } finally {
+    await reader.cancel().catch(() => undefined)
+    reader.releaseLock()
   }
-  handle(buffer)
 
   if (failure !== null) throw new ApiError(failure, failureStatus)
   if (result === null) throw new ApiError('波段研究没有返回结果，请重试。', 500)
@@ -164,9 +172,10 @@ async function streamRequest<T>(
 export async function runSwingOverview(
   payload: SwingOverviewPayload = {},
   onProgress?: (progress: SwingProgress) => void,
+  signal?: AbortSignal,
 ): Promise<SwingOverviewResult> {
   // 第一步只是校准，不进历史列表。
-  return (await streamRequest<SwingOverviewResult>('/overview/stream', payload, onProgress)).data
+  return (await streamRequest<SwingOverviewResult>('/overview/stream', payload, onProgress, signal)).data
 }
 
 export interface SwingStudyPayload {
@@ -202,11 +211,13 @@ export interface SwingStudyPayload {
 export async function runSwingIndicatorStudy(
   payload: SwingStudyPayload = {},
   onProgress?: (progress: SwingProgress) => void,
+  signal?: AbortSignal,
 ): Promise<{ result: SwingStudyResult; historyId: string | null }> {
   const outcome = await streamRequest<SwingStudyResult>(
     '/indicator-study/stream',
     payload,
     onProgress,
+    signal,
   )
   return { result: outcome.data, historyId: outcome.historyId }
 }

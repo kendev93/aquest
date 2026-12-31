@@ -146,10 +146,9 @@ def swing_research_history_detail(history_id: str, request: Request) -> dict[str
 @router.delete("/history/{history_id}")
 def delete_swing_research_history(history_id: str, request: Request) -> dict[str, object]:
     with store_guard("波段研究历史暂不可用", include_runtime=False):
-        record = _store(request).read_backtest_history(history_id)
-    if record is None or record.get("backtest_type") != "swing_research":
-        return {"data": {"deleted": False}}
-    deleted = _store(request).delete_backtest_history(history_id)
+        deleted = _store(request).delete_backtest_history(
+            history_id, backtest_type="swing_research"
+        )
     return {"data": {"deleted": deleted}}
 
 
@@ -177,7 +176,14 @@ def _stream_events(
     events: queue.Queue[dict[str, object] | None] = queue.Queue()
     outcome: dict[str, object] = {}
 
+    seen: tuple[int, str] | None = None
+
     def progress(current: int, total: int, stage: str) -> None:
+        nonlocal seen
+        marker = (int(current * 100 / max(total, 1)), stage)
+        if marker == seen and current != total:
+            return
+        seen = marker
         events.put({"type": "progress", "current": current, "total": total, "stage": stage})
 
     def worker() -> None:
@@ -201,17 +207,14 @@ def _stream_events(
     thread = threading.Thread(target=worker, daemon=True)
     thread.start()
 
-    seen: tuple[int, str] | None = None
     while True:
-        item = events.get()
+        try:
+            item = events.get(timeout=10)
+        except queue.Empty:
+            yield ": keepalive\n\n"
+            continue
         if item is None:
             break
-        total = int(str(item.get("total") or 1))
-        percent = int(int(str(item["current"])) * 100 / max(total, 1))
-        stage = str(item.get("stage") or "")
-        if (percent, stage) == seen:
-            continue
-        seen = (percent, stage)
         yield _sse(item)
 
     if "error" in outcome:

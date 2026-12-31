@@ -273,6 +273,7 @@ def test_service_keeps_only_legs_starting_inside_the_window() -> None:
 
     assert inside["scenarios"][0]["segment_count"] >= 1
     assert outside["scenarios"][0]["segment_count"] == 0
+    assert outside["date_range"]["start"] == "2024-01-15"
 
 
 def test_service_reads_in_batches_and_reports_progress() -> None:

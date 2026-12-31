@@ -220,12 +220,21 @@ class SwingResearchService(_SwingScoringMixin):
                 warmup_bars=warmup,
             )
             if not frame.empty:
+                frame = frame.reset_index(drop=True)
                 timestamps = pd.to_datetime(frame["date"])
-                batch_first = timestamps.min()
-                batch_last = timestamps.max()
-                first_seen = batch_first if first_seen is None else min(first_seen, batch_first)
-                last_seen = batch_last if last_seen is None else max(last_seen, batch_last)
+                in_window = timestamps.notna()
+                if start_timestamp is not None:
+                    in_window &= timestamps >= start_timestamp
+                if end_timestamp is not None:
+                    in_window &= timestamps <= end_timestamp
+                visible = timestamps[in_window]
+                if not visible.empty:
+                    batch_first, batch_last = visible.min(), visible.max()
+                    first_seen = batch_first if first_seen is None else min(first_seen, batch_first)
+                    last_seen = batch_last if last_seen is None else max(last_seen, batch_last)
                 for _, group in frame.groupby(["market", "code"], sort=True):
+                    if not in_window.loc[group.index].any():
+                        continue
                     scanned += 1
                     self._accumulate(
                         group,

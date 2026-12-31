@@ -67,6 +67,8 @@ interface SwingResearchHistoryOptions {
   studyResult: Ref<SwingStudyResult | null>
   message: Ref<string>
   errorMessage: (error: unknown) => string
+  canChange?: () => boolean
+  onOverviewRestored?: (snapshot: SwingOverviewFormState | null) => void
 }
 
 export function useSwingResearchHistory(options: SwingResearchHistoryOptions) {
@@ -74,18 +76,24 @@ export function useSwingResearchHistory(options: SwingResearchHistoryOptions) {
   // 历史列表：后端已按完成时间由近到远排好，这里只管切片分页。
   const history = ref<BacktestHistorySummary[]>([])
   const historyLoading = ref(false)
+  const historyBusy = ref(false)
+  const historyError = ref('')
+  let historyVersion = 0
   const activeHistoryId = ref('')
   const historyPage = ref(1)
   const historyPageSize = 10
 
   async function loadHistory(): Promise<void> {
+    const version = ++historyVersion
     historyLoading.value = true
+    historyError.value = ''
     try {
-      history.value = await fetchSwingResearchHistory()
+      const entries = await fetchSwingResearchHistory()
+      if (version === historyVersion) history.value = entries
     } catch (error) {
-      message.value = errorMessage(error)
+      if (version === historyVersion) historyError.value = errorMessage(error)
     } finally {
-      historyLoading.value = false
+      if (version === historyVersion) historyLoading.value = false
     }
   }
 
@@ -119,7 +127,7 @@ export function useSwingResearchHistory(options: SwingResearchHistoryOptions) {
     study.blockSize = finiteOr(request.block_size, study.blockSize)
     study.alpha = finiteOr(request.alpha, study.alpha)
     study.minCrossSection = finiteOr(request.min_cross_section, study.minCrossSection)
-    study.limitStocks = finiteOr(request.limit_stocks, study.limitStocks)
+    study.limitStocks = request.limit_stocks === null ? 0 : finiteOr(request.limit_stocks, study.limitStocks)
     if (typeof request.include_custom === 'boolean') study.includeCustom = request.include_custom
     const labels = Array.isArray(request.labels)
       ? request.labels.filter((item): item is SwingLabel => SWING_LABELS.includes(item as SwingLabel))
@@ -128,7 +136,7 @@ export function useSwingResearchHistory(options: SwingResearchHistoryOptions) {
     if (labels.length) study.labels = labels
 
     const snapshot = (request.overview_request ?? null) as OverviewFormSnapshot | null
-    assignUniverse(overview, snapshot?.universe)
+    assignUniverse(overview, snapshot?.universe ?? study.universe)
     overview.startDate = typeof snapshot?.startDate === 'string'
       ? snapshot.startDate
       : study.startDate
@@ -142,16 +150,20 @@ export function useSwingResearchHistory(options: SwingResearchHistoryOptions) {
   }
 
   async function loadHistoryDetail(historyId: string): Promise<void> {
-    if (!historyId) return
+    if (!historyId || historyBusy.value || options.canChange?.() === false) return
+    historyBusy.value = true
     try {
       const record = await getSwingResearchHistory(historyId)
       applyStoredForm(record)
       overviewResult.value = record.request?.overview_result ?? null
       studyResult.value = record.result ?? null
+      options.onOverviewRestored?.(overviewResult.value ? { ...overview } : null)
       activeHistoryId.value = historyId
       message.value = '已加载历史波段研究，并还原当时两步的参数与结论。'
     } catch (error) {
       message.value = errorMessage(error)
+    } finally {
+      historyBusy.value = false
     }
   }
 
@@ -159,6 +171,8 @@ export function useSwingResearchHistory(options: SwingResearchHistoryOptions) {
    * 删除一条历史。页面上的结果刻意保留：删的是存档，不是已经算出来的结论。
    */
   async function removeHistory(historyId: string): Promise<void> {
+    if (historyBusy.value || options.canChange?.() === false) return
+    historyBusy.value = true
     try {
       const deleted = await deleteSwingResearchHistory(historyId)
       if (!deleted) {
@@ -171,6 +185,8 @@ export function useSwingResearchHistory(options: SwingResearchHistoryOptions) {
       message.value = '历史记录已删除；页面上的结果保持不变。'
     } catch (error) {
       message.value = errorMessage(error)
+    } finally {
+      historyBusy.value = false
     }
   }
 
@@ -243,6 +259,8 @@ export function useSwingResearchHistory(options: SwingResearchHistoryOptions) {
   return {
     history,
     historyLoading,
+    historyBusy,
+    historyError,
     activeHistoryId,
     historyPage,
     historyPageCount,
