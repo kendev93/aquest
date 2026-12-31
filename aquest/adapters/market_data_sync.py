@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import date
 
-from aquest.market_data.benchmark import BENCHMARK_FETCH_TIMEOUT_SECONDS
+from aquest.market_data.benchmark import BENCHMARK_FETCH_TIMEOUT_SECONDS, BENCHMARK_SYMBOL
 from aquest.market_data.market_caps import MARKET_CAP_FETCH_TIMEOUT_SECONDS, MarketCapDailyRecord
 from aquest.market_data.staging import (
     STAGE_DIRECTORY_NAME,
@@ -138,11 +138,12 @@ class MarketDataSync(_MarketDataSyncStagedMixin):
         end_date: date,
         *,
         timeout: float = BENCHMARK_FETCH_TIMEOUT_SECONDS,
+        symbol: str = BENCHMARK_SYMBOL,
     ) -> tuple[tuple[date, float], ...]:
         fetcher = getattr(self._eastmoney_sync, "fetch_benchmark_bars", None)
         if not callable(fetcher):
             raise OnlineProviderUnavailable("当前行情源不支持基准行情读取")
-        return tuple(fetcher(start_date, end_date, timeout=timeout))
+        return tuple(fetcher(start_date, end_date, timeout=timeout, symbol=symbol))
 
     def fetch_market_cap_history(
         self,

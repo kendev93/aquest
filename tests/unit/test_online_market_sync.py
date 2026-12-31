@@ -533,18 +533,24 @@ def test_bar_write_buffer_flushes_in_batches_and_counts_written(tmp_path, monkey
     assert (failing.written, failing.failed) == (0, 1)
 
 
-def test_benchmark_fetch_falls_back_when_the_first_source_fails(tmp_path: Path) -> None:
+@pytest.mark.parametrize("symbol", ["510300", "563300", "159941"])
+def test_benchmark_fetch_falls_back_when_the_first_source_fails(
+    tmp_path: Path, symbol: str
+) -> None:
     store = MarketDataStore(tmp_path / "market-db")
 
     class Module:
         def fetch_tencent_benchmark_history(self, *args: object, **kwargs: object) -> pd.DataFrame:
             raise OnlineProviderError("tencent down")
 
-        def fetch_benchmark_history(self, *args: object, **kwargs: object) -> pd.DataFrame:
+        def fetch_benchmark_history(
+            self, code: str, *args: object, **kwargs: object
+        ) -> pd.DataFrame:
+            assert code == symbol
             return pd.DataFrame({"date": pd.to_datetime(["2026-11-30"]), "close": [4.183]})
 
-    service = OnlineMarketSync(store=store, module_factory=lambda: Module())
-    assert service.fetch_benchmark_bars(date(2026, 11, 1), date(2026, 11, 30)) == (
+    service = MarketDataSync(store=store, eastmoney_module_factory=lambda: Module())
+    assert service.fetch_benchmark_bars(date(2026, 11, 1), date(2026, 11, 30), symbol=symbol) == (
         (date(2026, 11, 30), 4.183),
     )
 
