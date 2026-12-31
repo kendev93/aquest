@@ -70,6 +70,7 @@ const candidateConfig = {
 }
 
 test('user can discover a strategy, apply it, and rerun ordinary portfolio backtest', async ({ page }) => {
+  await page.route('**/api/v1/jobs/active', (route) => route.fulfill({ json: { data: [] } }))
   await page.route('**/api/v1/strategy-discovery/capabilities', (route) => route.fulfill({ json: {
     data: {
       enabled: true,
@@ -136,7 +137,7 @@ test('user can discover a strategy, apply it, and rerun ordinary portfolio backt
   await expect(page.getByTestId('strategy-discovery-results')).toContainText('VAR1 > 60')
   await page.getByTestId('strategy-discovery-replay').click()
   await expect(page.getByTestId('strategy-replay-overall-table')).toContainText('42.00%')
-  await expect(page.getByTestId('strategy-replay-results')).toContainText('行情已更新')
+  await expect(page.getByTestId('strategy-replay-results')).toContainText('数据指纹不同')
   await page.getByTestId('strategy-replay-period-annual').click()
   await expect(page.getByTestId('strategy-replay-annual-table')).toContainText('2026')
   await page.getByTestId('strategy-replay-candidate-candidate-1').click()
