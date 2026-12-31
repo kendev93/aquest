@@ -769,7 +769,10 @@ def test_precompute_stitches_yearly_segments_into_full_history(
     with warnings.catch_warnings():
         warnings.simplefilter("error", DeprecationWarning)
         report = IndicatorPrecomputeService(WindowAdapter(), IndicatorCache(store)).run(
-            vipdoc_path=str(tmp_path), years=4, warmup_bars=268
+            vipdoc_path=str(tmp_path),
+            years=4,
+            warmup_bars=268,
+            end_year=int(frame["date"].max().year),
         )
     assert report.processed == 1
     assert report.errors == 0
