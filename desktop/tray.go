@@ -30,6 +30,22 @@ func runTray(l *launcher) {
 		}
 		systray.SetTooltip("AQuest 本地服务")
 
+		progressItem := systray.AddMenuItem("策略池：正在读取状态…", "")
+		progressItem.Disable()
+		phaseItem := systray.AddMenuItem("", "")
+		phaseItem.Disable()
+		phaseItem.Hide()
+		systray.AddSeparator()
+		go pollTrayPoolStatus(l.ctx, l.apiURL(), func(title, phase string) {
+			progressItem.SetTitle(title)
+			if phase == "" {
+				phaseItem.Hide()
+			} else {
+				phaseItem.SetTitle(phase)
+				phaseItem.Show()
+			}
+		})
+
 		openItem := systray.AddMenuItem("打开 AQuest", "在默认浏览器中打开")
 		dataItem := systray.AddMenuItem("打开数据目录", "查看配置、数据库与日志所在目录")
 		logItem := systray.AddMenuItem("打开日志目录", "查看启动与运行日志")
