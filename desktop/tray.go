@@ -25,7 +25,9 @@ func runTray(l *launcher) {
 		} else {
 			systray.SetIcon(trayPNG)
 		}
-		systray.SetTitle("AQuest")
+		if runtime.GOOS != "darwin" {
+			systray.SetTitle("AQuest")
+		}
 		systray.SetTooltip("AQuest 本地服务")
 
 		openItem := systray.AddMenuItem("打开 AQuest", "在默认浏览器中打开")
