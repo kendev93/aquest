@@ -65,6 +65,25 @@ def month_position_rule(
     return 1.0, None
 
 
+def month_reentry_pending(state: Mapping[str, Any], config: Mapping[str, Any]) -> bool:
+    """Recover the re-entry flag for accounts saved by the old empty-month rule."""
+    if "month_reentry_pending" in state:
+        return bool(state["month_reentry_pending"])
+    empty_months = _month_values(config.get("empty_months"))
+    if not empty_months or state["positions"]:
+        return False
+    trades = state.get("trades") or []
+    if trades:
+        last = trades[-1]
+        return (
+            last.get("reason") == MONTH_EMPTY_REASON
+            or month_position_rule(config, last["date"])[0] == 0
+        )
+    return any(
+        date.fromisoformat(row["date"]).month in empty_months for row in state.get("equity", [])
+    )
+
+
 def _symbol(row: dict[str, Any]) -> str:
     return f"{row['market']}{row['code']}"
 
@@ -351,7 +370,7 @@ def _open_new_positions(
     version_config: Callable[[dict[str, Any]], PortfolioBacktestConfig | None],
     *,
     slots: int,
-    initial: bool,
+    entry_reason: str,
     sold: set[str],
     available: int,
     open_equity: float,
@@ -399,7 +418,7 @@ def _open_new_positions(
                 "direction": "BUY",
                 "price": price,
                 "size": size,
-                "reason": "成立建仓" if initial else "卖出后补仓",
+                "reason": entry_reason,
                 "rank": rank,
                 "version_id": row["tracking_version_id"],
             }
@@ -519,6 +538,7 @@ def execute_orders(
     rebalance: dict[str, float] | None = None,
     exposure_scale: float = 1.0,
     exposure_reason: str | None = None,
+    reentry_pending: bool = False,
 ) -> None:
     """先卖后买；没有卖出成交的仓位不会变成买入名额。再平衡与卖出同一次开盘成交。
 
@@ -543,6 +563,7 @@ def execute_orders(
             sold,
         )
         state["started"] = True
+        state["month_reentry_pending"] = True
         _mark_positions(positions, quote)
         state["cooldown"] = {
             symbol: days - 1 for symbol, days in state["cooldown"].items() if days > 1
@@ -570,8 +591,9 @@ def execute_orders(
         rebalance,
         reason=trim_reason,
     )
-    available = min(slots - len(positions), slots if initial else len(sold))
+    available = min(slots - len(positions), slots if initial or reentry_pending else len(sold))
     # 每个空位最多用当前总权益的一个目标仓位的额度，未成交资金继续留在现金中。
+    trades_before_buy = len(state["trades"])
     _open_new_positions(
         state,
         positions,
@@ -581,12 +603,18 @@ def execute_orders(
         quote,
         version_config,
         slots=slots,
-        initial=initial,
+        entry_reason="空仓月后恢复建仓"
+        if reentry_pending
+        else "成立建仓"
+        if initial
+        else "卖出后补仓",
         sold=sold,
         available=available,
         open_equity=open_equity,
         budget_scale=exposure_scale if exposure_scale < 1 else 1.0,
     )
+    if reentry_pending:
+        state["month_reentry_pending"] = len(state["trades"]) == trades_before_buy
     _execute_rebalance_adds(
         state, positions, quote, version_config, signal_day, trade_day, rebalance
     )

@@ -85,7 +85,7 @@ from .simulation_orders import (
 from .simulation_orders import (
     execute_orders as execute_orders,
 )
-from .simulation_orders import month_position_rule
+from .simulation_orders import month_position_rule, month_reentry_pending
 from .simulation_orders import (
     rank_buys as rank_buys,
 )
@@ -795,6 +795,7 @@ class PoolSimulations(_SimulationPlanningMixin):
             ),
             exposure_scale=exposure_scale,
             exposure_reason=exposure_reason,
+            reentry_pending=month_reentry_pending(state, config),
         )
         state["equity"].append(
             {

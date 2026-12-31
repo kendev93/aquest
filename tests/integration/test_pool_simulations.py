@@ -695,3 +695,20 @@ def test_signal_gap_lists_unarchived_sessions_and_accepts_replay_date(tmp_path):
             ).status_code
             == 422
         )
+
+
+def test_reduced_month_preview_counts_value_of_positions_to_be_sold(tmp_path, monkeypatch):
+    store = MarketDataStore(tmp_path / "market")
+    pool = PoolSimulations(store)
+    monkeypatch.setattr(store, "read_many_bars", lambda *_args, **_kwargs: pd.DataFrame())
+    state = {
+        "cash": 0.0,
+        "positions": {
+            "SH600000": {"market": "SH", "code": "600000", "size": 8000, "mark": 10.0},
+            "SH600001": {"market": "SH", "code": "600001", "size": 2000, "mark": 10.0},
+        },
+    }
+    actions = pool._plan_rebalance_actions(
+        state, {}, 2, date(2026, 3, 31), {"SH600000"}, exposure_scale=0.5
+    )
+    assert [(a["symbol"], a["direction"]) for a in actions] == [("SH600001", "BUY")]

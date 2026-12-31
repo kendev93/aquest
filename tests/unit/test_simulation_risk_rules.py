@@ -3,7 +3,11 @@ from __future__ import annotations
 import pytest
 
 from aquest.portfolio_backtest.models import PortfolioBacktestConfig
-from aquest.strategy_pool.simulation_orders import execute_orders, month_position_rule
+from aquest.strategy_pool.simulation_orders import (
+    execute_orders,
+    month_position_rule,
+    month_reentry_pending,
+)
 
 
 def _config() -> PortfolioBacktestConfig:
@@ -158,3 +162,45 @@ def test_simulation_create_normalizes_month_rules() -> None:
     assert payload.empty_months == [1, 12]
     assert payload.reduced_months == [4, 7]
     assert payload.reduced_position_pct == 40
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_can_buy_again_after_leaving_an_empty_month(legacy: bool) -> None:
+    state = _state()
+    config = _config()
+    month_config = {"empty_months": [4]}
+
+    def quote(_symbol):
+        return (10.0, 10.0)
+
+    def version(_row):
+        return config
+
+    execute_orders(state, [], "2026-03-31", "2026-04-01", quote, version, slots=2, exposure_scale=0)
+    if legacy:
+        state.pop("month_reentry_pending")
+    assert month_reentry_pending(state, month_config)
+    execute_orders(
+        state,
+        [],
+        "2026-04-30",
+        "2026-05-06",
+        quote,
+        version,
+        slots=2,
+        reentry_pending=month_reentry_pending(state, month_config),
+    )
+    assert month_reentry_pending(state, month_config)
+    buy = {"market": "SH", "code": "600001", "tracking_version_id": "B"}
+    execute_orders(
+        state,
+        [buy],
+        "2026-05-06",
+        "2026-05-07",
+        quote,
+        version,
+        slots=2,
+        reentry_pending=month_reentry_pending(state, month_config),
+    )
+    assert "SH600001" in state["positions"]
+    assert not month_reentry_pending(state, month_config)

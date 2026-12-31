@@ -37,6 +37,7 @@ from .simulation_orders import (
     _strategy_replaced,
     _symbol,
     month_position_rule,
+    month_reentry_pending,
     rank_buys,
     rebalance_targets,
 )
@@ -132,7 +133,10 @@ class _SimulationPlanningMixin:
             archived_exits=archived_exits,
             late_versions=late_versions,
         )
-        available = min(slots - len(remaining), slots if not state["started"] else len(sold))
+        available = min(
+            slots - len(remaining),
+            slots if not state["started"] or month_reentry_pending(state, config) else len(sold),
+        )
         actions.extend(
             self._plan_entry_actions(
                 data,
@@ -268,9 +272,7 @@ class _SimulationPlanningMixin:
             plan_positions[symbol]["mark"] = float(bar.close)
         if exposure_scale < 1:
             equity = state["cash"] + sum(
-                position["size"] * position["mark"]
-                for symbol, position in plan_positions.items()
-                if symbol not in sold
+                position["size"] * position["mark"] for position in plan_positions.values()
             )
             targets = {
                 symbol: equity * exposure_scale / slots
