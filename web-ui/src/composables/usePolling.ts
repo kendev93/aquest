@@ -19,7 +19,7 @@
  * 守卫（canApply），硬塞进这里的抽象只会把参数越加越多，保留手写。
  */
 
-import { getCurrentInstance, onActivated, onDeactivated, onUnmounted } from 'vue'
+import { getCurrentInstance, onActivated, onDeactivated, onUnmounted, watchEffect } from 'vue'
 
 import { ApiError } from '../api/client'
 
@@ -168,6 +168,13 @@ export function useBackgroundPoll(
   // KeepAlive 只会 deactivated，不会 unmount。切走的页面继续 1s/5s 轮询会把
   // 后端连接和数据库连接池一起占着，所以离开时暂停、回来时续上。
   let active = true
+  let stopIntervalWatch: (() => void) | null = null
+  const intervalReader = typeof options.intervalMs === 'function' ? options.intervalMs : null
+
+  function clearTimer(): void {
+    if (timer !== null) window.clearTimeout(timer)
+    timer = null
+  }
 
   function schedule(): void {
     if (stopped || !active || timer !== null) return
@@ -198,14 +205,14 @@ export function useBackgroundPoll(
 
   function stop(): void {
     stopped = true
-    if (timer !== null) window.clearTimeout(timer)
-    timer = null
+    stopIntervalWatch?.()
+    stopIntervalWatch = null
+    clearTimer()
   }
 
   function pause(): void {
     active = false
-    if (timer !== null) window.clearTimeout(timer)
-    timer = null
+    clearTimer()
   }
 
   function resume(): void {
@@ -215,6 +222,15 @@ export function useBackgroundPoll(
   }
 
   schedule()
+  if (intervalReader !== null) {
+    // 动态间隔依赖的响应式状态变化时（比如发现活动任务后从空闲切到活跃），
+    // 已经排期的定时器要立刻按新间隔重排，不能等旧间隔到点。
+    stopIntervalWatch = watchEffect(() => {
+      intervalReader()
+      clearTimer()
+      schedule()
+    }, { flush: 'sync' })
+  }
   if (getCurrentInstance() !== null) {
     onUnmounted(stop)
     onDeactivated(pause)

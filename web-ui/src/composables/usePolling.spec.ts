@@ -204,6 +204,22 @@ describe('useBackgroundPoll', () => {
     expect(runs).toBe(2)
   })
 
+  it('reschedules the next tick when the reactive interval changes', async () => {
+    vi.useFakeTimers()
+    const active = ref(false)
+    let runs = 0
+    mount(TestBody(() => {
+      useBackgroundPoll(async () => {
+        runs += 1
+      }, { intervalMs: () => active.value ? 100 : 1000 })
+    }))
+    await vi.advanceTimersByTimeAsync(0)
+    active.value = true
+    await nextTick()
+    await vi.advanceTimersByTimeAsync(250)
+    expect(runs).toBe(2)
+  })
+
   it('can be stopped manually outside of a component', async () => {
     vi.useFakeTimers()
     let runs = 0
