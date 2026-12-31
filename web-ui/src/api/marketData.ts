@@ -48,6 +48,7 @@ export interface LocalChartQuery {
   start_date?: string
   end_date?: string
   formula_ids?: string[]
+  limit?: number
 }
 
 export async function fetchLocalChart(query: LocalChartQuery): Promise<LocalMarketChart> {
@@ -55,6 +56,7 @@ export async function fetchLocalChart(query: LocalChartQuery): Promise<LocalMark
   if (query.period) params.set('period', query.period)
   if (query.start_date) params.set('start_date', query.start_date)
   if (query.end_date) params.set('end_date', query.end_date)
+  if (query.limit) params.set('limit', String(query.limit))
   if (query.formula_ids?.length) params.set('formula_ids', query.formula_ids.join(','))
   const suffix = params.toString()
   const response = await request<{ data: LocalMarketChart }>(

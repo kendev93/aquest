@@ -140,6 +140,17 @@ _DELETE_ONLINE_SQL = """
       )
     """
 
+_DELETE_REPLACED_LOCAL_SQL = """
+    DELETE FROM daily_bars AS existing
+    USING _staged_online AS incoming
+    WHERE existing.market = incoming.market
+      AND existing.code = incoming.code
+      AND existing.trade_date = incoming.trade_date
+      AND existing.price_basis = incoming.price_basis
+      AND existing.source = 'local'
+      AND incoming.bar_status = 'completed'
+    """
+
 _INSERT_ONLINE_SQL = """
     INSERT INTO daily_bars (
         market, code, instrument_type, board, trade_date,
@@ -190,6 +201,7 @@ class _BarsStageMergeMixin(_BarsStoreBase):
         stage_paths: Sequence[str | Path],
         *,
         progress: Callable[[int, int], None] | None = None,
+        replace_history: bool = False,
     ) -> StageMergeReport:
         """一次把所有分片合并进主库。
 
@@ -215,12 +227,14 @@ class _BarsStageMergeMixin(_BarsStoreBase):
         with self._store.locked_write_connection() as connection:
             try:
                 done = self._load_stage_shards(connection, paths, progress=progress, steps=steps)
-                staged_rows, existing_online_rows, changed_keys, keys = self._stage_merge_summary(
-                    connection
-                )
-                merged_rows = self._stage_merge_merged_count(connection)
                 connection.execute("BEGIN")
                 try:
+                    if replace_history:
+                        connection.execute(_DELETE_REPLACED_LOCAL_SQL)
+                    staged_rows, existing_online_rows, changed_keys, keys = (
+                        self._stage_merge_summary(connection)
+                    )
+                    merged_rows = self._stage_merge_merged_count(connection)
                     connection.execute(_DELETE_ONLINE_SQL)
                     connection.execute(_INSERT_ONLINE_SQL)
                     # 逐只刷新覆盖区间是 5,227 条 SQL（每条都要按 key 回表聚合一次）；

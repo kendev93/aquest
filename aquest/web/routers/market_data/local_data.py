@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from datetime import date
-from typing import Literal
+from typing import Literal, TypedDict
 
 from fastapi import APIRouter, Query, Request, status
 from fastapi import Path as PathParameter
@@ -19,6 +19,11 @@ router = APIRouter(tags=["market-data"])
 logger = logging.getLogger(__name__)
 
 _LOCAL_DATA_UNAVAILABLE = "本地行情暂时不可用，请稍后重试"
+
+
+class _ChartOptions(TypedDict, total=False):
+    formula_ids: tuple[str, ...]
+    limit: int
 
 
 def _invalid_request(exc: ValueError) -> JSONResponse:
@@ -80,28 +85,25 @@ def local_market_bars(
     start_date: date | None = Query(default=None),
     end_date: date | None = Query(default=None),
     formula_ids: str | None = Query(default=None, max_length=256),
+    limit: int | None = Query(default=None, ge=1, le=10000),
 ) -> dict[str, object] | JSONResponse:
     requested_formula_ids = tuple(
         item.strip() for item in (formula_ids or "").split(",") if item.strip()
     )
+    options: _ChartOptions = {}
+    if requested_formula_ids:
+        options["formula_ids"] = requested_formula_ids
+    if limit is not None:
+        options["limit"] = limit
     try:
-        if requested_formula_ids:
-            result = _local_service(request).get_chart(
-                market,
-                code,
-                period=period,
-                start_date=start_date,
-                end_date=end_date,
-                formula_ids=requested_formula_ids,
-            )
-        else:
-            result = _local_service(request).get_chart(
-                market,
-                code,
-                period=period,
-                start_date=start_date,
-                end_date=end_date,
-            )
+        result = _local_service(request).get_chart(
+            market,
+            code,
+            period=period,
+            start_date=start_date,
+            end_date=end_date,
+            **options,
+        )
     except ValueError as exc:
         return _invalid_request(exc)
     except (OSError, MarketDataStoreError) as exc:

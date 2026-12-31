@@ -321,7 +321,7 @@ describe('MarketDataPage', () => {
     const wrapper = mountPage()
     await flushPromises()
 
-    expect(wrapper.get('[data-testid="market-data-message"]').text()).toContain('本地行情数据无效')
+    expect(wrapper.get('[data-testid="market-instruments-empty"]').text()).toContain('本地行情数据无效')
     expect(wrapper.get('[data-testid="market-chart-empty"]').text()).toContain('请选择品种')
   })
 
@@ -456,7 +456,7 @@ describe('MarketDataPage', () => {
     })
   })
 
-  it('offers one sync action plus the destructive re-download, and stops claiming an 800-bar window', async () => {
+  it('offers one sync action plus the full-history re-download, and stops claiming an 800-bar window', async () => {
     // 「拉最近 800 根」是从没人消费的 bars 字段脑补出来的描述：区间只由标的自己的覆盖
     // 决定——库里没有就从 2015-01-01 全量下，已有就补到今天并回看 10 天做逐值对照。
     const wrapper = mountPage()
@@ -464,7 +464,7 @@ describe('MarketDataPage', () => {
 
     expect(wrapper.find('[data-testid="market-online-backfill"]').exists()).toBe(false)
     expect(wrapper.get('[data-testid="market-sync-online"]').text()).toBe('同步行情')
-    expect(wrapper.get('[data-testid="market-online-refresh"]').text()).toBe('删除并重下全部历史')
+    expect(wrapper.get('[data-testid="market-online-refresh"]').text()).toBe('重下全部历史')
     const helper = wrapper.get('[data-testid="market-sync-helper"]').text()
     expect(helper).not.toContain('800')
     expect(helper).toContain('从 2015-01-01 全量下载')
@@ -476,8 +476,7 @@ describe('MarketDataPage', () => {
     vi.mocked(marketApi.getMarketDataJob).mockResolvedValue({
       job_id: 'refresh-1', status: 'completed', progress: 1, total_candidates: 2,
       total_scanned: 2, errors: 0, error: null, result: {
-        source: 'online', written_bars: 1200, deleted_bars: 1180,
-        refreshed_instruments: 2, empty_after_refresh: ['000001'],
+        source: 'online', written_bars: 1200, errors: 1,
       },
     })
     const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
@@ -488,7 +487,6 @@ describe('MarketDataPage', () => {
     await wrapper.get('[data-testid="market-online-refresh"]').trigger('click')
     await flushPromises()
 
-    // 范围和另外两个按钮保持一致，另外必须带 confirm：这个入口会先删后下。
     expect(marketApi.createOnlineRefresh).toHaveBeenCalledWith({
       universe: 'all',
       instrument_types: ['stock'],
@@ -496,10 +494,8 @@ describe('MarketDataPage', () => {
       confirm: true,
     })
     const message = wrapper.get('[data-testid="market-data-message"]').text()
-    expect(message).toContain('删除 1180 根')
-    expect(message).toContain('重写 1200 根')
-    // 删了没补回来的标的要点名，否则"重刷"会静默变成删数据。
-    expect(message).toContain('000001')
+    expect(message).toContain('写入 1200 根')
+    expect(message).toContain('下载失败 1 个，未下载到的历史已保留')
     confirmSpy.mockRestore()
   })
 
@@ -618,7 +614,7 @@ describe('MarketDataPage', () => {
     wrapper.unmount()
   })
 
-  it('loads the instrument catalog once the job that was running at mount is gone', async () => {
+  it('loads the catalog immediately and refreshes it after a restored job completes', async () => {
     // 挂载时有任务在跑，onMounted 的守卫会跳过首屏目录加载；任务结束那一次后台刷新必须
     // 补上，否则品种列表和 K 线一直空白，直到用户手动再点一次同步或刷新浏览器。
     vi.useFakeTimers()
@@ -652,12 +648,12 @@ describe('MarketDataPage', () => {
 
       mountPage()
       await flushPromises()
-      expect(marketApi.fetchLocalInstruments).not.toHaveBeenCalled()
+      expect(marketApi.fetchLocalInstruments).toHaveBeenCalledTimes(1)
 
-      await vi.advanceTimersByTimeAsync(1000)
+      await vi.advanceTimersByTimeAsync(5000)
       await flushPromises()
 
-      expect(marketApi.fetchLocalInstruments).toHaveBeenCalled()
+      expect(marketApi.fetchLocalInstruments).toHaveBeenCalledTimes(2)
     } finally {
       vi.clearAllTimers()
       vi.useRealTimers()
@@ -850,15 +846,17 @@ describe('MarketDataPage', () => {
       const wrapper = mountPage()
       await flushPromises()
 
-      await vi.advanceTimersByTimeAsync(5000)
+      await vi.advanceTimersByTimeAsync(15000)
       await flushPromises()
 
       expect(marketApi.getMarketDataJob).toHaveBeenCalledWith('auto-1')
-      expect(wrapper.get('[data-testid="market-data-progress"]').text()).toContain('100%')
-      expect(wrapper.get('[data-testid="market-data-progress"]').text()).toContain('最近一次任务')
+      expect(wrapper.get('[data-testid="market-data-progress"]').text()).toContain('42%')
 
       await vi.advanceTimersByTimeAsync(500)
       await flushPromises()
+
+      expect(wrapper.get('[data-testid="market-data-progress"]').text()).toContain('100%')
+      expect(wrapper.get('[data-testid="market-data-progress"]').text()).toContain('最近一次任务')
     } finally {
       vi.clearAllTimers()
       vi.useRealTimers()
@@ -873,7 +871,7 @@ describe('MarketDataPage', () => {
     wrapper.unmount()
     release({ database_path: '/data/market/aquest-primary', schema_version: 1, instrument_count: 0, bar_count: 0, data_start: null, data_end: null, last_online_sync_at: null })
     await flushPromises()
-    expect(marketApi.fetchLocalInstruments).not.toHaveBeenCalled()
+    expect(marketApi.fetchLocalInstruments).toHaveBeenCalledTimes(1)
   })
 
   it('toggles sync scope, MA overlays, and paginates the instrument list', async () => {
@@ -942,6 +940,42 @@ describe('MarketDataPage', () => {
     await flushPromises()
     expect(marketApi.fetchLocalInstruments).toHaveBeenLastCalledWith(expect.objectContaining({ page: 2 }))
     expect(wrapper.get('[data-testid="market-pagination"]').text()).toContain('2 / 2')
+  })
+
+  it('keeps the chart empty when a prior request resolves after a search with no matches', async () => {
+    const wrapper = mountPage()
+    await flushPromises()
+    let release: (value: Awaited<ReturnType<typeof marketApi.fetchLocalChart>>) => void = () => {}
+    vi.mocked(marketApi.fetchLocalChart).mockImplementationOnce(() => new Promise((resolve) => { release = resolve }))
+    await wrapper.get('[data-testid="instrument-SH-600000"]').trigger('click')
+    vi.mocked(marketApi.fetchLocalInstruments).mockResolvedValueOnce({
+      items: [], meta: { total: 0, page: 1, page_size: 50, pages: 0 },
+    })
+    await wrapper.get('[data-testid="market-keyword"]').setValue('没有这个标的')
+    await wrapper.get('form.market-filter-form').trigger('submit')
+    await flushPromises()
+
+    const priorChart = await vi.mocked(marketApi.fetchLocalChart).mock.results[0].value
+    release(priorChart)
+    await flushPromises()
+    expect(wrapper.get('[data-testid="market-instruments-empty"]').text()).toContain('没有符合条件')
+    expect(wrapper.find('[data-testid="market-chart-summary"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="market-candlestick-chart"]').exists()).toBe(false)
+  })
+
+  it('requests a limited initial chart and opens full history on demand', async () => {
+    const initialChart = await marketApi.fetchLocalChart({ market: 'SH', code: '600000' })
+    vi.mocked(marketApi.fetchLocalChart).mockClear()
+    vi.mocked(marketApi.fetchLocalChart).mockResolvedValueOnce({
+      ...initialChart, total_daily_bars: 2000, bars: 1000,
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+    expect(marketApi.fetchLocalChart).toHaveBeenLastCalledWith(expect.objectContaining({ limit: 1000 }))
+    await wrapper.get('[data-testid="market-chart-full-history"]').trigger('click')
+    await flushPromises()
+    const last = vi.mocked(marketApi.fetchLocalChart).mock.lastCall?.[0]
+    expect(last?.limit).toBeUndefined()
   })
 
   it('reloads a chart with an explicit date range and indicator switches', async () => {

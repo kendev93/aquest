@@ -143,7 +143,7 @@ export async function pollUntil<T>(
 }
 
 export interface BackgroundPollOptions {
-  intervalMs: number
+  intervalMs: number | (() => number)
   /** 返回 false 时跳过这一轮，但继续按 interval 调度（例如同步进行中时让路）。 */
   shouldRun?: () => boolean
   /** 单轮失败的观察口。不提供时失败被静默跳过——fn 应当自己兜住错误。 */
@@ -167,10 +167,12 @@ export function useBackgroundPoll(
 
   function schedule(): void {
     if (stopped || !active || timer !== null) return
+    const interval = typeof options.intervalMs === 'function'
+      ? options.intervalMs() : options.intervalMs
     timer = window.setTimeout(() => {
       timer = null
       void tick()
-    }, options.intervalMs)
+    }, interval)
   }
 
   async function tick(): Promise<void> {

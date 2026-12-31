@@ -65,7 +65,6 @@ const listMeta = ref<LocalInstrumentMeta | null>(null)
 const selected = ref<LocalInstrument | null>(null)
 // 目录到底读到过没有。挂载时若有任务在跑会跳过首屏加载（见 onMounted），
 // 任务结束那次刷新就是唯一的补调时机，否则列表和 K 线会一直空白。
-const catalogLoaded = ref(false)
 const chart = ref<LocalMarketChart | null>(null)
 const maKeys = ref(MA_OPTIONS.map((option) => option.key))
 const period = ref<MarketChartPeriod>('daily')
@@ -81,8 +80,10 @@ const syncNotice = ref('')
 const marketJob = ref<MarketSyncJobState | null>(null)
 const activeMarketJobs = ref<MarketSyncJobState[]>([])
 const MARKET_JOB_POLL_INTERVAL_MS = 500
-const MARKET_STATUS_POLL_INTERVAL_MS = 5000
+const MARKET_STATUS_POLL_INTERVAL_MS = 15000
 const ACTIVE_JOB_POLL_INTERVAL_MS = 1000
+const IDLE_JOB_POLL_INTERVAL_MS = 5000
+const INITIAL_DAILY_CANDLES = 1000
 const healthOwnedJobId = ref('')
 const {
   trackingLostText,
@@ -119,6 +120,14 @@ const {
   storeStatus,
 })
 
+let trackingMarketJob = false
+const listError = ref('')
+const chartError = ref('')
+const showFullChart = ref(false)
+const chartHasMore = computed(() => (
+  period.value === 'daily' && !showFullChart.value && !form.startDate && !form.endDate
+  && chart.value !== null && chart.value.bars < chart.value.total_daily_bars
+))
 const selectedTitle = computed(() => (
   selected.value ? `${selected.value.market} ${selected.value.code}` : '请选择品种'
 ))
@@ -239,6 +248,7 @@ async function loadActiveMarketJobs(): Promise<void> {
   try {
     const previous = activeMarketJobs.value
     const running = (await fetchActiveMarketDataJobs()) ?? []
+    if (pageUnmounted) return
     running.forEach(noteProgressSample)
     // 体检/修复交给健康检查面板显示；在两个面板各画一条进度条只会让人对不上数。
     const jobs = running.filter((job) => job.job_id !== healthOwnedJobId.value)
@@ -275,13 +285,7 @@ async function loadActiveMarketJobs(): Promise<void> {
       if (!syncLoading.value || (currentStatus && !currentFinished)) return
       syncLoading.value = false
       syncLabel.value = ''
-      if (!catalogLoaded.value) {
-        // loadInstruments 会先清空提示条（它自己的失败分支要写 message），所以刚写下的
-        // 任务终态提示——例如「已取消」——得先保住，否则会被这次补调吞掉。
-        const notice = message.value
-        await loadInstruments()
-        if (notice && !message.value) message.value = notice
-      }
+      if (currentFinished) await loadInstruments()
     }
   } catch {
     // Active-job discovery is informational; the individual task poll remains authoritative.
@@ -289,6 +293,7 @@ async function loadActiveMarketJobs(): Promise<void> {
 }
 
 async function waitForJob(jobId: string): Promise<void> {
+  trackingMarketJob = true
   let state: MarketSyncJobState
   try {
     state = await pollUntil(
@@ -314,6 +319,8 @@ async function waitForJob(jobId: string): Promise<void> {
   } catch (error) {
     noteTrackingLost(marketJob.value)
     throw error
+  } finally {
+    trackingMarketJob = false
   }
   if (state.status === 'completed') {
     if (state.result?.errors) {
@@ -416,13 +423,13 @@ async function syncMarketCapHistory(): Promise<void> {
 async function refreshOnlineData(): Promise<void> {
   if (
     !window.confirm(
-      '将删除所选范围内标的的全部历史日线，再整段重新下载。在线源已经没有数据的标的（如退市）删了就补不回来，会在结果里单独列出。确定继续？',
+      '将重新下载所选范围的完整历史，并替换成功下载的已收盘日线。未下载到的历史会保留。确定继续？',
     )
   ) {
     return
   }
   syncLoading.value = true
-  syncLabel.value = '正在删除并重下全部历史…'
+  syncLabel.value = '正在重下全部历史…'
   message.value = ''
   try {
     const job = await createOnlineRefresh({
@@ -435,11 +442,11 @@ async function refreshOnlineData(): Promise<void> {
     await loadStoreStatus()
     await loadInstruments()
     const result = marketJob.value?.result
-    if (result) {
-      const empty = result.empty_after_refresh ?? []
-      message.value = empty.length
-        ? `重刷完成：删除 ${result.deleted_bars ?? 0} 根、重写 ${result.written_bars ?? 0} 根；${empty.length} 只标的重下后仍无数据：${empty.join('、')}`
-        : `重刷完成：删除 ${result.deleted_bars ?? 0} 根、重写 ${result.written_bars ?? 0} 根。`
+    if (marketJob.value?.status === 'cancelled') {
+      message.value = '行情重刷已取消，库中已有行情仍可查看。'
+    } else if (result) {
+      const errors = result.errors ?? 0
+      message.value = `重刷完成，写入 ${result.written_bars ?? 0} 根日线。${errors ? `下载失败 ${errors} 个，未下载到的历史已保留。` : ''}`
     }
   } catch (error) {
     message.value = apiMessage(error)
@@ -658,7 +665,7 @@ async function loadInstruments(): Promise<void> {
   if (pageUnmounted) return
   const requestId = ++instrumentsRequestId
   loading.value = true
-  message.value = ''
+  listError.value = ''
   try {
     const response = await fetchLocalInstruments({
       market: form.market,
@@ -666,39 +673,46 @@ async function loadInstruments(): Promise<void> {
       page: form.page,
       page_size: form.pageSize,
     })
-    if (requestId !== instrumentsRequestId) return
+    if (pageUnmounted || requestId !== instrumentsRequestId) return
+    if (form.page > Math.max(1, response.meta.pages) && response.items.length === 0) {
+      form.page = Math.max(1, response.meta.pages)
+      await loadInstruments()
+      return
+    }
     instruments.value = response.items
     listMeta.value = response.meta
-    catalogLoaded.value = true
     const current = selected.value && response.items.find(
       (item) => item.market === selected.value?.market && item.code === selected.value?.code,
     )
     const dataBearing = response.items.find((item) => item.bars > 0 && !item.error)
+    if (!current) showFullChart.value = false
     selected.value = current && current.bars > 0
       ? current
       : dataBearing ?? current ?? response.items[0] ?? null
-    if (selected.value?.bars > 0 && !selected.value.error) await loadChart(selected.value)
-    else chart.value = null
+    void loadChart(selected.value)
   } catch (error) {
-    if (requestId !== instrumentsRequestId) return
+    if (pageUnmounted || requestId !== instrumentsRequestId) return
     instruments.value = []
     listMeta.value = null
     selected.value = null
-    chart.value = null
-    message.value = apiMessage(error)
+    void loadChart(null)
+    listError.value = apiMessage(error)
   } finally {
     if (requestId === instrumentsRequestId) loading.value = false
   }
 }
 
-// 页面级持续刷新：数据目录状态每 5 秒、活动任务每 1 秒。
+// 页面级持续刷新：数据仓库每 15 秒，活动任务按空闲和运行状态调整查询间隔。
 // 同步进行中（syncLoading）时让路：那段时间 waitForJob 已经在盯任务状态，
 // 再并发拉一遍 store 状态只会互相踩。组件卸载时 useBackgroundPoll 自停。
 useBackgroundPoll(
   () => (syncLoading.value ? Promise.resolve() : loadStoreStatus()),
   { intervalMs: MARKET_STATUS_POLL_INTERVAL_MS },
 )
-useBackgroundPoll(() => loadActiveMarketJobs(), { intervalMs: ACTIVE_JOB_POLL_INTERVAL_MS })
+useBackgroundPoll(() => loadActiveMarketJobs(), {
+  intervalMs: () => syncLoading.value ? ACTIVE_JOB_POLL_INTERVAL_MS : IDLE_JOB_POLL_INTERVAL_MS,
+  shouldRun: () => !trackingMarketJob,
+})
 
 // 图表与目录都按"最后一次请求才生效"应用响应：连点两只票时，先发的请求可能后到，
 // 选中的是 A、图上画的却是 B（StrategyPoolPage 的 canApply 是同一个口径）。
@@ -707,13 +721,16 @@ let instrumentsRequestId = 0
 
 async function loadChart(instrument = selected.value): Promise<void> {
   const requestId = ++chartRequestId
-  if (!instrument) {
-    chart.value = null
+  chartError.value = ''
+  chart.value = null
+  if (!instrument || instrument.error || !instrument.bars) {
+    chartLoading.value = false
+    chartError.value = instrument?.error ?? ''
     return
   }
-  if (instrument.error) {
-    chart.value = null
-    message.value = instrument.error
+  if (form.startDate && form.endDate && form.startDate > form.endDate) {
+    chartLoading.value = false
+    chartError.value = '开始日期不能晚于结束日期。'
     return
   }
   chartLoading.value = true
@@ -724,28 +741,37 @@ async function loadChart(instrument = selected.value): Promise<void> {
       period: period.value,
       start_date: form.startDate || undefined,
       end_date: form.endDate || undefined,
+      ...(period.value === 'daily' && !form.startDate && !form.endDate && !showFullChart.value
+        ? { limit: INITIAL_DAILY_CANDLES } : {}),
     })
-    if (requestId !== chartRequestId) return
+    if (pageUnmounted || requestId !== chartRequestId) return
     chart.value = next
-    message.value = ''
   } catch (error) {
-    if (requestId !== chartRequestId) return
-    chart.value = null
-    message.value = apiMessage(error)
+    if (pageUnmounted || requestId !== chartRequestId) return
+    chartError.value = apiMessage(error)
   } finally {
     if (requestId === chartRequestId) chartLoading.value = false
   }
 }
 
 async function selectInstrument(instrument: LocalInstrument): Promise<void> {
+  if (selected.value?.market !== instrument.market || selected.value.code !== instrument.code) {
+    showFullChart.value = false
+  }
   selected.value = instrument
   await loadChart(instrument)
 }
 
 async function setPeriod(next: MarketChartPeriod): Promise<void> {
   if (period.value === next) return
+  showFullChart.value = false
   period.value = next
   await loadChart()
+}
+
+function loadFullChart(): void {
+  showFullChart.value = true
+  void loadChart()
 }
 
 function toggleMa(key: string): void {
@@ -764,12 +790,10 @@ function formatPrice(value: number | null): string {
   return formatNumber(value)
 }
 
-onMounted(async () => {
-  await loadActiveMarketJobs()
-  if (pageUnmounted) return
-  await loadStoreStatus()
-  if (pageUnmounted) return
-  if (!marketJob.value) await loadInstruments()
+onMounted(() => {
+  void loadInstruments()
+  void loadActiveMarketJobs()
+  void loadStoreStatus()
 })
 
 function instrumentLabel(type: LocalInstrument['instrument_type']): string {
@@ -820,11 +844,11 @@ function instrumentLabel(type: LocalInstrument['instrument_type']): string {
             <div class="scope-options"><span>证券类型</span><label v-for="option in INSTRUMENT_TYPE_OPTIONS" :key="option.key"><input type="checkbox" :data-testid="`market-sync-type-${option.key}`" :checked="form.syncInstrumentTypes.includes(option.key)" @change="toggleInstrumentType(option.key)">{{ option.label }}</label></div>
             <div class="scope-options"><span>板块</span><label v-for="option in BOARD_OPTIONS" :key="option.key"><input type="checkbox" :data-testid="`market-sync-board-${option.key}`" :checked="form.syncBoards.includes(option.key)" @change="toggleBoard(option.key)">{{ option.label }}</label></div>
             <div class="scope-options" data-testid="market-sync-force-row"><span>重复下载</span><label><input id="market-sync-force" v-model="form.syncForce" data-testid="market-sync-force" type="checkbox" :disabled="syncLoading">强制重新下载本交易日</label></div>
-            <small class="scope-helper" data-testid="market-sync-helper">板块未勾选表示不限制；类型和板块同时选择时取交集。在线同步下载不复权日线（raw）；除权跳空由指标计算时按分红送转事件校正，成交价始终是真实价。<b>同步行情</b>按每只标的自己的覆盖决定拉哪段：库里没有这只标的就从 2015-01-01 全量下载；已有行情就补到最新交易日，并把它最近 10 天一起重下用作对照——逐值比过没变就不写库，也不会因此重算指标，只有上游改写了近期数据才会覆盖。已经拉到本交易日收盘的那几只当天不再问一次；同一范围在同一个交易日里第二次点「同步行情」会直接回「本地已覆盖 X 收盘，无需下载」，什么都不下载（要重下就勾「强制重新下载」，怀疑上游改写了近期数据时也用它）。<b>删除并重下全部历史</b>先删掉所选范围内标的的全部日线再整段重下，只有它能修正已经写歪的中间那段，耗时最久。</small>
+            <small class="scope-helper" data-testid="market-sync-helper">板块未勾选表示不限制；类型和板块同时选择时取交集。在线同步下载不复权日线（raw）；除权跳空由指标计算时按分红送转事件校正，成交价始终是真实价。<b>同步行情</b>按每只标的自己的覆盖决定拉哪段：库里没有这只标的就从 2015-01-01 全量下载；已有行情就补到最新交易日，并把它最近 10 天一起重下用作对照——逐值比过没变就不写库，也不会因此重算指标，只有上游改写了近期数据才会覆盖。已经拉到本交易日收盘的那几只当天不再问一次；同一范围在同一个交易日里第二次点「同步行情」会直接回「本地已覆盖 X 收盘，无需下载」，什么都不下载（要重下就勾「强制重新下载」，怀疑上游改写了近期数据时也用它）。<b>重下全部历史</b>整段下载并替换成功取得的已收盘日线，保留未下载到的历史，可用于修正已有区间。</small>
           </div>
           <div class="market-sync-actions">
             <button class="primary-button" data-testid="market-sync-online" type="button" :disabled="syncLoading" @click="syncOnlineData">同步行情</button>
-            <button class="secondary-button" data-testid="market-online-refresh" type="button" :disabled="syncLoading" @click="refreshOnlineData">{{ syncLoading ? '重下中…' : '删除并重下全部历史' }}</button>
+            <button class="secondary-button" data-testid="market-online-refresh" type="button" :disabled="syncLoading" @click="refreshOnlineData">{{ syncLoading ? '重下中…' : '重下全部历史' }}</button>
             <button class="secondary-button" data-testid="market-cap-backfill" type="button" :disabled="syncLoading" @click="syncMarketCapHistory">补全历史市值</button>
           </div>
           <div v-if="marketJob" class="sync-progress" data-testid="market-data-progress">
@@ -929,12 +953,12 @@ function instrumentLabel(type: LocalInstrument['instrument_type']): string {
           <form class="market-filter-form" @submit.prevent="form.page = 1; loadInstruments()">
             <div class="compact-fields">
               <div><label for="market-scope">市场</label><select id="market-scope" v-model="form.market" data-testid="market-scope"><option value="all">沪深全部品种</option><option value="SH">仅上海</option><option value="SZ">仅深圳</option></select></div>
-              <div><label for="market-keyword">搜索代码</label><input id="market-keyword" v-model="form.keyword" data-testid="market-keyword" type="search" placeholder="例如 600000"></div>
+              <div><label for="market-keyword">搜索标的</label><input id="market-keyword" v-model="form.keyword" data-testid="market-keyword" type="search" placeholder="代码或名称"></div>
             </div>
             <button class="secondary-button" data-testid="market-refresh" type="submit" :disabled="loading">{{ loading ? '读取中…' : '刷新本地列表' }}</button>
           </form>
 
-          <div v-if="!instruments.length" class="inline-empty" data-testid="market-instruments-empty">{{ loading ? '正在读取本地行情…' : '数据库中暂无行情，请先在上方同步在线数据。' }}</div>
+          <div v-if="!instruments.length" class="inline-empty" data-testid="market-instruments-empty">{{ loading ? '正在读取本地行情…' : listError || (form.keyword.trim() || form.market !== 'all' ? '没有符合条件的标的。' : '数据库中暂无行情，请先在上方同步在线数据。') }}</div>
           <div v-else class="local-instrument-list">
             <button v-for="instrument in instruments" :key="`${instrument.market}-${instrument.code}`" class="local-instrument" :class="{ selected: selected?.market === instrument.market && selected?.code === instrument.code }" :data-testid="`instrument-${instrument.market}-${instrument.code}`" type="button" @click="selectInstrument(instrument)">
               <span class="instrument-topline"><span class="instrument-identity"><strong>{{ instrument.code }}</strong><span class="instrument-name">{{ instrument.name || '—' }}</span></span><span class="market-pill" :class="instrument.market.toLowerCase()">{{ instrument.market }}</span></span>
@@ -955,7 +979,8 @@ function instrumentLabel(type: LocalInstrument['instrument_type']): string {
             <div class="indicator-switches"><span>显示：</span><label v-for="option in MA_OPTIONS" :key="option.key"><input :data-testid="`toggle-${option.key}`" type="checkbox" :checked="maKeys.includes(option.key)" @change="toggleMa(option.key)">{{ option.label }}</label><label><input v-model="showRsi" data-testid="toggle-rsi" type="checkbox">RSI14</label><label><input v-model="showMacd" data-testid="toggle-macd" type="checkbox">MACD</label></div>
             <div v-if="chartLoading" class="chart-loading" data-testid="market-chart-loading">正在生成图表…</div>
             <MarketCandlestickChart v-else-if="chart" :candles="chart.candles" :ma-keys="maKeys" :formula-panels="chart.formula_panels ?? []" :period="period" :show-macd="showMacd" :show-rsi="showRsi" />
-            <div v-else class="market-chart-empty" data-testid="market-chart-empty">暂无该品种在所选区间内的行情数据。</div>
+            <div v-else class="market-chart-empty" data-testid="market-chart-empty">{{ chartError || '暂无该品种在所选区间内的行情数据。' }}</div>
+            <button v-if="chartHasMore" type="button" class="text-button" data-testid="market-chart-full-history" @click="loadFullChart">加载全部日线</button>
             <div v-if="chart" class="chart-data-summary" data-testid="market-chart-summary"><span>本地日线 {{ chart.total_daily_bars }} 根</span><span>当前 {{ chart.bars }} 根{{ period === 'daily' ? '日' : period === 'monthly' ? '月' : '年' }}线</span><span>可用区间 {{ chart.available_data_start }} → {{ chart.available_data_end }}</span></div>
           </template>
           <div v-else class="market-chart-empty" data-testid="market-chart-empty">请选择品种生成 K 线图。</div>

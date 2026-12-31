@@ -194,6 +194,8 @@ class MarketDataSync(_MarketDataSyncStagedMixin):
                 detail_callback=detail_callback,
                 abort_check=abort_check,
             )
+        if config.replace_history:
+            raise OnlineProviderError("行情重刷需要支持暂存合并的在线数据源。")
         return self._sync_direct(
             plans,
             config=config,

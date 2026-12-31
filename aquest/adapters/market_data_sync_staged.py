@@ -313,9 +313,18 @@ class _MarketDataSyncStagedMixin:
         # 一轮全市场同步要下载几十个目录页、五千多只票，重下一遍是几小时；
         # 分片留在磁盘上，24 小时内还能重新合并（cleanup_stale_staging 兜底）。
         ctx.retain_stage_on_failure[0] = True
+        replace_history = any(config.replace_history for _, config, _ in ctx.plans)
+
+        def report_merge_progress(done: int, total: int) -> None:
+            if ctx.abort_check is not None and ctx.abort_check():
+                raise MarketDataCancelledError("行情同步已取消")
+            if ctx.progress_callback is not None:
+                ctx.progress_callback(done, total)
+
         merge_report = self._store.merge_online_stages(
             sorted(stage_paths),
-            progress=ctx.progress_callback,
+            progress=report_merge_progress if replace_history else ctx.progress_callback,
+            **({"replace_history": True} if replace_history else {}),
         )
         ctx.retain_stage_on_failure[0] = False
         merged_rows = merge_report.merged_rows

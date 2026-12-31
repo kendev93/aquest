@@ -1,15 +1,11 @@
-"""全量重刷（先删后下）的接口测试。
-
-常规同步只补最新一段、全量补齐只补已有区间之外的缺口，中间写歪的那段两个入口
-都覆盖不到——尤其是历史上通过本地写入的行。重刷的价值就在"删干净再整段下"，
-所以断言都钉在**删除确实发生了、并且删掉的位置能被在线行重新写上**。
-"""
+"""接口回归测试，验证全历史重刷在暂存后替换对应日线。"""
 
 from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from time import monotonic
 
 import pandas as pd
@@ -17,6 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from aquest.adapters.market_sync import MarketSyncConfig
+from aquest.market_data.staging import CsvStageWriter, StageTarget
 from aquest.market_data.store import MarketDataStore
 from aquest.web.app import create_app
 
@@ -63,7 +60,7 @@ class _FakePrecomputeService:
 
 
 class _FakeSyncService:
-    """代替在线通道：把 ``redownload`` 里的日线当成"刚拉下来的全历史"写回库里。"""
+    """用本地暂存分片代替在线下载。"""
 
     def __init__(self, store: MarketDataStore, redownload: dict[str, list[float]]) -> None:
         self._store = store
@@ -86,14 +83,36 @@ class _FakeSyncService:
             (ref.market, ref.code): (ref.first_date, ref.last_date)
             for ref in self._store.list_instruments(include_missing=True)
         }
-        written = 0
-        for market, code in (("SH", "600000"), ("SZ", "000001")):
-            closes = self._redownload.get(code)
-            if closes is None:
-                continue
-            if config.universe not in {"all", market.lower()}:
-                continue
-            written += self._store.upsert_online_bars(_frame(market, code, closes))[0]
+        with TemporaryDirectory() as stage_dir:
+            path = Path(stage_dir) / "refresh.csv"
+            with CsvStageWriter(str(path)) as writer:
+                for market, code in (("SH", "600000"), ("SZ", "000001")):
+                    closes = self._redownload.get(code)
+                    if closes is None or config.universe not in {"all", market.lower()}:
+                        continue
+                    writer.write_target(
+                        StageTarget(
+                            provider="eastmoney",
+                            market=market,
+                            code=code,
+                            instrument_type="stock",
+                            board="main",
+                            name=None,
+                            requested_ranges=(),
+                            existing_first_date=None,
+                            existing_last_date=None,
+                            existing_bar_count=0,
+                            existing_latest_rows=(),
+                        ),
+                        _frame(market, code, closes),
+                    )
+            written = (
+                self._store.merge_online_stages(
+                    [path], replace_history=config.replace_history
+                ).merged_rows
+                if path.stat().st_size
+                else 0
+            )
         return {
             "source": "online",
             "processed": len(self._redownload),
@@ -133,9 +152,7 @@ def _wait(client: TestClient, job_id: str) -> dict[str, object]:
     raise AssertionError("行情任务没有在超时前结束")
 
 
-def test_refresh_deletes_stored_bars_before_redownloading(tmp_path: Path) -> None:
-    """重刷的核心：历史本地写入的行被清掉，原来被它们压住的位置能重新写进在线行。"""
-
+def test_refresh_replaces_downloaded_bars_and_keeps_missing_days(tmp_path: Path) -> None:
     with _client(tmp_path, {"600000": [20.0, 21.0]}) as (client, service):
         store = client.app.state.market_data_store
         store.replace_local_bars(
@@ -154,19 +171,13 @@ def test_refresh_deletes_stored_bars_before_redownloading(tmp_path: Path) -> Non
         assert created.status_code == 202
         state = _wait(client, created.json()["data"]["job_id"])
 
-        result = state["result"]
-        assert result["deleted_bars"] == 5
-        assert result["written_bars"] == 2
-        # 3000 只票里最容易被忽略的一条：删完必须能重新写上，否则只是把数据清空。
+        assert state["result"]["written_bars"] == 2
         bars = store.read_bars("SH", "600000")
-        assert list(bars["close"]) == [20.0, 21.0]
-        assert list(bars["source"]) == ["online", "online"]
-        # 重刷永远按全历史拉，不然删掉的那段补不回来。
-        assert service.configs and service.configs[0].full_history is True
-        # 光删 daily_bars 不够：在线同步靠 instruments 的 first_date/last_date 判断
-        # "这段是不是已经有了"。留着旧区间，它就会只补首尾两段，被删掉的中间段
-        # 永远回不来。
-        assert service.coverage_at_sync[("SH", "600000")] == (None, None)
+        assert list(bars["close"]) == [20.0, 21.0, 12.0]
+        assert list(bars["source"]) == ["online", "online", "local"]
+        assert service.configs[0].full_history is True
+        assert service.configs[0].replace_history is True
+        assert all(service.coverage_at_sync[("SH", "600000")])
 
 
 def test_refresh_keeps_instruments_outside_the_selected_market(tmp_path: Path) -> None:
@@ -177,7 +188,7 @@ def test_refresh_keeps_instruments_outside_the_selected_market(tmp_path: Path) -
         store.replace_local_bars(
             "SH", "600000", "stock", _frame("SH", "600000", [10.0, 11.0]), price_basis="raw"
         )
-        store.upsert_online_bars(_frame("SZ", "000001", [30.0, 31.0]))
+        store.upsert_online_bars(_frame("SZ", "600000", [30.0, 31.0]).assign(board="main"))
 
         created = client.post(
             "/api/v1/market-data/refresh",
@@ -185,21 +196,14 @@ def test_refresh_keeps_instruments_outside_the_selected_market(tmp_path: Path) -
         )
         state = _wait(client, created.json()["data"]["job_id"])
 
-        assert state["result"]["deleted_bars"] == 2
-        assert list(store.read_bars("SZ", "000001")["close"]) == [30.0, 31.0]
+        assert state["result"]["written_bars"] == 2
+        assert list(store.read_bars("SZ", "600000")["close"]) == [30.0, 31.0]
         assert list(store.read_bars("SH", "600000")["close"]) == [20.0, 21.0]
 
 
 def test_refresh_recovers_when_a_previous_run_deleted_without_recovering(
     tmp_path: Path,
 ) -> None:
-    """上一次重刷把数据删了却没补回来时，这次必须仍能整段重下。
-
-    旧版本只删 ``daily_bars``、不动 ``instruments`` 的覆盖区间，于是库里是这样：
-    列表上还写着"6398 根"，K 线却是空的（``last_close`` 直接是 None）。重刷在
-    这种库上删除会命中 0 行，所以"删了才重算覆盖"不够——覆盖必须无条件归零。
-    """
-
     with _client(tmp_path, {"600000": [20.0, 21.0]}) as (client, service):
         store = client.app.state.market_data_store
         store.replace_local_bars(
@@ -215,14 +219,12 @@ def test_refresh_recovers_when_a_previous_run_deleted_without_recovering(
         )
         state = _wait(client, created.json()["data"]["job_id"])
 
-        assert state["result"]["deleted_bars"] == 0
-        assert service.coverage_at_sync[("SH", "600000")] == (None, None)
+        assert state["result"]["written_bars"] == 2
+        assert all(service.coverage_at_sync[("SH", "600000")])
         assert list(store.read_bars("SH", "600000")["close"]) == [20.0, 21.0]
 
 
-def test_refresh_names_instruments_that_stayed_empty(tmp_path: Path) -> None:
-    """删了却没下回来的标的必须被点名，否则用户只看到总数少了、不知道少了谁。"""
-
+def test_refresh_preserves_history_when_online_returns_no_data(tmp_path: Path) -> None:
     with _client(tmp_path, {}) as (client, _service):
         store = client.app.state.market_data_store
         store.replace_local_bars(
@@ -235,9 +237,8 @@ def test_refresh_names_instruments_that_stayed_empty(tmp_path: Path) -> None:
         )
         state = _wait(client, created.json()["data"]["job_id"])
 
-        result = state["result"]
-        assert result["refreshed_instruments"] == 1
-        assert result["empty_after_refresh"] == ["600000"]
+        assert state["result"]["written_bars"] == 0
+        assert list(store.read_bars("SH", "600000")["close"]) == [10.0, 11.0]
 
 
 def test_refresh_requires_explicit_confirmation(tmp_path: Path) -> None:

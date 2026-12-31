@@ -6,6 +6,7 @@ import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date
+from functools import lru_cache
 from numbers import Real
 from pathlib import Path
 from typing import Literal, Protocol, cast
@@ -125,6 +126,7 @@ class LocalMarketDataService:
         store: MarketDataStore | None = None,
     ) -> None:
         self._adapter = adapter or StoreMarketDataAdapter(store or MarketDataStore())
+        self._cached_chart_history = lru_cache(maxsize=32)(self._chart_history)
 
     def list_instruments(
         self,
@@ -139,21 +141,27 @@ class LocalMarketDataService:
         if not 1 <= page_size <= 200:
             raise ValueError("每页数量必须在 1 到 200 之间")
 
-        universe = "all" if market == "all" else market.lower()
-        refs = self._adapter.list_stock_refs("", universe)
-        query = keyword.strip().casefold()
-        filtered = [
-            ref
-            for ref in sorted(refs, key=_instrument_sort_key)
-            if not query
-            or query in ref.code.casefold()
-            or query in ref.market.casefold()
-            or query in str(getattr(ref, "instrument_type", "")).casefold()
-            or query in str(getattr(ref, "name", "") or "").casefold()
-        ]
-        total = len(filtered)
         start = (page - 1) * page_size
-        selected = filtered[start : start + page_size]
+        if isinstance(self._adapter, StoreMarketDataAdapter):
+            selected, total = self._adapter.page_stock_refs(
+                market=market, keyword=keyword, offset=start, limit=page_size
+            )
+        else:
+            universe = "all" if market == "all" else market.lower()
+            query = keyword.strip().casefold()
+            filtered = [
+                ref
+                for ref in sorted(
+                    self._adapter.list_stock_refs("", universe), key=_instrument_sort_key
+                )
+                if not query
+                or any(
+                    query in value.casefold()
+                    for value in (ref.code, ref.market, ref.instrument_type, ref.name or "")
+                )
+            ]
+            total = len(filtered)
+            selected = filtered[start : start + page_size]
         items = tuple(self._summarize_instrument(ref) for ref in selected)
         pages = math.ceil(total / page_size) if total else 0
         return LocalInstrumentPage(
@@ -173,26 +181,39 @@ class LocalMarketDataService:
         start_date: date | None = None,
         end_date: date | None = None,
         formula_ids: tuple[str, ...] = (),
+        limit: int | None = None,
     ) -> LocalMarketChart:
         ref = self._adapter.stock_ref("", market, code)
-        daily = _normalise_frame(self._adapter.read_stock(ref))
-        if daily.empty:
-            raise ValueError(f"{market} {code} 没有可用日线数据")
+        if start_date is not None and end_date is not None and start_date > end_date:
+            raise ValueError("开始日期不能晚于结束日期")
+        revision = (
+            self._adapter.stock_data_revision(ref)
+            if isinstance(self._adapter, StoreMarketDataAdapter)
+            else None
+        )
+        # 月/年线截止到指定日期，允许显示截至当天的未结束周期。
+        cutoff = end_date if period != "daily" else None
+        daily, enriched = (
+            self._cached_chart_history(ref, period, cutoff, revision)
+            if revision is not None
+            else self._chart_history(ref, period, cutoff, None)
+        )
 
         available_start = _date_text(daily["date"].iloc[0])
         available_end = _date_text(daily["date"].iloc[-1])
-        enriched = _add_indicators(_aggregate(daily, period))
         visible = _filter_dates(enriched, start_date=start_date, end_date=end_date)
         if visible.empty:
             raise ValueError("指定日期范围内没有可用行情数据")
 
+        if limit is not None:
+            visible = visible.tail(limit)
         records = cast(list[dict[str, object]], visible.to_dict(orient="records"))
         candles = tuple(_candle(record) for record in records)
         formula_panels = (
             _formula_panels(
                 daily,
                 formula_ids,
-                start_date=start_date,
+                start_date=pd.Timestamp(visible["date"].iloc[0]).date(),
                 end_date=end_date,
             )
             if period == "daily" and formula_ids
@@ -211,6 +232,17 @@ class LocalMarketDataService:
             candles=candles,
             formula_panels=formula_panels,
         )
+
+    def _chart_history(
+        self, ref: StockRef, period: ChartPeriod, cutoff: date | None, _revision: str | None
+    ) -> tuple[pd.DataFrame, pd.DataFrame]:
+        daily = _normalise_frame(self._adapter.read_stock(ref))
+        if daily.empty:
+            raise ValueError(f"{ref.market} {ref.code} 没有可用日线数据")
+        source = daily if cutoff is None else daily.loc[daily["date"] <= pd.Timestamp(cutoff)]
+        if source.empty:
+            raise ValueError("指定日期范围内没有可用行情数据")
+        return daily, _add_indicators(_aggregate(source, period))
 
     def _summarize_instrument(self, ref: StockRef) -> LocalInstrument:
         if ref.bar_count is not None:

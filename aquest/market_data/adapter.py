@@ -12,7 +12,7 @@ from typing import NamedTuple, Protocol
 import pandas as pd
 
 from .adjustment import CorporateAction
-from .models import InstrumentBoard, InstrumentType, MarketCode, StockRef
+from .models import InstrumentBoard, InstrumentRef, InstrumentType, MarketCode, StockRef
 from .store import MarketDataStore
 from .store_corporate_actions import corporate_actions_from_frame
 
@@ -107,10 +107,9 @@ class StoreMarketDataAdapter:
 
     def stock_ref(self, vipdoc_path: str | Path, market: MarketCode, code: str) -> StockRef:
         normalized_code = code.strip()
-        refs = self.list_stock_refs(vipdoc_path, market.lower())
-        for ref in refs:
-            if ref.code == normalized_code:
-                return ref
+        ref = self._store.find_instrument(market, normalized_code)
+        if ref is not None:
+            return self._stock_ref(ref, Path(vipdoc_path).expanduser())
         raise ValueError(f"找不到已导入的行情: {market} {normalized_code}")
 
     def list_stock_refs(
@@ -135,19 +134,7 @@ class StoreMarketDataAdapter:
             raise ValueError(f"不支持的扫描范围: {universe}")
         market = None if universe == "all" else universe.upper()
         return [
-            StockRef(
-                market=ref.market,
-                code=ref.code,
-                name=ref.name,
-                path=ref.source_path or source_path,
-                instrument_type=ref.instrument_type,
-                board=ref.board,
-                provider=ref.provider,
-                bar_count=ref.bar_count,
-                first_date=ref.first_date,
-                last_date=ref.last_date,
-                last_close=ref.last_close,
-            )
+            self._stock_ref(ref, source_path)
             # 只导入了目录、没有 K 线的标的（在线同步偶尔留下空壳）既不能回测
             # 也不能排序。把它们留在候选池里，全市场任务会为每一只做一次注定落空的
             # 读库和指标查询——导入一次就可能让候选数从五千涨到一万七，回测随之超时。
@@ -158,6 +145,33 @@ class StoreMarketDataAdapter:
             )
             if (ref.bar_count or 0) > 0
         ]
+
+    def page_stock_refs(
+        self, *, market: str, keyword: str, offset: int, limit: int
+    ) -> tuple[list[StockRef], int]:
+        refs, total = self._store.page_instruments(
+            market=market, keyword=keyword, offset=offset, limit=limit
+        )
+        return [self._stock_ref(ref, Path()) for ref in refs], total
+
+    @staticmethod
+    def _stock_ref(ref: InstrumentRef, source_path: Path) -> StockRef:
+        return StockRef(
+            market=ref.market,
+            code=ref.code,
+            name=ref.name,
+            path=ref.source_path or source_path,
+            instrument_type=ref.instrument_type,
+            board=ref.board,
+            provider=ref.provider,
+            bar_count=ref.bar_count,
+            first_date=ref.first_date,
+            last_date=ref.last_date,
+            last_close=ref.last_close,
+        )
+
+    def stock_data_revision(self, ref: StockRef) -> str | None:
+        return self._store.data_revision(ref.market, ref.code)
 
     def read_corporate_actions(self, ref: StockRef) -> tuple[CorporateAction, ...]:
         """单标的的分红送转事件，指标复权时用。"""

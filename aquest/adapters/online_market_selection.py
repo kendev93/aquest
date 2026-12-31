@@ -74,6 +74,9 @@ def _requested_ranges(
 ) -> list[tuple[date, date]]:
     """Build only the date ranges that are absent from the local store."""
 
+    if config.replace_history:
+        return [(_FULL_HISTORY_START, end_date)]
+
     if not config.full_history:
         latest_date = _latest_date(existing.latest)
         if latest_date is None:

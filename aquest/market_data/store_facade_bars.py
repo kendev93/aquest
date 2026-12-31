@@ -110,8 +110,11 @@ class _MarketDataStoreBarsMixin:
         stage_paths: Sequence[str | Path],
         *,
         progress: Callable[[int, int], None] | None = None,
+        replace_history: bool = False,
     ) -> StageMergeReport:
-        return self._bars.merge_online_stages(stage_paths, progress=progress)
+        return self._bars.merge_online_stages(
+            stage_paths, progress=progress, replace_history=replace_history
+        )
 
     def read_bars(
         self,
@@ -380,3 +383,13 @@ class _MarketDataStoreBarsMixin:
             instrument_types=instrument_types,
             boards=boards,
         )
+
+    def page_instruments(
+        self, *, market: str, keyword: str, offset: int, limit: int
+    ) -> tuple[list[InstrumentRef], int]:
+        return self._bars.page_instruments(
+            market=market, keyword=keyword, offset=offset, limit=limit
+        )
+
+    def find_instrument(self, market: str, code: str) -> InstrumentRef | None:
+        return self._bars.find_instrument(market, code)

@@ -9,6 +9,7 @@ import pytest
 
 from aquest.market_data.models import StockRef
 from aquest.market_data.service import LocalMarketDataService
+from aquest.market_data.store import MarketDataStore
 
 
 def market_frame(offset: float = 0.0) -> pd.DataFrame:
@@ -170,6 +171,18 @@ def test_builds_daily_monthly_and_yearly_chart_data_with_indicators() -> None:
     assert yearly.candles[-1]["ma"]["ma5"] is not None
 
 
+def test_chart_cutoff_and_limit_preserve_history_for_indicator_warmup() -> None:
+    service = LocalMarketDataService(FakeMarketDataAdapter())
+    daily = service.get_chart("SH", "600000", limit=3)
+    complete = service.get_chart("SH", "600000")
+    assert daily.candles == complete.candles[-3:]
+    assert daily.total_daily_bars == complete.total_daily_bars
+
+    monthly = service.get_chart("SH", "600000", period="monthly", end_date=date(2024, 3, 12))
+    assert monthly.candles[-1]["date"] == "2024-03-12"
+    assert monthly.candles[-1]["ma"]["ma5"] is not None
+
+
 def test_builds_requested_formula_indicator_panels_from_full_daily_history() -> None:
     service = LocalMarketDataService(FakeMarketDataAdapter())
 
@@ -198,3 +211,31 @@ def test_rejects_unknown_or_empty_local_instrument() -> None:
 
     with pytest.raises(ValueError, match="找不到本地行情"):
         service.get_chart("SH", "601999")
+
+
+def test_postgres_page_search_and_chart_revision(tmp_path: Path) -> None:
+    store = MarketDataStore(tmp_path / "local-market")
+    store.replace_local_bars(
+        "SH", "600000", "stock", market_frame().assign(bar_status="completed"), name="浦发银行"
+    )
+    store.replace_local_bars(
+        "SZ", "000001", "stock", market_frame(2).assign(bar_status="completed"), name="平安银行"
+    )
+    service = LocalMarketDataService(store=store)
+
+    page = service.list_instruments(keyword="银行", page=2, page_size=1)
+    assert page.total == 2
+    assert [(item.market, item.code, item.last_close) for item in page.items] == [
+        ("SZ", "000001", 42.0)
+    ]
+    assert service.list_instruments(market="SH", keyword="浦发").total == 1
+    assert service.list_instruments(keyword="%").total == 0
+    assert service.list_instruments(keyword="银行", page=3, page_size=1).total == 2
+
+    initial = service.get_chart("SH", "600000", limit=1)
+    assert initial.candles[0]["close"] == 40.0
+    store.replace_local_bars(
+        "SH", "600000", "stock", market_frame(5).assign(bar_status="completed"), name="浦发银行"
+    )
+    updated = service.get_chart("SH", "600000", limit=1)
+    assert updated.candles[0]["close"] == 45.0

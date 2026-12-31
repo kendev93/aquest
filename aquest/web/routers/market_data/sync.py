@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
@@ -66,11 +67,6 @@ from .precompute import submit_precompute_job
 router = APIRouter(tags=["market-data"])
 logger = logging.getLogger(__name__)
 
-#: 重刷要删掉两种写入来源：历史通过本地写入的行不会被 online 覆盖，必须一并清理。
-_BAR_SOURCES = ("online", "local")
-#: 结果里只点名前几只"删了没补回来"的标的，全列会淹掉整份报告。
-_EMPTY_REPORT_LIMIT = 20
-
 
 @router.post("/sync-online", status_code=status.HTTP_202_ACCEPTED)
 def create_online_sync_job(payload: MarketSyncRequest, request: Request) -> JSONResponse:
@@ -101,7 +97,7 @@ def create_full_refresh_job(payload: MarketRefreshRequest, request: Request) -> 
     """Re-download the selected scope from scratch.
 
     常规同步只补最新一段，全量补齐只补已有区间**之外**的缺口——中间那段写歪了
-    两个入口都覆盖不到。这里先把范围内标的的日线删干净，再整段重新下载。
+    两个入口都覆盖不到。这里整段下载，再提交已下载的完整日线。
     """
 
     return _create_sync_job(
@@ -272,7 +268,7 @@ def _create_sync_job(
     def abort_check() -> bool:
         return bool(job_id_holder[0]) and runner.is_cancel_requested(job_id_holder[0])
 
-    config = _sync_config(payload, prefer_store_targets=False)
+    config = replace(_sync_config(payload, prefer_store_targets=False), replace_history=reset)
     # 全量回填与重刷是显式要求「把这段整个下回来」，force 是用户自己绕过闸门，都不拦。
     if not reset and not payload.full_history and not payload.force:
         already_covered = _already_covered_session(request, config)
@@ -290,30 +286,10 @@ def _create_sync_job(
             return JSONResponse(status_code=200, content={"data": already_covered})
 
     def run_sync(progress: ProgressReporter) -> dict[str, object]:
-        reset_codes: tuple[str, ...] = ()
-        deleted_bars = 0
-        if reset:
-            try:
-                reset_codes, deleted_bars = _reset_scope(request, payload)
-            except (MarketDataStoreError, OSError, RuntimeError) as exc:
-                raise TaskUserError(_storage_error_message(exc)) from exc
-            if abort_check():
-                raise TaskCancelledError("行情全量重刷已取消，已删除的历史请重新同步补回。")
         result = _run_sync_call(request, config, progress, abort_check)
         result = _queue_precompute_after_sync(request, payload, result)
         # 基准只是模拟盘的对比参考：拉不到就只记一笔，不让整次同步失败。
-        result = {**result, "benchmark": _refresh_benchmark(request)}
-        if not reset:
-            return result
-        # 重刷是"删了再下"，删掉却没补回来的标的必须单独点名，否则用户只会看到
-        # 总数对不上，不知道哪几只票变空了。
-        empty = _empty_after_refresh(request, reset_codes)
-        return {
-            **result,
-            "deleted_bars": deleted_bars,
-            "refreshed_instruments": len(reset_codes),
-            "empty_after_refresh": empty,
-        }
+        return {**result, "benchmark": _refresh_benchmark(request)}
 
     try:
         job_id = runner.submit_callable(
@@ -363,48 +339,6 @@ def _submit_benchmark_refresh(request: Request, *, session: date) -> str | None:
 
 def _refresh_benchmark(request: Request) -> dict[str, object]:
     return sync_benchmark(_store(request), _service(request), now=shanghai_now())
-
-
-def _reset_scope(
-    request: Request,
-    payload: MarketSyncRequest,
-) -> tuple[tuple[str, ...], int]:
-    """Drop every stored bar of the requested scope.
-
-    删除范围按**库里**的标的算，不是按在线证券列表：退市票在线目录里已经没有，
-    但它们留在库里的历史同样属于这次重刷，且不先删就补不回来（在线行写不进
-    本地行占住的位置）。返回（被清空的标的代码，删除根数）。
-    """
-
-    store = _store(request)
-    refs = store.list_instruments(
-        market=None if payload.universe == "all" else payload.universe.upper(),
-        instrument_types=payload.instrument_types,
-        boards=payload.boards,
-    )
-    codes = tuple(dict.fromkeys(ref.code for ref in refs))
-    if not codes:
-        return (), 0
-    # source 必填两种各删一次：不传会变成"清空整表"，那不是这个按钮的意图。
-    deleted = sum(store.delete_bars(codes=list(codes), source=source) for source in _BAR_SOURCES)
-    # 删除可能一行都没命中——上一次重刷删了却没补回来时库里就是空的——而那种
-    # 情况下 delete_bars 不会重算覆盖，留着旧区间会让这次重下又只补首尾两段，
-    # 等于什么都没下。重刷的语义就是"这些标的的覆盖先归零，再从零整段下"。
-    store.reset_instrument_coverage([(ref.market, ref.code) for ref in refs])
-    # 删掉的行可能正躺在指标缓存里，版本号副本不清掉下一次查询还会命中它。
-    _invalidate_indicator_cache(request)
-    return codes, deleted
-
-
-def _empty_after_refresh(request: Request, codes: tuple[str, ...]) -> list[str]:
-    """List the codes that stayed empty after the redownload (capped for display)."""
-
-    if not codes:
-        return []
-    try:
-        return list(_store(request).health.codes_without_bars(codes))[:_EMPTY_REPORT_LIMIT]
-    except (MarketDataStoreError, OSError, RuntimeError):
-        return []
 
 
 #: 上海时区：交易日历与收盘时点都按交易所当地时刻判定。

@@ -71,6 +71,7 @@ class LocalMarketDataServiceLike(Protocol):
         start_date: date | None,
         end_date: date | None,
         formula_ids: tuple[str, ...] = (),
+        limit: int | None = None,
     ) -> LocalMarketChart: ...
 
 

@@ -46,6 +46,7 @@ class MarketSyncConfig:
     sync_workers: int = 8
     provider: MarketDataProvider = "eastmoney"
     full_history: bool = False
+    replace_history: bool = False
     # 只重下这几只（六位代码，不带市场前缀）。留空表示按 universe / boards / types 取全量。
     # 健康检查的「一键修复」用它：先删掉问题标的的全部历史，再全量重下覆盖。
     codes: tuple[str, ...] = ()

@@ -733,13 +733,62 @@ class _BarsReadMixin(_BarsStoreBase):
         instrument_types: Iterable[InstrumentType] | None = None,
         boards: Iterable[InstrumentBoard] | None = None,
     ) -> list[InstrumentRef]:
+        rows, _ = self._query_instruments(
+            market=market,
+            keyword=keyword,
+            include_missing=include_missing,
+            instrument_types=instrument_types,
+            boards=boards,
+        )
+        return rows
+
+    def page_instruments(
+        self, *, market: str, keyword: str, offset: int, limit: int
+    ) -> tuple[list[InstrumentRef], int]:
+        return self._query_instruments(market=market, keyword=keyword, offset=offset, limit=limit)
+
+    def find_instrument(self, market: str, code: str) -> InstrumentRef | None:
+        rows, _ = self._query_instruments(market=market, code=code, positive_coverage=True)
+        return rows[0] if rows else None
+
+    def _query_instruments(
+        self,
+        *,
+        market: str | None,
+        keyword: str = "",
+        include_missing: bool = False,
+        instrument_types: Iterable[InstrumentType] | None = None,
+        boards: Iterable[InstrumentBoard] | None = None,
+        code: str | None = None,
+        positive_coverage: bool = False,
+        offset: int = 0,
+        limit: int | None = None,
+    ) -> tuple[list[InstrumentRef], int]:
         conditions: list[str] = []
         parameters: list[object] = []
         if market and market != "all":
             conditions.append("instruments.market = ?")
             parameters.append(market)
+        if code is not None:
+            conditions.append("instruments.code = ?")
+            parameters.append(code)
+        if positive_coverage or limit is not None:
+            conditions.append("instruments.bar_count > 0")
         normalized_keyword = keyword.strip().upper()
-        if normalized_keyword:
+        if normalized_keyword and limit is not None:
+            search_columns = (
+                "instruments.code",
+                "instruments.market",
+                "instruments.instrument_type",
+                "COALESCE(instruments.name, '')",
+            )
+            conditions.append(
+                "("
+                + " OR ".join(f"strpos(lower({column}), lower(?)) > 0" for column in search_columns)
+                + ")"
+            )
+            parameters.extend([keyword.strip()] * len(search_columns))
+        elif normalized_keyword:
             conditions.append(
                 "(instruments.code LIKE ? OR instruments.market LIKE ? "
                 "OR instruments.instrument_type LIKE ?)"
@@ -753,20 +802,34 @@ class _BarsReadMixin(_BarsStoreBase):
         # 与 read_bars / read_many_bars 同口径：只认默认价格基准且已收盘的行。少了这两
         # 条，残留的其它口径或盘中 provisional 行会让列表里的 last_close 和真正取出来
         # 的行情对不上。
+        where = f" WHERE {' AND '.join(conditions)}" if conditions else ""
+        order = " ORDER BY instruments.market, instruments.code"
+        source = "instruments"
+        page_parameters: list[object] = []
+        if limit is not None:
+            source = f"(SELECT * FROM instruments{where}{order} LIMIT ? OFFSET ?) AS instruments"
+            page_parameters = [*parameters, limit, offset]
         query = (
             "SELECT instruments.market, instruments.code, instruments.name, "
             "instruments.instrument_type, instruments.board, instruments.source_path, "
             "instruments.last_provider, instruments.bar_count, instruments.first_date, "
             "instruments.last_date, latest.close "
-            "FROM instruments LEFT JOIN LATERAL ("
+            f"FROM {source} LEFT JOIN LATERAL ("
             "SELECT close FROM daily_bars WHERE market = instruments.market "
             "AND code = instruments.code AND price_basis = ? AND bar_status = 'completed' "
             "ORDER BY trade_date DESC LIMIT 1) AS latest ON TRUE"
-            + (f" WHERE {' AND '.join(conditions)}" if conditions else "")
-            + " ORDER BY instruments.market, instruments.code"
+            + (where if limit is None else "")
+            + order
         )
         with self._store.locked_read_session() as connection:
-            rows = connection.execute(query, [DEFAULT_PRICE_BASIS, *parameters]).fetchall()
+            if limit is None:
+                rows = connection.execute(query, [DEFAULT_PRICE_BASIS, *parameters]).fetchall()
+                total = len(rows)
+            else:
+                count = connection.execute(f"SELECT COUNT(*) FROM instruments{where}", parameters)
+                row = count.fetchone()
+                total = int(row[0]) if row else 0
+                rows = connection.execute(query, [*page_parameters, DEFAULT_PRICE_BASIS]).fetchall()
         return [
             InstrumentRef(
                 market=cast(MarketCode, market_value),
@@ -794,4 +857,4 @@ class _BarsReadMixin(_BarsStoreBase):
                 last_date,
                 last_close,
             ) in rows
-        ]
+        ], total

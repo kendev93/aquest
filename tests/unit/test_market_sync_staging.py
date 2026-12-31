@@ -13,7 +13,7 @@ import pytest
 
 from aquest.adapters import market_data_sync_staged as market_data_sync_module
 from aquest.adapters.market_data_sync import MarketDataSync
-from aquest.adapters.market_sync import MarketSyncConfig
+from aquest.adapters.market_sync import MarketDataCancelledError, MarketSyncConfig
 from aquest.market_data.staging import (
     _DEFAULT_REQUEST_INTERVAL_SECONDS,
     CsvStageWriter,
@@ -110,6 +110,23 @@ def test_stage_merge_preserves_local_rows_and_is_idempotent(tmp_path: Path) -> N
     assert len(bars) == 2
     assert list(bars["source"]) == ["local", "online"]
     assert list(bars["close"]) == [10.5, 11.5]
+
+
+def test_refresh_merge_rolls_back_replacement_when_cancelled_before_commit(tmp_path: Path) -> None:
+    store = MarketDataStore(tmp_path / "market-db")
+    store.replace_local_bars("SH", "600000", "stock", _staged_frame())
+    before = store.read_bars("SH", "600000")
+    stage = tmp_path / "refresh.csv"
+    with CsvStageWriter(str(stage)) as writer:
+        writer.write_target(_target(), _staged_frame().assign(close=12.0))
+
+    def cancel_at_commit(done: int, total: int) -> None:
+        if done == total:
+            raise MarketDataCancelledError("cancelled")
+
+    with pytest.raises(MarketDataCancelledError):
+        store.merge_online_stages([stage], progress=cancel_at_commit, replace_history=True)
+    pd.testing.assert_frame_equal(store.read_bars("SH", "600000"), before)
 
 
 def test_stage_merge_does_not_downgrade_completed_bars_to_provisional(tmp_path: Path) -> None:
