@@ -18,6 +18,7 @@ func TestTrayPoolStatus(t *testing.T) {
 		{"信号", `{"data":{"items":[{"status":"running","mode":"signals","completed_symbols":8,"skipped_symbols":4,"failed_symbols":1,"total_symbols":10}]}}`,
 			"刷新策略信号：9/10", "", 200},
 		{"排队", `{"data":{"items":[{"status":"queued","mode":"single"}]}}`, "逐股策略重跑：排队中", "", 200},
+		{"取消", `{"data":{"items":[{"status":"running","mode":"full","cancel_requested":true}]}}`, "策略池研究：取消中", "", 200},
 		{"空闲", `{"data":{"items":[{"status":"completed"}]}}`, "策略池：暂无运行任务", "", 200},
 		{"不可用", `{}`, "策略池：状态暂不可用", "", 503},
 	}

@@ -11,14 +11,15 @@ import (
 )
 
 type trayPoolJob struct {
-	Status   string `json:"status"`
-	Mode     string `json:"mode"`
-	Phase    string `json:"phase_label"`
-	Finished *int   `json:"finished_symbols"`
-	Done     int    `json:"completed_symbols"`
-	Skipped  int    `json:"skipped_symbols"`
-	Failed   int    `json:"failed_symbols"`
-	Total    int    `json:"total_symbols"`
+	CancelRequested bool   `json:"cancel_requested"`
+	Status          string `json:"status"`
+	Mode            string `json:"mode"`
+	Phase           string `json:"phase_label"`
+	Finished        *int   `json:"finished_symbols"`
+	Done            int    `json:"completed_symbols"`
+	Skipped         int    `json:"skipped_symbols"`
+	Failed          int    `json:"failed_symbols"`
+	Total           int    `json:"total_symbols"`
 }
 
 func trayPoolStatus(ctx context.Context, client *http.Client, apiURL string) (string, string) {
@@ -55,11 +56,11 @@ func trayPoolStatus(ctx context.Context, client *http.Client, apiURL string) (st
 		case "portfolio":
 			label = "策略组合回测"
 		}
+		if job.CancelRequested || job.Status == "cancelling" {
+			return label + "：取消中", ""
+		}
 		if job.Status == "queued" {
 			return label + "：排队中", ""
-		}
-		if job.Status == "cancelling" {
-			return label + "：取消中", ""
 		}
 		title := label + "：运行中"
 		if job.Total > 0 {

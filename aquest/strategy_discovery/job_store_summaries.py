@@ -41,6 +41,8 @@ def _pool_history_summary(
     return {
         "job_id": job_id,
         "status": state.get("status"),
+        "cancel_requested": state.get("cancel_requested") is True
+        or state.get("phase") == "cancelling",
         "mode": payload.get("mode", "full"),
         "rebuild": payload.get("rebuild") is True,
         "automatic": payload.get("automatic") is True,
