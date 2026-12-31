@@ -204,22 +204,22 @@ function latestCloseAsOf(entry: StrategyPoolEntry): string {
 <style scoped>
 .table-scroll { overflow: auto; }
 .pool-table { width: 100%; min-width: 1140px; border-collapse: collapse; text-align: left; }
-.pool-table th, .pool-table td { border-bottom: 1px solid #25364f; padding: 12px 10px; vertical-align: top; }
-.pool-table th { color: #8798b1; font-size: .88rem; white-space: nowrap; }
+.pool-table th, .pool-table td { border-bottom: 1px solid var(--theme-border, #25364f); padding: 12px 10px; vertical-align: top; }
+.pool-table th { color: var(--theme-muted, #8798b1); font-size: .88rem; white-space: nowrap; }
 .pool-table th button { border: 0; padding: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
-.pool-table td small { display: block; margin-top: 5px; color: #899ab3; }
-.empty-copy { color: #8798b1; font-size: .9rem; line-height: 1.6; }
+.pool-table td small { display: block; margin-top: 5px; color: var(--theme-muted, #899ab3); }
+.empty-copy { color: var(--theme-muted, #8798b1); font-size: .9rem; line-height: 1.6; }
 .pool-table .pool-actions { width: 1%; white-space: nowrap; }
 .pool-actions .text-button { display: inline-block; white-space: nowrap; }
 .benchmark-summary { display: grid; gap: 4px; color: #a8b8cc; font-size: .78rem; line-height: 1.45; white-space: nowrap; }
-.benchmark-summary b { color: #eff4fc; }
+.benchmark-summary b { color: var(--theme-text, #eff4fc); }
 .status-chip { display: inline-block; padding: 4px 8px; border: 1px solid #42516a; border-radius: 999px; color: #a9b5c7; font-size: .78rem; white-space: nowrap; }
 .status-stack { display: flex; flex-wrap: wrap; gap: 5px; }
 .status-buy { border-color: #128f4c; color: #25d475; }
-.status-sell, .status-error { border-color: #974d50; color: #ff7775; }
+.status-sell, .status-error { border-color: #974d50; color: var(--theme-error-text, #ff7775); }
 .status-held { border-color: #8b7b3c; color: #e0c55b; }
 .badge-row { display: flex; flex-wrap: wrap; gap: 5px; }
-.badge-row i { padding: 3px 6px; border-radius: 4px; background: #263348; color: #b9c7d9; font-size: .75rem; font-style: normal; }
-.text-button { border: 0; padding: 4px 7px; background: none; color: #94a9c4; font: inherit; cursor: pointer; }
-.danger-text { color: #ff7775; }
+.badge-row i { padding: 3px 6px; border-radius: 4px; background: var(--theme-raised, #263348); color: var(--theme-muted, #b9c7d9); font-size: .75rem; font-style: normal; }
+.text-button { border: 0; padding: 4px 7px; background: none; color: var(--theme-muted, #94a9c4); font: inherit; cursor: pointer; }
+.danger-text { color: var(--theme-error-text, #ff7775); }
 </style>

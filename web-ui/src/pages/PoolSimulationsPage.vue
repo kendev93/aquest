@@ -911,7 +911,7 @@ td small { display: block; margin-top: 5px; color: var(--warning); white-space: 
 .simulation-name[aria-pressed="true"] { background: var(--accent-soft); }
 .simulation-rename { margin-left: 4px; color: var(--muted); font-size: 11px; }
 .simulation-excess { display: block; margin-top: 4px; color: var(--muted); font-size: 11px; white-space: normal; }
-.simulation-positive { color: #34d399; }
+.simulation-positive { color: var(--theme-success-text, #34d399); }
 .simulation-negative { color: #f87171; }
 .simulation-delete { margin-left: 6px; border-color: var(--danger); background: transparent; color: var(--danger); }
 .simulation-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 125px), 1fr)); gap: 10px; margin: 14px 0 18px; }

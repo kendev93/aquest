@@ -212,15 +212,15 @@ function excessClass(value: number | null): string {
 <style scoped>
 .pool-board-controls { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 12px; margin: 14px 0 10px; }
 .pool-board-tabs { display: inline-flex; gap: 6px; }
-.pool-board-tabs button { padding: 6px 12px; border: 1px solid #2f4258; border-radius: 6px; background: rgba(9, 17, 34, 0.6); color: #a9b8cd; font-size: 12px; cursor: pointer; }
-.pool-board-tabs button.active { border-color: var(--accent); color: #eff4fc; background: var(--accent-soft); }
-.pool-board-days { color: #8798b1; font-size: 12px; }
-.pool-board-days select { margin-left: 6px; padding: 5px 8px; border: 1px solid #2f4258; border-radius: 6px; background: #0b1428; color: #eff4fc; font-size: 12px; }
+.pool-board-tabs button { padding: 6px 12px; border: 1px solid var(--theme-border, #2f4258); border-radius: 6px; background: var(--theme-panel, rgba(9, 17, 34, 0.6)); color: var(--theme-muted, #a9b8cd); font-size: 12px; cursor: pointer; }
+.pool-board-tabs button.active { border-color: var(--accent); color: var(--theme-text, #eff4fc); background: var(--accent-soft); }
+.pool-board-days { color: var(--theme-muted, #8798b1); font-size: 12px; }
+.pool-board-days select { margin-left: 6px; padding: 5px 8px; border: 1px solid var(--theme-border, #2f4258); border-radius: 6px; background: var(--theme-surface, #0b1428); color: var(--theme-text, #eff4fc); font-size: 12px; }
 .pool-board-table { width: 100%; min-width: 900px; border-collapse: collapse; text-align: left; }
-.pool-board-table th, .pool-board-table td { padding: 10px; border-bottom: 1px solid #25364f; vertical-align: top; white-space: nowrap; }
+.pool-board-table th, .pool-board-table td { padding: 10px; border-bottom: 1px solid var(--theme-border, #25364f); vertical-align: top; white-space: nowrap; }
 .pool-board-sort { border: 0; padding: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
-.pool-board-table th { color: #8798b1; font-size: 12px; }
-.pool-board-table td small { display: block; margin-top: 4px; color: #899ab3; white-space: normal; }
+.pool-board-table th { color: var(--theme-muted, #8798b1); font-size: 12px; }
+.pool-board-table td small { display: block; margin-top: 4px; color: var(--theme-muted, #899ab3); white-space: normal; }
 .table-link { color: var(--accent); text-decoration: none; font-size: 13px; }
 .table-link:hover { text-decoration: underline; }
 </style>

@@ -310,7 +310,7 @@ function closedTrades(): number {
 .curve-legend .strategy-key { background: var(--accent); }
 .curve-legend .benchmark-key { width: 16px; height: 0; border-top: 2px dashed #f59e0b; border-radius: 0; }
 .curve-legend .extra-key { width: 16px; height: 0; border-top: 2px dashed; border-radius: 0; }
-.curve-legend .buy-key { background: #34d399; }
+.curve-legend .buy-key { background: var(--theme-success-text, #34d399); }
 .curve-legend .sell-key { background: #f87171; }
 .curve-grid { stroke: var(--border); }
 .curve-axis { fill: none; stroke: var(--muted); }
@@ -322,6 +322,6 @@ function closedTrades(): number {
 .individual-benchmark-note { color: var(--subtle); }
 .individual-trades { max-height: 340px; }
 .individual-trades table { min-width: 800px; }
-.individual-trades .trade-buy { color: #34d399; }
+.individual-trades .trade-buy { color: var(--theme-success-text, #34d399); }
 .individual-trades .trade-sell { color: #f87171; }
 </style>

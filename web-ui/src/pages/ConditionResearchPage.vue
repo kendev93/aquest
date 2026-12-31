@@ -955,12 +955,12 @@ onActivated(() => {
 
 :deep(.sensitivity-cell.sens-good) {
   background: rgba(34, 197, 94, 0.26);
-  color: #d1fae5;
+  color: var(--theme-success-text, #d1fae5);
 }
 
 :deep(.sensitivity-cell.sens-mid) {
   background: rgba(34, 197, 94, 0.13);
-  color: #bbf7d0;
+  color: var(--theme-success-text, #bbf7d0);
 }
 
 :deep(.sensitivity-cell.sens-weak) {
@@ -971,7 +971,7 @@ onActivated(() => {
 /* 优势打反：邻域比基线还差，是最需要看见的一格。 */
 :deep(.sensitivity-cell.sens-flipped) {
   background: rgba(248, 113, 113, 0.2);
-  color: #fecaca;
+  color: var(--theme-error-text, #fecaca);
 }
 
 :deep(.sensitivity-cell.sens-excluded) {

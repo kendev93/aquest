@@ -290,9 +290,9 @@ onMounted(async () => {
 .setting-label-line label { font-size: 13px; font-weight: 700; color: var(--text); }
 .setting-copy p { margin: 5px 0 0; color: var(--subtle); font-size: 12px; line-height: 1.65; }
 .setting-badge { display: inline-flex; align-items: center; height: 18px; padding: 0 7px; border: 1px solid var(--border); border-radius: 999px; color: var(--subtle); font-size: 10px; }
-.setting-badge.source-saved { border-color: rgba(34, 197, 94, 0.45); color: #86efac; }
+.setting-badge.source-saved { border-color: rgba(34, 197, 94, 0.45); color: var(--theme-success-text, #86efac); }
 .setting-badge.source-env { border-color: rgba(96, 165, 250, 0.45); color: #93c5fd; }
-.setting-badge.restart { border-color: rgba(245, 158, 11, 0.5); color: #fbbf24; }
+.setting-badge.restart { border-color: rgba(245, 158, 11, 0.5); color: var(--theme-warning-text, #fbbf24); }
 .setting-control { display: grid; gap: 6px; justify-items: end; }
 .setting-switch { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; cursor: pointer; }
 .setting-switch input { width: 16px; height: 16px; }

@@ -13,11 +13,14 @@
 import { computed, onMounted, ref } from 'vue'
 
 import { fetchReleaseStatus } from '../api/release'
+import { useTheme } from '../composables/useTheme'
 import { HOME_PATH, NAV_ITEMS, activeNavPath, currentPath } from '../router'
 import type { ReleaseStatus } from '../types'
 
 /** 已经提示过哪个 tag：同版本不再重复提醒，出现更新的 tag 时提示自然回来。 */
 const RELEASE_DISMISS_KEY = 'aquest.release-dismissed-tag'
+
+const { preference, setPreference } = useTheme()
 
 const activePath = computed(() => activeNavPath(currentPath.value))
 const release = ref<ReleaseStatus | null>(null)
@@ -87,6 +90,16 @@ onMounted(async () => {
         :aria-current="item.path === activePath ? 'page' : undefined"
       >{{ item.label }}</a>
     </nav>
+    <select
+      class="theme-switcher"
+      aria-label="显示主题"
+      :value="preference"
+      @change="setPreference(($event.target as HTMLSelectElement).value)"
+    >
+      <option value="system">跟随系统</option>
+      <option value="light">日间模式</option>
+      <option value="dark">夜间模式</option>
+    </select>
     <div class="topbar-status">
       <template v-if="releaseNotice">
         <a

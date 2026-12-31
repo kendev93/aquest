@@ -337,11 +337,11 @@ const scopeLabel = computed(
 <style scoped>
 .pool-detail { display:grid; grid-template-columns:minmax(0, 1fr); gap:18px; padding:24px; max-width:1400px; margin:auto; color:var(--text); }
 /* 这页以前挂着 panel-card 却没定义它，两个面板其实就是裸内容堆在背景上 */
-.panel-card { padding:22px; border:1px solid #25364f; background:rgba(12,20,36,.78); }
+.panel-card { padding:22px; border:1px solid var(--theme-border, #25364f); background:var(--theme-panel, rgba(12,20,36,.78)); }
 .detail-head { display:grid; gap:8px; }
-.detail-note, .empty-copy { margin:0; color:#8798b1; font-size:.9rem; line-height:1.6; }
+.detail-note, .empty-copy { margin:0; color:var(--theme-muted, #8798b1); font-size:.9rem; line-height:1.6; }
 .detail-initialize { display:flex; flex-wrap:wrap; align-items:center; gap:10px 14px; margin-top:10px; color:var(--muted); font-size:12px; }
-.detail-controls { display:flex; flex-wrap:wrap; align-items:end; gap:14px 24px; padding:16px; border:1px solid #25364f; background:rgba(12,20,36,.6); }
+.detail-controls { display:flex; flex-wrap:wrap; align-items:end; gap:14px 24px; padding:16px; border:1px solid var(--theme-border, #25364f); background:var(--theme-panel, rgba(12,20,36,.6)); }
 .detail-controls label { display:grid; gap:6px; color:var(--muted); font-size:.88rem; }
 .detail-controls select { width:auto; min-width:240px; }
 .section-heading h2 { margin:6px 0 0; }

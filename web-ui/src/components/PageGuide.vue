@@ -101,7 +101,7 @@ function toggle(): void {
   margin-bottom: 26px;
   border: 1px solid var(--border);
   border-left: 2px solid var(--accent);
-  background: rgba(11, 18, 35, 0.72);
+  background: var(--theme-panel, rgba(11, 18, 35, 0.72));
 }
 
 .page-guide-toggle {
