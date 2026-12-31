@@ -53,7 +53,7 @@ class PortfolioBacktestRequest(PortfolioRiskParameters):
     vipdoc_path: str = Field(default="", max_length=1024)
     universe: PortfolioUniverse = "all"
     universe_file: str | None = Field(default=None, max_length=1024)
-    codes: list[str] | None = Field(default=None, max_length=200)
+    codes: list[str] | None = None
     instrument_types: list[InstrumentType] | None = Field(default=None, max_length=1)
     boards: list[InstrumentBoard] | None = Field(default=None, max_length=7)
     selected_signals: list[str] = Field(default_factory=list, max_length=32)

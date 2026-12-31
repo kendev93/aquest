@@ -73,6 +73,21 @@ def test_portfolio_and_fitness_requests_default_to_recent_five_years_mode() -> N
     assert fitness.date_mode == "recent5"
 
 
+def test_portfolio_request_preserves_explicit_universe_over_200_codes() -> None:
+    codes = [f"SZ{code:06d}" for code in range(1, 220)]
+    request = PortfolioBacktestRequest.model_validate(
+        {
+            "universe": "codes",
+            "codes": codes,
+            "ranking_value": "technical.ma5",
+            "buy_rule": {"conditions": [condition("technical.ma5", "gt", right_constant=10)]},
+            "sell_rule": {"conditions": [condition("technical.ma5", "lt", right_constant=5)]},
+        }
+    )
+
+    assert request.to_config().codes == tuple(codes)
+
+
 def test_portfolio_request_accepts_condition_only_buy_and_sell_groups() -> None:
     request = PortfolioBacktestRequest.model_validate(
         {
