@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import PageIntro from '../components/PageIntro.vue'
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onActivated, onDeactivated, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from 'vue'
 
 import {
+  cancelStrategyFitness,
   createStrategyFitness,
   deleteStrategyFitnessHistory,
   fetchStrategyFitnessHistory,
@@ -112,7 +113,7 @@ const customParseLoading = ref(false)
 const customParseError = ref('')
 const showAdvanced = ref(false)
 const job = ref<StrategyFitnessJobState | null>(null)
-const report = ref<StrategyFitnessReport | null>(null)
+const report = shallowRef<StrategyFitnessReport | null>(null)
 const history = ref<BacktestHistorySummary[]>([])
 const historyLoading = ref(false)
 
@@ -128,8 +129,34 @@ const availableSignals = computed<SignalDefinition[]>(() => (
 const availableValues = computed<ValueDefinition[]>(() => (
   form.mode === 'custom' ? customMetadata.value?.values ?? [] : presetValues.value
 ))
+const lifetime = new AbortController()
+const pageActive = ref(true)
+const restoringTask = ref(true)
+const historyBusy = ref(false)
+const historyError = ref('')
+let historyVersion = 0
+let parseVersion = 0
+let pendingFormula = ''
+const resultPage = ref(1)
+const resultFilter = ref('')
+const resultLabel = ref('')
+const filteredRows = computed(() => {
+  const query = resultFilter.value.trim().toLowerCase()
+  return (report.value?.results ?? []).filter((item) =>
+    (!resultLabel.value || item.label === resultLabel.value)
+    && (!query || `${item.market} ${item.code} ${item.name ?? ''}`.toLowerCase().includes(query)))
+})
+const resultPages = computed(() => Math.max(1, Math.ceil(filteredRows.value.length / 50)))
+const visibleRows = computed(() => filteredRows.value.slice((resultPage.value - 1) * 50, resultPage.value * 50))
+watch([report, resultFilter, resultLabel], () => { resultPage.value = 1 })
+onActivated(() => { pageActive.value = true })
+onDeactivated(() => { pageActive.value = false })
+onUnmounted(() => { lifetime.abort() })
+
 const canSubmit = computed(() => (
   !loading.value
+  && !restoringTask.value
+  && !historyBusy.value
   && !customParseLoading.value
   && metadata.value !== null
   && (form.mode !== 'custom' || customMetadata.value !== null)
@@ -200,25 +227,34 @@ function toggleBoard(board: InstrumentBoard): void {
 
 async function parseCustomFormula(): Promise<void> {
   customParseError.value = ''
-  if (!form.formulaText.trim()) {
+  const text = form.formulaText.trim()
+  const version = ++parseVersion
+  pendingFormula = text
+  if (!text) {
+    customParseLoading.value = false
     customParseError.value = '请输入通达信公式后再解析。'
     return
   }
   customParseLoading.value = true
   try {
-    const parsed = await parseFormula(form.formulaText)
+    const parsed = await parseFormula(text)
+    if (version !== parseVersion || form.mode !== 'custom' || text !== form.formulaText.trim()) return
+    const sameFormula = text === parsedFormulaText.value && customMetadata.value !== null
     customMetadata.value = parsed
-    parsedFormulaText.value = form.formulaText.trim()
+    parsedFormulaText.value = text
     const previousParameters = form.formulaParameters
     form.formulaParameters = Object.fromEntries(
       parsed.parameters.map((parameter) => [parameter.name, previousParameters[parameter.name] ?? parameter.default]),
     )
-    form.buyRule = ruleForSignal(parsed.signals[0]?.id ?? '')
-    form.sellRule = ruleForSignal(parsed.signals[1]?.id ?? '')
-    form.rankingValue = parsed.values?.[0]?.id ?? ''
+    if (!sameFormula) {
+      form.buyRule = ruleForSignal(parsed.signals[0]?.id ?? '')
+      form.sellRule = ruleForSignal(parsed.signals[1]?.id ?? '')
+      form.rankingValue = parsed.values?.[0]?.id ?? ''
+    }
     errors.value = {}
     message.value = `公式解析完成：识别 ${parsed.parameters.length} 个参数、${parsed.signals.length} 个买卖输出、${parsed.values?.length ?? 0} 个指标输出。`
   } catch (error) {
+    if (version !== parseVersion || form.mode !== 'custom' || text !== form.formulaText.trim()) return
     customMetadata.value = null
     parsedFormulaText.value = ''
     form.buyRule = ruleForSignal('')
@@ -226,7 +262,7 @@ async function parseCustomFormula(): Promise<void> {
     form.rankingValue = ''
     customParseError.value = describeError(error, { fallback: '公式解析失败，请检查语法和函数是否受支持。' })
   } finally {
-    customParseLoading.value = false
+    if (version === parseVersion) customParseLoading.value = false
   }
 }
 
@@ -318,13 +354,15 @@ function apiMessage(error: unknown): string {
 }
 
 async function submit(): Promise<void> {
+  if (loading.value || historyBusy.value || restoringTask.value || customParseLoading.value) return
   errors.value = validate()
   message.value = ''
   if (Object.values(errors.value).some(Boolean)) return
   loading.value = true
-  report.value = null
   try {
     const created = await createStrategyFitness(buildPayload())
+    if (lifetime.signal.aborted) return
+    report.value = null
     job.value = {
       job_id: created.job_id,
       status: 'queued',
@@ -351,18 +389,23 @@ async function pollStrategyFitness(jobId: string): Promise<void> {
       return current
     },
     {
-      intervalMs: 220,
+      intervalMs: 1000,
+      signal: lifetime.signal,
+      shouldContinue: () => pageActive.value,
       until: (current) => {
         if (current.status === 'failed') {
           message.value = current.error ?? '策略适配性评估任务失败，请检查配置和服务状态后重试。'
           return true
         }
-        return current.status === 'completed'
+        if (current.status === 'cancelled') message.value = '策略适配性评估已取消。'
+        return current.status === 'completed' || current.status === 'cancelled'
       },
     },
   )
   if (state.status === 'completed') {
-    report.value = await getStrategyFitnessResults(jobId)
+    const completed = await getStrategyFitnessResults(jobId)
+    if (lifetime.signal.aborted) return
+    report.value = completed
     message.value = `适配性评估完成：处理 ${report.value.processed} 只股票，其中 ${passedCount.value} 只达到推荐阈值。`
     await loadHistory()
   }
@@ -378,14 +421,32 @@ const { resumeActiveJob: resumeActiveStrategyFitness } = useActiveJobResume({
   reportError: (error) => { message.value = apiMessage(error) },
 })
 
-async function loadHistory(): Promise<void> {
-  historyLoading.value = true
+async function cancelFitness(): Promise<void> {
+  const active = job.value
+  if (!active || active.cancel_requested || active.phase === 'saving'
+    || !['queued', 'running'].includes(active.status)) return
   try {
-    history.value = await fetchStrategyFitnessHistory()
+    const response = await cancelStrategyFitness(active.job_id)
+    if (response.cancelled && job.value?.job_id === active.job_id
+      && ['queued', 'running'].includes(job.value.status)) {
+      job.value = { ...job.value, cancel_requested: true }
+    }
   } catch (error) {
-    message.value = apiMessage(error)
+    if (!lifetime.signal.aborted) message.value = apiMessage(error)
+  }
+}
+
+async function loadHistory(): Promise<void> {
+  const version = ++historyVersion
+  historyLoading.value = true
+  historyError.value = ''
+  try {
+    const entries = await fetchStrategyFitnessHistory()
+    if (version === historyVersion && !lifetime.signal.aborted) history.value = entries
+  } catch (error) {
+    if (version === historyVersion) historyError.value = apiMessage(error)
   } finally {
-    historyLoading.value = false
+    if (version === historyVersion) historyLoading.value = false
   }
 }
 
@@ -456,8 +517,7 @@ async function applyStoredRequest(raw: unknown): Promise<void> {
 
   const start = typeof request.start_date === 'string' ? request.start_date : ''
   const end = typeof request.end_date === 'string' ? request.end_date : ''
-  const dateMode = enumValue(request.date_mode, ['recent5', 'full', 'custom'] as const, 'custom')
-  if (start && end && dateMode === 'custom') {
+  if (start && end) {
     form.dateMode = 'custom'
     form.startDate = start
     form.endDate = end
@@ -488,23 +548,38 @@ async function applyStoredRequest(raw: unknown): Promise<void> {
 }
 
 async function loadHistoryDetail(historyId: string): Promise<void> {
+  if (loading.value || restoringTask.value || historyBusy.value) return
+  historyBusy.value = true
   try {
     const loaded = await getStrategyFitnessHistory(historyId)
-    report.value = loaded.result
+    if (lifetime.signal.aborted) return
     await applyStoredRequest(loaded.request)
+    report.value = loaded.result
+    job.value = null
     message.value = `已还原历史策略适配性评估 ${historyId} 的输入配置，请确认后重新运行。`
   } catch (error) {
     message.value = apiMessage(error)
+  } finally {
+    historyBusy.value = false
   }
 }
 
 async function removeHistory(historyId: string): Promise<void> {
+  if (loading.value || restoringTask.value || historyBusy.value) return
+  historyBusy.value = true
   try {
-    await deleteStrategyFitnessHistory(historyId)
+    const response = await deleteStrategyFitnessHistory(historyId)
+    if (!response.deleted) {
+      await loadHistory()
+      message.value = '该历史记录已不存在。'
+      return
+    }
     await loadHistory()
     message.value = '历史策略适配性评估已删除。'
   } catch (error) {
     message.value = apiMessage(error)
+  } finally {
+    historyBusy.value = false
   }
 }
 
@@ -527,19 +602,22 @@ function downloadResult(): void {
 }
 
 onMounted(async () => {
+  void loadHistory()
+  void resumeActiveStrategyFitness().finally(() => { restoringTask.value = false })
   try {
     metadata.value = await fetchMetadata()
     resetPresetDefaults()
-    await loadHistory()
-    await resumeActiveStrategyFitness()
   } catch (error) {
     message.value = apiMessage(error)
   }
 })
 
 watch(() => form.formulaText, (value) => {
-  if (form.mode !== 'custom' || customMetadata.value === null) return
-  if (value.trim() === parsedFormulaText.value) return
+  if (form.mode !== 'custom' || value.trim() === parsedFormulaText.value
+    || (customParseLoading.value && value.trim() === pendingFormula)) return
+  if (!customParseLoading.value && customMetadata.value === null) return
+  parseVersion += 1
+  customParseLoading.value = false
   customMetadata.value = null
   parsedFormulaText.value = ''
   form.buyRule = ruleForSignal('')
@@ -595,16 +673,18 @@ watch(() => form.formulaText, (value) => {
           <fieldset class="form-section"><legend>时间切分</legend><DateRangeSelector v-model="dateRange" prefix="fitness" testid="fitness-date-range" helper="默认使用本地最新已完成日线向前 5 年；选择全历史或自定义日期后，再按共同日期切分训练、验证和测试。" /><p v-if="errors.startDate" class="field-error">{{ errors.startDate }}</p><p v-if="errors.endDate" class="field-error">{{ errors.endDate }}</p><div class="compact-fields fitness-fields-top"><div><label for="fitness-train-ratio">训练比例 (%)</label><input id="fitness-train-ratio" v-model.number="form.trainRatio" data-testid="fitness-train-ratio" type="number" min="1" max="98" step="5"></div><div><label for="fitness-validation-ratio">验证比例 (%)</label><input id="fitness-validation-ratio" v-model.number="form.validationRatio" data-testid="fitness-validation-ratio" type="number" min="1" max="98" step="5"></div></div><p v-if="errors.trainRatio" class="field-error">{{ errors.trainRatio }}</p><p v-if="errors.validationRatio" class="field-error">{{ errors.validationRatio }}</p><div class="compact-fields fitness-fields-top"><div><label for="fitness-min-trades">验证/测试最少成交</label><input id="fitness-min-trades" v-model.number="form.minTrades" data-testid="fitness-min-trades" type="number" min="1" step="1"></div><div><label for="fitness-max-drawdown">测试期最大回撤 (%)</label><input id="fitness-max-drawdown" v-model.number="form.maxTestDrawdown" data-testid="fitness-max-drawdown" type="number" min="0" max="100" step="5"></div></div><p v-if="errors.minTrades" class="field-error">{{ errors.minTrades }}</p><p v-if="errors.maxTestDrawdown" class="field-error">{{ errors.maxTestDrawdown }}</p><p class="helper">默认 60% 训练、20% 验证、20% 测试；比例按全市场共同日期切分，避免股票之间时间边界不同。</p></fieldset>
 
           <button class="advanced-toggle" data-testid="fitness-advanced-toggle" type="button" :aria-expanded="showAdvanced" @click="showAdvanced = !showAdvanced"><span>{{ showAdvanced ? '收起高级设置' : '高级设置' }}</span><small>资金 · 执行 · 费用</small></button><div v-if="showAdvanced" class="advanced-settings" data-testid="fitness-advanced-settings"><fieldset class="form-section compact-fields"><div><label for="fitness-initial-cash">初始资金</label><input id="fitness-initial-cash" v-model.number="form.initialCash" data-testid="fitness-initial-cash" type="number" min="1" step="10000"></div><div><label for="fitness-execution">成交方式</label><select id="fitness-execution" v-model="form.execution" data-testid="fitness-execution"><option value="next_open">下一根开盘</option><option value="next_close">下一根收盘</option></select></div></fieldset><p v-if="errors.initialCash" class="field-error">{{ errors.initialCash }}</p><fieldset class="form-section compact-fields"><div><label for="fitness-commission">佣金费率</label><input id="fitness-commission" v-model.number="form.commission" data-testid="fitness-commission" type="number" min="0" max="0.1" step="0.0001"></div><div><label for="fitness-min-commission">最低佣金</label><input id="fitness-min-commission" v-model.number="form.minCommission" data-testid="fitness-min-commission" type="number" min="0" step="0.01"></div></fieldset><fieldset class="form-section compact-fields"><div><label for="fitness-stamp-tax">印花税率</label><input id="fitness-stamp-tax" v-model.number="form.stampTax" data-testid="fitness-stamp-tax" type="number" min="0" max="0.1" step="0.0001"></div><div><label for="fitness-slippage">每股滑点（元）</label><input id="fitness-slippage" v-model.number="form.slippage" data-testid="fitness-slippage" type="number" min="0" step="0.001"></div></fieldset></div>
-          <div class="action-stack"><button class="primary-button" data-testid="start-fitness" type="button" :disabled="!canSubmit" @click="submit"><span v-if="loading" class="spinner" aria-hidden="true"></span>{{ loading ? '评估中…' : '开始适配性评估' }}</button></div><p class="privacy-note">只使用每个时间点之前的数据；结果用于研究，不是投资建议。</p>
+          <div class="action-stack"><button class="primary-button" data-testid="start-fitness" type="button" :disabled="!canSubmit" @click="submit"><span v-if="loading" class="spinner" aria-hidden="true"></span>{{ loading ? '评估中…' : '开始适配性评估' }}</button><button v-if="loading && job" class="secondary-button" type="button" data-testid="cancel-fitness" :disabled="job.cancel_requested || job.phase === 'saving'" @click="cancelFitness">{{ job.cancel_requested ? '取消中…' : '取消评估' }}</button></div><p v-if="loading && job" class="helper">已处理 {{ job.total_scanned }} / {{ job.total_candidates || '—' }} · {{ Math.round(job.progress * 100) }}%</p><p class="privacy-note">只使用每个时间点之前的数据；结果用于研究，不是投资建议。</p>
         </form>
 
-        <section class="results-panel panel" data-testid="fitness-results" aria-live="polite"><div class="panel-heading results-heading"><div><span class="section-kicker">02 / RESULTS</span><h2>标的适配结果</h2></div><button v-if="report" class="secondary-button export-backtest" type="button" data-testid="export-fitness" @click="downloadResult">导出 JSON</button></div><div v-if="!report" class="empty-state" data-testid="fitness-empty"><div class="empty-icon" aria-hidden="true">/</div><h3>{{ loading ? '正在逐只评估策略…' : '还没有适配性结果' }}</h3><p>{{ loading ? '按相同交易规则生成训练、验证和测试三段报告。' : '配置策略和时间切分后，开始评估股票池。' }}</p></div><template v-else><div class="backtest-summary"><span class="result-badge">通过 {{ passedCount }} / {{ report.processed }}</span><span>{{ report.start_date }} → {{ report.end_date }}</span><span>训练截止 {{ report.train_end_date }}</span><span>验证截止 {{ report.validation_end_date }}</span><span>测试最少 {{ report.min_trades }} 笔</span><span>测试回撤 ≤ {{ formatPercent(report.max_test_drawdown) }}</span></div><div class="metrics-strip fitness-metrics"><div><span>股票总数</span><strong>{{ report.total_candidates }}</strong></div><div><span>已处理</span><strong>{{ report.processed }}</strong></div><div><span>达到推荐</span><strong class="positive" data-testid="fitness-passed-count">{{ passedCount }}</strong></div><div><span>跳过 / 错误</span><strong>{{ report.skipped }} / {{ report.errors }}</strong></div></div><div class="progress-track fitness-progress" aria-label="适配性评估进度"><span :style="{ width: `${Math.round((job?.progress ?? 1) * 100)}%` }"></span></div><div v-if="!report.results.length" class="inline-empty">没有股票完成三段适配性评估。</div><div v-else class="table-wrap"><table><caption class="sr-only">策略适配性评估结果</caption><thead><tr><th>市场</th><th>代码</th><th>中文名</th><th>适配性</th><th>检查项</th><th>训练期</th><th>验证期</th><th>测试期</th><th>有效区间</th></tr></thead><tbody><tr v-for="item in report.results" :key="`${item.market}-${item.code}`"><td><span class="market-pill" :class="item.market.toLowerCase()">{{ item.market }}</span></td><td><strong class="code">{{ item.code }}</strong></td><td>{{ item.name || '—' }}</td><td><span class="fitness-score" :class="item.label"><strong>{{ item.suitability_score.toFixed(2) }}</strong><small>{{ labelText(item.label) }}</small></span></td><td><strong>{{ item.passed_checks }} / {{ item.total_checks }}</strong><div class="fitness-periods">{{ item.positive_periods }} 段收益为正</div></td><td :data-testid="`fitness-train-${item.code}`" class="fitness-phase">{{ phaseText(item.train) }}</td><td :data-testid="`fitness-validation-${item.code}`" class="fitness-phase">{{ phaseText(item.validation) }}</td><td :data-testid="`fitness-test-${item.code}`" class="fitness-phase">{{ phaseText(item.test) }}</td><td class="muted-code">{{ item.data_start }}<br>至 {{ item.data_end }}</td></tr></tbody></table></div><div v-if="report.results.length" class="fitness-details"><details v-for="item in report.results.slice(0, 20)" :key="`details-${item.market}-${item.code}`"><summary>{{ item.market }} {{ item.code }} · 查看检查项</summary><div class="fitness-checks"><span v-for="check in item.checks" :key="check.id" :class="{ passed: check.passed }">{{ check.passed ? '通过' : '未通过' }} · {{ check.label }}</span></div></details></div><div v-if="report.failure_reasons && Object.keys(report.failure_reasons).length" class="failure-summary"><strong>失败摘要</strong><span v-for="(count, reason) in report.failure_reasons" :key="reason">{{ reason }} · {{ count }}</span></div><p v-if="report.diagnostic" class="diagnostic" data-testid="fitness-diagnostic">{{ report.diagnostic }}</p></template></section>
+        <section class="results-panel panel" data-testid="fitness-results" aria-live="polite"><div class="panel-heading results-heading"><div><span class="section-kicker">02 / RESULTS</span><h2>标的适配结果</h2></div><button v-if="report" class="secondary-button export-backtest" type="button" data-testid="export-fitness" @click="downloadResult">导出 JSON</button></div><div v-if="!report" class="empty-state" data-testid="fitness-empty"><div class="empty-icon" aria-hidden="true">/</div><h3>{{ loading ? '正在逐只评估策略…' : '还没有适配性结果' }}</h3><p>{{ loading ? '按相同交易规则生成训练、验证和测试三段报告。' : '配置策略和时间切分后，开始评估股票池。' }}</p></div><template v-else><div class="backtest-summary"><span class="result-badge">通过 {{ passedCount }} / {{ report.processed }}</span><span>{{ report.start_date }} → {{ report.end_date }}</span><span>训练截止 {{ report.train_end_date }}</span><span>验证截止 {{ report.validation_end_date }}</span><span>测试最少 {{ report.min_trades }} 笔</span><span>测试回撤 ≤ {{ formatPercent(report.max_test_drawdown) }}</span></div><div class="metrics-strip fitness-metrics"><div><span>股票总数</span><strong>{{ report.total_candidates }}</strong></div><div><span>已处理</span><strong>{{ report.processed }}</strong></div><div><span>达到推荐</span><strong class="positive" data-testid="fitness-passed-count">{{ passedCount }}</strong></div><div><span>跳过 / 错误</span><strong>{{ report.skipped }} / {{ report.errors }}</strong></div></div><div class="progress-track fitness-progress" aria-label="适配性评估进度"><span :style="{ width: `${Math.round((job?.progress ?? 1) * 100)}%` }"></span></div><div v-if="!report.results.length" class="inline-empty">没有股票完成三段适配性评估。</div><div v-else><label>筛选标的 <input v-model="resultFilter" type="search" placeholder="代码或名称"></label> <label>适配性 <select v-model="resultLabel"><option value="">全部</option><option v-for="label in ['strong', 'watch', 'weak', 'insufficient'] as const" :key="label" :value="label">{{ labelText(label) }}</option></select></label></div><p v-if="report.results.length && !visibleRows.length" class="inline-empty">没有匹配的标的。</p><div v-if="visibleRows.length" class="table-wrap"><table><caption class="sr-only">策略适配性评估结果</caption><thead><tr><th>市场</th><th>代码</th><th>中文名</th><th>适配性</th><th>检查项</th><th>训练期</th><th>验证期</th><th>测试期</th><th>有效区间</th></tr></thead><tbody><tr v-for="item in visibleRows" :key="`${item.market}-${item.code}`"><td><span class="market-pill" :class="item.market.toLowerCase()">{{ item.market }}</span></td><td><strong class="code">{{ item.code }}</strong></td><td>{{ item.name || '—' }}</td><td><span class="fitness-score" :class="item.label"><strong>{{ item.suitability_score.toFixed(2) }}</strong><small>{{ labelText(item.label) }}</small></span></td><td><strong>{{ item.passed_checks }} / {{ item.total_checks }}</strong><div class="fitness-periods">{{ item.positive_periods }} 段收益为正</div></td><td :data-testid="`fitness-train-${item.code}`" class="fitness-phase">{{ phaseText(item.train) }}</td><td :data-testid="`fitness-validation-${item.code}`" class="fitness-phase">{{ phaseText(item.validation) }}</td><td :data-testid="`fitness-test-${item.code}`" class="fitness-phase">{{ phaseText(item.test) }}</td><td class="muted-code">{{ item.data_start }}<br>至 {{ item.data_end }}</td></tr></tbody></table></div><nav v-if="resultPages > 1" class="pagination" aria-label="适配结果分页"><button type="button" :disabled="resultPage <= 1" @click="resultPage -= 1">上一页</button><span>{{ resultPage }} / {{ resultPages }}</span><button type="button" :disabled="resultPage >= resultPages" @click="resultPage += 1">下一页</button></nav><div v-if="visibleRows.length" class="fitness-details"><details v-for="item in visibleRows" :key="`details-${item.market}-${item.code}`"><summary>{{ item.market }} {{ item.code }} · 查看检查项</summary><div class="fitness-checks"><span v-for="check in item.checks" :key="check.id" :class="{ passed: check.passed }">{{ check.passed ? '通过' : '未通过' }} · {{ check.label }}</span></div></details></div><div v-if="report.failure_reasons && Object.keys(report.failure_reasons).length" class="failure-summary"><strong>失败摘要</strong><span v-for="(count, reason) in report.failure_reasons" :key="reason">{{ reason }} · {{ count }}</span></div><p v-if="report.diagnostic" class="diagnostic" data-testid="fitness-diagnostic">{{ report.diagnostic }}</p></template></section>
       </div>
       <div v-if="loading && job" class="task-progress task-progress-panel" data-testid="fitness-progress"><div class="task-progress-heading"><span>适配性评估进度</span><strong>{{ Math.round(job.progress * 100) }}%</strong></div><div class="progress-track"><span :style="{ width: `${Math.round(job.progress * 100)}%` }"></span></div><small>已处理 {{ job.total_scanned }} / {{ job.total_candidates || 1 }}</small></div>
 
+      <p v-if="historyError" class="field-error">{{ historyError }}</p>
       <BacktestHistoryPanel
         :items="history"
         :loading="historyLoading"
+        :actions-disabled="loading || restoringTask || historyBusy"
         testid="fitness-history"
         title="历史策略适配性评估"
         empty-text="暂无历史策略适配性评估。"

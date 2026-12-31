@@ -317,7 +317,9 @@ export interface StrategyFitnessReport {
 
 export interface StrategyFitnessJobState {
   job_id: string
-  status: 'queued' | 'running' | 'completed' | 'failed'
+  status: JobStatus
+  phase?: string | null
+  cancel_requested?: boolean
   progress: number
   total_candidates: number
   total_scanned: number

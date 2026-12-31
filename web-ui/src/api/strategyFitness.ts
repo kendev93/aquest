@@ -33,6 +33,13 @@ export async function getStrategyFitnessResults(jobId: string): Promise<Strategy
   return response.data
 }
 
+export async function cancelStrategyFitness(jobId: string): Promise<{ cancelled: boolean }> {
+  const response = await request<{ data: { cancelled: boolean } }>(
+    `${API_BASE}/${encodeURIComponent(jobId)}/cancel`, { method: 'POST' },
+  )
+  return response.data
+}
+
 export async function fetchStrategyFitnessHistory(): Promise<BacktestHistorySummary[]> {
   const response = await request<{ data: BacktestHistorySummary[] }>(`${API_BASE}/history`)
   return response.data

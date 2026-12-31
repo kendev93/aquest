@@ -14,6 +14,7 @@ from aquest.market_data.models import DataStoreStatus
 from aquest.screening.jobs import (
     ActiveJobConflictError,
     JobState,
+    TaskCancelledError,
     TaskUserError,
 )
 from aquest.strategy_fitness.models import StrategyFitnessConfig, StrategyFitnessReport
@@ -81,20 +82,41 @@ def create_strategy_fitness(
     try:
         if payload.universe == "custom" and payload.universe_file:
             require_universe_file(payload.universe_file)
-        resolved_payload = _resolve_payload_dates(payload, resolve_market_status(request))
+        resolved_payload = (
+            payload.model_copy(update={"date_mode": "custom"})
+            if payload.start_date is not None and payload.end_date is not None
+            else _resolve_payload_dates(payload, resolve_market_status(request))
+        )
         config = resolved_payload.to_fitness_config()
         request_snapshot = cast(dict[str, object], resolved_payload.model_dump(mode="json"))
         job_id = uuid.uuid4().hex
 
         def run_fitness(progress: Callable[[int, int], None]) -> dict[str, object]:
             started_at = utc_now()
+
+            def check_cancelled() -> None:
+                if _runner(request).is_cancel_requested(job_id):
+                    raise TaskCancelledError("策略适配性评估已取消")
+
+            def report_progress(current: int, total: int) -> None:
+                check_cancelled()
+                progress(current, total)
+
             try:
-                result = _service(request).run(config, progress)
+                check_cancelled()
+                service = _service(request)
+                result = (
+                    service.run(config, report_progress, check_cancelled=check_cancelled)
+                    if isinstance(service, StrategyFitnessService)
+                    else service.run(config, report_progress)
+                )
             except ValueError as exc:
                 raise TaskUserError(str(exc)) from exc
             result_payload = (
                 result.to_dict() if isinstance(result, StrategyFitnessReport) else dict(result)
             )
+            if not _runner(request).begin_result_save(job_id):
+                raise TaskCancelledError("策略适配性评估已取消")
             finished_at = utc_now()
             save_completed_backtest_history(
                 _store(request),
@@ -148,10 +170,9 @@ def strategy_fitness_history_detail(history_id: str, request: Request) -> dict[s
 @router.delete("/history/{history_id}")
 def delete_strategy_fitness_history(history_id: str, request: Request) -> dict[str, object]:
     with store_guard("策略适配性历史暂不可用", include_runtime=True):
-        record = _store(request).read_backtest_history(history_id)
-        if record is None or record.get("backtest_type") != "strategy_fitness":
-            return {"data": {"deleted": False}}
-        deleted = _store(request).delete_backtest_history(history_id)
+        deleted = _store(request).delete_backtest_history(
+            history_id, backtest_type="strategy_fitness"
+        )
     return {"data": {"deleted": deleted}}
 
 
@@ -161,6 +182,12 @@ def strategy_fitness_status(job_id: str, request: Request) -> dict[str, object]:
     snapshot = state.snapshot()
     snapshot["result"] = None
     return {"data": snapshot}
+
+
+@router.post("/{job_id}/cancel")
+def cancel_strategy_fitness(job_id: str, request: Request) -> dict[str, object]:
+    _state_or_404(job_id, request)
+    return {"data": {"cancelled": _runner(request).request_cancel(job_id)}}
 
 
 @router.get("/{job_id}/results")

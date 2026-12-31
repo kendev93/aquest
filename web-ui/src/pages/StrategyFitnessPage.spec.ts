@@ -147,6 +147,23 @@ describe('StrategyFitnessPage', () => {
     expect(wrapper.get('[data-testid="fitness-test-600000"]').text()).toContain('8.00%')
   })
 
+  it('paginates a large report and exposes checks for rows beyond the first page', async () => {
+    vi.mocked(fitnessApi.getStrategyFitnessResults).mockResolvedValueOnce({
+      ...report,
+      results: Array.from({ length: 57 }, (_, index) => ({
+        ...report.results[0], code: String(600000 + index),
+      })),
+    })
+    const wrapper = mount(StrategyFitnessPage)
+    await flushPromises()
+    await wrapper.get('[data-testid="start-fitness"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('[data-testid="fitness-results"] tbody tr')).toHaveLength(50)
+    await wrapper.get('nav[aria-label="适配结果分页"] button:last-child').trigger('click')
+    expect(wrapper.findAll('[data-testid="fitness-results"] tbody tr')).toHaveLength(7)
+    expect(wrapper.get('[data-testid="fitness-results"] details summary').text()).toContain('600050')
+  })
+
   it('parses a custom formula and configures a metric comparison rule', async () => {
     vi.mocked(formulaApi.parseFormula).mockResolvedValueOnce({
       parameters: [{ name: 'N', default: 5, minimum: 1, maximum: 100, step: 1 }],

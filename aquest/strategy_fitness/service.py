@@ -132,12 +132,21 @@ class StrategyFitnessService:
         self,
         config: StrategyFitnessConfig,
         progress_callback: StrategyFitnessProgressCallback | None = None,
+        *,
+        check_cancelled: Callable[[], None] | None = None,
     ) -> StrategyFitnessReport:
         refs = self._list_refs(config)
         parsed = (
             parse_formula(config.strategy.formula_text) if config.strategy.formula_text else None
         )
-        frames, failures = self._read_frames(refs)
+        frames: dict[str, pd.DataFrame] = {}
+        failures: Counter[str] = Counter()
+        for offset in range(0, len(refs), 64):
+            if check_cancelled is not None:
+                check_cancelled()
+            batch, batch_failures = self._read_frames(refs[offset : offset + 64])
+            frames.update(batch)
+            failures.update(batch_failures)
         if not frames:
             if progress_callback is not None:
                 progress_callback(len(refs), len(refs))
@@ -172,12 +181,17 @@ class StrategyFitnessService:
                 ): ref
                 for ref in cached_refs
             }
-            completed = 0
-            for future in as_completed(futures):
-                results.append(future.result())
-                completed += 1
-                if progress_callback is not None:
-                    progress_callback(skipped + completed, len(refs))
+            try:
+                for completed, future in enumerate(as_completed(futures), start=1):
+                    if check_cancelled is not None:
+                        check_cancelled()
+                    results.append(future.result())
+                    if progress_callback is not None:
+                        progress_callback(skipped + completed, len(refs))
+            finally:
+                for future in futures:
+                    if not future.done():
+                        future.cancel()
 
         results.sort(key=lambda item: (-item.suitability_score, item.market, item.code))
         return StrategyFitnessReport(
