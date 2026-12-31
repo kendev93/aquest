@@ -7,7 +7,7 @@ from datetime import date, datetime, timezone
 import pandas as pd
 import pytest
 
-from aquest.adapters.online_market_client import OnlineMarketClient
+from aquest.adapters.online_market_client import OnlineDataError, OnlineMarketClient
 from aquest.market_data.benchmark import BENCHMARK_SYMBOL, sync_benchmark
 from aquest.market_data.market_caps import (
     MARKET_CAP_SYNC_META_KEY,
@@ -375,3 +375,16 @@ def test_sync_benchmark_also_stores_daily_market_cap(tmp_path) -> None:
     market_cap = result["market_cap"]
     assert isinstance(market_cap, dict) and market_cap["status"] == "ok"
     assert store.read_market_cap_dates() == {target}
+
+
+def test_fetch_market_cap_history_rejects_an_empty_intermediate_page() -> None:
+    transport = _Transport(
+        [
+            {"result": {"pages": 2, "data": [{"SECURITY_CODE": "600000"}]}},
+            {"result": {"pages": 2, "data": []}},
+        ]
+    )
+    with pytest.raises(OnlineDataError, match="分页不完整"):
+        OnlineMarketClient(transport=transport).fetch_market_cap_history(
+            date(2026, 12, 30), timeout=8.0
+        )

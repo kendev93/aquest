@@ -511,6 +511,7 @@ class OnlineMarketClient:
         rows: list[Mapping[str, object]] = []
         page = 1
         pages = 1
+        expected_rows = 0
         while page <= pages and page <= _VALUE_ANALYSIS_MAX_PAGES:
             _check_cancelled(abort_check)
             payload = self._request(
@@ -537,12 +538,24 @@ class OnlineMarketClient:
                     if error_code in {0, 9201} or "为空" in message:
                         return []
                 raise OnlineDataError("东财历史市值响应缺少 result")
+            reported_pages = _nonnegative_int(result_value.get("pages"))
+            if page == 1:
+                pages = max(1, reported_pages)
+                expected_rows = _nonnegative_int(result_value.get("count"))
+                if pages > _VALUE_ANALYSIS_MAX_PAGES:
+                    raise OnlineDataError("东财历史市值页数超过上限，无法确认数据完整")
+            elif reported_pages != pages:
+                raise OnlineDataError("东财历史市值分页总数发生变化，请重试")
             page_rows = _mapping_rows(result_value.get("data"))
             if not page_rows:
-                break
+                if page == 1 and pages == 1 and expected_rows == 0:
+                    return []
+                raise OnlineDataError(f"东财历史市值分页不完整：第 {page}/{pages} 页为空")
             rows.extend(page_rows)
-            pages = max(1, _nonnegative_int(result_value.get("pages")))
             page += 1
+
+        if expected_rows and len(rows) != expected_rows:
+            raise OnlineDataError("东财历史市值返回条数与分页总数不一致")
 
         records: list[MarketCapDailyRecord] = []
         for row in rows:

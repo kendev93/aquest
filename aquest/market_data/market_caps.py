@@ -272,6 +272,8 @@ def backfill_market_cap_history(
                 processed += 1
                 try:
                     _, records = future.result()
+                    if not records:
+                        raise MarketCapSyncError("已完成交易日没有返回有效市值")
                 except Exception as exc:  # noqa: BLE001 - 单日失败可重试
                     failed.append(day)
                     consecutive_failures += 1
