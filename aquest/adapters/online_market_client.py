@@ -11,6 +11,7 @@ from datetime import date
 import pandas as pd
 
 from aquest.market_data.adjustment import CorporateAction, compute_factor_ratio
+from aquest.market_data.market_caps import MarketCapDailyRecord
 from aquest.market_data.models import MarketCode
 from aquest.market_data.staging import is_throttling_error
 
@@ -57,6 +58,13 @@ from .online_provider import (
     _should_fetch_next_page,
     _tencent_reports_shares,
     _valid_empty_frame,
+)
+
+_VALUE_ANALYSIS_PAGE_SIZE = 10_000
+_VALUE_ANALYSIS_MAX_PAGES = 20
+_VALUE_ANALYSIS_COLUMNS = (
+    "SECURITY_CODE,TRADE_DATE,CLOSE_PRICE,TOTAL_MARKET_CAP,"
+    "NOTLIMITED_MARKETCAP_A,TOTAL_SHARES,FREE_SHARES_A"
 )
 
 
@@ -475,6 +483,96 @@ class OnlineMarketClient:
                 )
             )
         return actions, skipped
+
+    def fetch_market_cap_history(
+        self,
+        trade_date: date,
+        *,
+        timeout: float,
+        abort_check: AbortCheck | None = None,
+    ) -> list[MarketCapDailyRecord]:
+        """拉取指定交易日全市场的收盘总市值、流通A股市值与股本。
+
+        数据来自东财数据中心估值分析报告 ``RPT_VALUEANALYSIS_DET``：覆盖自
+        2018-01-02 起至最新交易日，非交易日返回空列表，不当作错误。
+
+        Args:
+            trade_date: 目标交易日。
+            timeout: 单次请求超时秒数。
+            abort_check: 取消检查回调。
+
+        Returns:
+            按代码排序的市值记录列表。
+
+        Raises:
+            OnlineDataError: 响应格式无效或上游返回非空数据错误。
+        """
+
+        rows: list[Mapping[str, object]] = []
+        page = 1
+        pages = 1
+        while page <= pages and page <= _VALUE_ANALYSIS_MAX_PAGES:
+            _check_cancelled(abort_check)
+            payload = self._request(
+                _EASTMONEY_SHAREBONUS_URL,
+                {
+                    "reportName": "RPT_VALUEANALYSIS_DET",
+                    "columns": _VALUE_ANALYSIS_COLUMNS,
+                    "filter": f"(TRADE_DATE='{trade_date.isoformat()}')",
+                    "pageNumber": page,
+                    "pageSize": _VALUE_ANALYSIS_PAGE_SIZE,
+                    "sortColumns": "SECURITY_CODE",
+                    "sortTypes": 1,
+                    "source": "WEB",
+                    "client": "WEB",
+                },
+                timeout,
+            )
+            _check_cancelled(abort_check)
+            result_value = payload.get("result")
+            if not isinstance(result_value, Mapping):
+                if page == 1:
+                    error_code = _nonnegative_int(payload.get("code"))
+                    message = str(payload.get("message") or "")
+                    if error_code in {0, 9201} or "为空" in message:
+                        return []
+                raise OnlineDataError("东财历史市值响应缺少 result")
+            page_rows = _mapping_rows(result_value.get("data"))
+            if not page_rows:
+                break
+            rows.extend(page_rows)
+            pages = max(1, _nonnegative_int(result_value.get("pages")))
+            page += 1
+
+        records: list[MarketCapDailyRecord] = []
+        for row in rows:
+            code = _clean_code(row.get("SECURITY_CODE"))
+            market = _market_for_stock_code(code) if code else None
+            if code is None or market is None:
+                continue
+            close = _number(row.get("CLOSE_PRICE"))
+            total_mv = _number(row.get("TOTAL_MARKET_CAP"))
+            float_mv = _number(row.get("NOTLIMITED_MARKETCAP_A"))
+            total_shares = _number(row.get("TOTAL_SHARES"))
+            float_shares = _number(row.get("FREE_SHARES_A"))
+            if close <= 0 or total_mv <= 0 or float_mv <= 0 or total_shares <= 0:
+                continue
+            if float_shares <= 0:
+                continue
+            records.append(
+                MarketCapDailyRecord(
+                    market=market,
+                    code=code,
+                    trade_date=trade_date,
+                    close_price=close,
+                    total_market_cap=total_mv,
+                    float_market_cap=float_mv,
+                    total_shares=total_shares,
+                    float_shares=float_shares,
+                )
+            )
+        records.sort(key=lambda item: (item.market, item.code))
+        return records
 
     def fetch_daily_history(
         self,

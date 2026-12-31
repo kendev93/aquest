@@ -92,6 +92,11 @@ export interface MarketSyncResult {
   empty_after_refresh?: string[]
   range_start?: string | null
   range_end?: string | null
+  /** 历史市值回补结果：抓取/跳过的交易日数与失败日期。 */
+  dates_total?: number
+  dates_skipped?: number
+  dates_fetched?: number
+  failed_dates?: string[]
 }
 
 
@@ -157,6 +162,20 @@ export interface MarketBenchmarkStatus {
 }
 
 
+/** 按日历史市值表的覆盖范围与最近一次同步结果。 */
+export interface MarketCapStatus {
+  start: string | null
+  end: string | null
+  last_sync?: {
+    status?: string
+    trade_date?: string | null
+    rows?: number
+    message?: string
+    updated_at?: string
+  } | null
+}
+
+
 export interface DataStoreStatus {
   database_path: string
   schema_version: number
@@ -181,6 +200,8 @@ export interface DataStoreStatus {
   market_sync_lock?: Record<string, unknown> | null
   /** 模拟盘对比基准：最新日期与最近一次同步结果，失败时页面上要能看见。 */
   benchmark?: MarketBenchmarkStatus | null
+  /** 按日历史市值：覆盖起止日期与最近一次同步结果。 */
+  market_cap?: MarketCapStatus | null
 }
 
 

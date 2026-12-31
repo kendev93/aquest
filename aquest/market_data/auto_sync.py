@@ -25,6 +25,7 @@ from aquest.indicators.precompute import (
 )
 from aquest.market_data.benchmark import BENCHMARK_SPECS, sync_benchmark
 from aquest.market_data.dates import parse_iso_date
+from aquest.market_data.market_caps import MARKET_CAP_BACKFILL_DESCRIPTION
 from aquest.market_data.models import DataStoreStatus, stored_end_year
 from aquest.market_data.store import MarketDataStore
 from aquest.market_data.sync_call import call_market_sync
@@ -63,6 +64,7 @@ MARKET_SYNC_JOB_DESCRIPTIONS = frozenset(
         AUTO_SYNC_DESCRIPTION,
         HEALTH_CHECK_DESCRIPTION,
         HEALTH_REPAIR_DESCRIPTION,
+        MARKET_CAP_BACKFILL_DESCRIPTION,
     }
 )
 ACTIVE_DATA_JOB_DESCRIPTIONS = frozenset(

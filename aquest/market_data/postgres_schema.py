@@ -177,6 +177,18 @@ MARKET_TABLES: dict[str, tuple[str, ...]] = {
         "provider text NOT NULL DEFAULT 'eastmoney'",
         "imported_at timestamp NOT NULL",
     ),
+    "market_cap_daily": (
+        "market text NOT NULL",
+        "code text NOT NULL",
+        "trade_date date NOT NULL",
+        "close_price double precision NOT NULL",
+        "total_market_cap double precision NOT NULL",
+        "float_market_cap double precision NOT NULL",
+        "total_shares double precision NOT NULL",
+        "float_shares double precision NOT NULL",
+        "source text NOT NULL DEFAULT 'eastmoney'",
+        "updated_at timestamp NOT NULL",
+    ),
 }
 
 OPERATION_TABLES: dict[str, tuple[str, ...]] = {
@@ -394,6 +406,7 @@ TABLE_CONSTRAINTS: dict[str, tuple[str, ...]] = {
     ),
     "benchmark_daily": ("PRIMARY KEY (symbol, trade_date)",),
     "corporate_actions": ("PRIMARY KEY (market, code, ex_date)",),
+    "market_cap_daily": ("PRIMARY KEY (market, code, trade_date)",),
     "strategy_discovery_replay_history": ("UNIQUE (experiment_id, leaderboard)",),
     "saved_strategies": ("UNIQUE (name)",),
     "strategy_tracking": ("PRIMARY KEY (strategy_id, trade_date)",),
@@ -430,6 +443,7 @@ _INDEXES = (
     "WHERE price_basis = 'raw' AND bar_status = 'completed'",
     "CREATE INDEX IF NOT EXISTS daily_bars_completed_date_idx "
     "ON daily_bars (trade_date) WHERE bar_status = 'completed'",
+    "CREATE INDEX IF NOT EXISTS market_cap_daily_trade_date_idx ON market_cap_daily (trade_date)",
 )
 
 _FUNCTION_NAMES = (

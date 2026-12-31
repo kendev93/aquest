@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Protocol
 
+from aquest.market_data.market_caps import sync_market_cap_daily
 from aquest.market_data.store import MarketDataStore
 
 #: 前复权含分红再投资，口径接近沪深300全收益，仍扣 ETF 管理费与跟踪误差。
@@ -199,6 +200,10 @@ def sync_benchmark(
         if failures:
             result["message"] = "基准行情刷新失败：" + "；".join(failures)
     refresh_market_cap_snapshot(store, source, as_of=end_date or now.date())
+    resolved_cap_date = end_date or store.latest_trade_date() or now.date()
+    result["market_cap"] = sync_market_cap_daily(
+        store, source, trade_date=resolved_cap_date, now=now
+    )
     try:
         store.set_meta(
             BENCHMARK_SYNC_META_KEY,

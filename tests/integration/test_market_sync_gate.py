@@ -29,6 +29,7 @@ from aquest.market_data.benchmark import (
     NASDAQ_BENCHMARK_SYMBOL,
     SMALLCAP_BENCHMARK_SYMBOL,
 )
+from aquest.market_data.market_caps import MarketCapDailyRecord
 from aquest.market_data.store import MarketDataStore
 from aquest.market_data.sync_session import (
     record_synced_session,
@@ -129,6 +130,27 @@ class _FakeSyncService:
             (_PREVIOUS, 4.0),
             (_TODAY, 4.1),
         )
+
+    def fetch_market_cap_history(
+        self,
+        trade_date: date,
+        *,
+        timeout: float = 30.0,
+        abort_check: object = None,
+    ) -> list[MarketCapDailyRecord]:
+        del timeout, abort_check
+        return [
+            MarketCapDailyRecord(
+                market="SH",
+                code="600000",
+                trade_date=trade_date,
+                close_price=10.0,
+                total_market_cap=20e8,
+                float_market_cap=10e8,
+                total_shares=2e8,
+                float_shares=1e8,
+            )
+        ]
 
 
 @contextmanager
@@ -301,6 +323,38 @@ def test_sync_refreshes_the_simulation_benchmark(tmp_path: Path) -> None:
         assert series[NASDAQ_BENCHMARK_SYMBOL]["rows"] == 4
         assert series[SMALLCAP_BENCHMARK_SYMBOL]["end"] == _TODAY.isoformat()
         assert series[NASDAQ_BENCHMARK_SYMBOL]["end"] == _TODAY.isoformat()
+
+
+def test_market_cap_backfill_job_exposes_coverage_and_is_resumable(tmp_path: Path) -> None:
+    """历史市值可以后台回补；已存在的交易日跳过，结果与状态在本地行情页可见。"""
+
+    with _gate_client(tmp_path) as (client, store, _service):
+        created = client.post("/api/v1/market-data/market-cap/backfill")
+        assert created.status_code == 202
+        job_id = created.json()["data"]["job_id"]
+        _settle(client, job_id)
+
+        state = client.get(f"/api/v1/market-data/jobs/{job_id}").json()["data"]
+        assert state["status"] == "completed"
+        assert state["result"]["status"] == "ok"
+        assert state["result"]["dates_fetched"] == 7
+        assert state["result"]["rows"] == 7
+        assert state["result"]["errors"] == 0
+        expected_dates = {_TODAY - timedelta(days=offset) for offset in range(7)}
+        assert store.read_market_cap_dates() == expected_dates
+
+        status = client.get("/api/v1/market-data/store").json()["data"]["market_cap"]
+        assert status["start"] == (_TODAY - timedelta(days=6)).isoformat()
+        assert status["end"] == _TODAY.isoformat()
+        assert status["last_sync"]["status"] == "ok"
+
+        again = client.post("/api/v1/market-data/market-cap/backfill")
+        assert again.status_code == 202
+        again_job_id = again.json()["data"]["job_id"]
+        _settle(client, again_job_id)
+        second = client.get(f"/api/v1/market-data/jobs/{again_job_id}").json()["data"]
+        assert second["result"]["dates_fetched"] == 0
+        assert second["result"]["dates_skipped"] == 7
 
 
 def test_benchmark_sync_failure_stays_visible_on_the_store_status(tmp_path: Path) -> None:

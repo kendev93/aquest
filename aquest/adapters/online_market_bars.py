@@ -10,6 +10,10 @@ from typing import Any
 import pandas as pd
 
 from aquest.market_data.benchmark import BENCHMARK_FETCH_TIMEOUT_SECONDS, BENCHMARK_SYMBOL
+from aquest.market_data.market_caps import (
+    MARKET_CAP_FETCH_TIMEOUT_SECONDS,
+    MarketCapDailyRecord,
+)
 from aquest.market_data.models import InstrumentBoard, InstrumentType, MarketCode
 from aquest.market_data.staging import is_throttling_error
 from aquest.market_data.store import MarketDataStore
@@ -240,6 +244,29 @@ class _OnlineBarsMixin(_OnlineMarketSyncBase):
         if not caps:
             raise OnlineDataError("行情源没有返回有效市值快照")
         return caps
+
+    def fetch_market_cap_history(
+        self,
+        trade_date: date,
+        *,
+        timeout: float = MARKET_CAP_FETCH_TIMEOUT_SECONDS,
+        abort_check: AbortCheck | None = None,
+    ) -> list[MarketCapDailyRecord]:
+        """拉取指定交易日全市场历史市值记录。"""
+
+        module = self._module_factory()
+        fetcher = getattr(module, "fetch_market_cap_history", None)
+        if not callable(fetcher):
+            raise OnlineProviderUnavailable("当前行情源不支持历史市值")
+        raw: object = fetcher(trade_date, timeout=timeout, abort_check=abort_check)
+        if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes)):
+            raise OnlineDataError("行情源返回的历史市值格式无效")
+        records: list[MarketCapDailyRecord] = []
+        for item in raw:
+            if not isinstance(item, MarketCapDailyRecord):
+                raise OnlineDataError("行情源返回的历史市值包含无效记录")
+            records.append(item)
+        return records
 
     def fetch_daily_bars(
         self,

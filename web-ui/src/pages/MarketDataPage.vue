@@ -9,6 +9,7 @@ import {
   cancelMarketDataJob,
   createHealthCheck,
   createHealthRepair,
+  createMarketCapBackfill,
   createOnlineRefresh,
   createOnlineSync,
   fetchActiveMarketDataJobs,
@@ -121,6 +122,17 @@ const {
 const selectedTitle = computed(() => (
   selected.value ? `${selected.value.market} ${selected.value.code}` : '请选择品种'
 ))
+
+const marketCapMetaText = computed(() => {
+  const cap = storeStatus.value?.market_cap
+  if (!cap?.end) return ''
+  const range = cap.start ? `${cap.start} → ${cap.end}` : cap.end
+  const lastSync = cap.last_sync
+  const failure = lastSync?.status === 'failed' && lastSync.message
+    ? ` · 最近同步失败：${lastSync.message}`
+    : ''
+  return `历史市值覆盖 ${range}${failure}`
+})
 
 function apiMessage(error: unknown): string {
   return describeError(error, { fallback: '行情数据读取失败，请检查数据导入状态后重试。' })
@@ -365,6 +377,34 @@ async function syncOnlineData(): Promise<void> {
     await waitForJob(job.job_id ?? '')
     await loadStoreStatus()
     await loadInstruments()
+  } catch (error) {
+    message.value = apiMessage(error)
+  } finally {
+    syncLoading.value = false
+    syncLabel.value = ''
+  }
+}
+
+async function syncMarketCapHistory(): Promise<void> {
+  syncLoading.value = true
+  syncLabel.value = '正在回补历史市值…'
+  message.value = ''
+  syncNotice.value = ''
+  try {
+    const job = await createMarketCapBackfill()
+    beginJob(job.job_id, job.status)
+    await waitForJob(job.job_id)
+    await loadStoreStatus()
+    const result = marketJob.value?.result
+    if (result) {
+      const fetched = typeof result.dates_fetched === 'number' ? result.dates_fetched : 0
+      const skipped = typeof result.dates_skipped === 'number' ? result.dates_skipped : 0
+      const failed = typeof result.errors === 'number' ? result.errors : 0
+      const rows = typeof result.rows === 'number' ? result.rows : 0
+      message.value = failed > 0
+        ? `历史市值回补部分完成：写入 ${fetched} 个交易日 / ${rows} 行，跳过 ${skipped} 个已有交易日，失败 ${failed} 个交易日。可再次点「补全历史市值」重试缺失日期。`
+        : `历史市值回补完成：写入 ${fetched} 个交易日 / ${rows} 行，跳过 ${skipped} 个已有交易日。`
+    }
   } catch (error) {
     message.value = apiMessage(error)
   } finally {
@@ -772,6 +812,7 @@ function instrumentLabel(type: LocalInstrument['instrument_type']): string {
           <span v-if="benchmarkMetaText" data-testid="market-benchmark-meta">{{ benchmarkMetaText }}</span>
           <span v-if="benchmarkSyncText" :class="{ 'scope-warning': benchmarkSyncFailed }" data-testid="market-benchmark-sync">{{ benchmarkSyncText }}</span>
           <span v-if="benchmarkBehindText" class="scope-warning" data-testid="market-benchmark-behind">{{ benchmarkBehindText }}</span>
+          <span v-if="marketCapMetaText" data-testid="market-cap-meta">{{ marketCapMetaText }}</span>
         </div>
         <div class="market-sync-form">
           <div class="scope-config" data-testid="market-sync-scope">
@@ -784,6 +825,7 @@ function instrumentLabel(type: LocalInstrument['instrument_type']): string {
           <div class="market-sync-actions">
             <button class="primary-button" data-testid="market-sync-online" type="button" :disabled="syncLoading" @click="syncOnlineData">同步行情</button>
             <button class="secondary-button" data-testid="market-online-refresh" type="button" :disabled="syncLoading" @click="refreshOnlineData">{{ syncLoading ? '重下中…' : '删除并重下全部历史' }}</button>
+            <button class="secondary-button" data-testid="market-cap-backfill" type="button" :disabled="syncLoading" @click="syncMarketCapHistory">补全历史市值</button>
           </div>
           <div v-if="marketJob" class="sync-progress" data-testid="market-data-progress">
           <div class="sync-progress-heading"><span>{{ marketJobTitle }}</span><div class="sync-progress-actions"><button v-if="marketJob.status === 'queued' || marketJob.status === 'running'" class="text-button" data-testid="market-sync-cancel" type="button" :disabled="marketJob.cancel_requested || marketJob.phase === 'cancelling'" @click="cancelActiveMarketJob(marketJob.job_id)">{{ marketJob.cancel_requested || marketJob.phase === 'cancelling' ? '取消中…' : '取消任务' }}</button><strong>{{ Math.round(marketJob.progress * 100) }}%</strong></div></div>

@@ -18,6 +18,7 @@ vi.mock('../api/marketData', async () => {
     fetchActiveMarketDataJobs: vi.fn(),
     createOnlineSync: vi.fn(),
     createOnlineRefresh: vi.fn(),
+    createMarketCapBackfill: vi.fn(),
     createHealthCheck: vi.fn(),
     createHealthRepair: vi.fn(),
     getMarketDataJob: vi.fn(),
@@ -154,6 +155,53 @@ describe('MarketDataPage', () => {
       '最近一次基准同步：写入 2871 根',
     )
     expect(wrapper.find('[data-testid="market-benchmark-behind"]').exists()).toBe(false)
+  })
+
+  it('shows historical market cap coverage and runs the backfill job', async () => {
+    vi.mocked(marketApi.fetchStoreStatus).mockResolvedValueOnce({
+      database_path: '/data/market/aquest-primary',
+      schema_version: 18,
+      instrument_count: 2,
+      bar_count: 580,
+      data_start: '2020-01-01',
+      data_end: '2026-12-30',
+      last_online_sync_at: '2026-12-30T18:20:00+08:00',
+      market_cap: {
+        start: '2018-01-02',
+        end: '2026-12-30',
+        last_sync: { status: 'ok', trade_date: '2026-12-30', rows: 5585 },
+      },
+    })
+    vi.mocked(marketApi.createMarketCapBackfill).mockResolvedValue({
+      job_id: 'cap-1',
+      status: 'queued',
+    })
+    vi.mocked(marketApi.getMarketDataJob).mockResolvedValue({
+      job_id: 'cap-1',
+      description: '历史市值回补',
+      status: 'completed',
+      progress: 1,
+      total_candidates: 3,
+      total_scanned: 3,
+      errors: 0,
+      error: null,
+      result: { rows: 5585, dates_fetched: 2, dates_skipped: 1, errors: 0 },
+    })
+
+    const wrapper = mountPage()
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="market-cap-meta"]').text()).toContain(
+      '历史市值覆盖 2018-01-02 → 2026-12-30',
+    )
+
+    await wrapper.get('[data-testid="market-cap-backfill"]').trigger('click')
+    await flushPromises()
+
+    expect(marketApi.createMarketCapBackfill).toHaveBeenCalledTimes(1)
+    expect(wrapper.get('[data-testid="market-data-message"]').text()).toContain(
+      '历史市值回补完成：写入 2 个交易日 / 5585 行，跳过 1 个已有交易日',
+    )
   })
 
   it('marks a failed benchmark sync and a stale benchmark on the market page', async () => {

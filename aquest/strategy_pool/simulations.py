@@ -463,6 +463,9 @@ class PoolSimulations(_SimulationPlanningMixin):
         """带 key 查看详情时附加持仓、成交、基准与明细指标。"""
 
         trades = self._named_trades(state["trades"], state["positions"])
+        symbols = [
+            (str(item.get("market") or ""), str(item.get("code") or "")) for item in positions
+        ]
         return {
             "positions": self._positions_with_latest_change(positions),
             "trades_total": len(trades),
@@ -473,7 +476,7 @@ class PoolSimulations(_SimulationPlanningMixin):
             "nasdaq_benchmark": nasdaq,
             "holdings_benchmark": holdings,
             "market_cap_style": position_market_cap_style(
-                positions, read_market_cap_snapshot(self.store)
+                positions, read_market_cap_snapshot(self.store, symbols)
             ),
             "next_actions": self._next_actions_safe(config, state),
             "metrics": detail_metrics(

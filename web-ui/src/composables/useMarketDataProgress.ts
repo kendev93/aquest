@@ -71,6 +71,7 @@ export function useMarketDataProgress(options: MarketDataProgressOptions) {
     merging: '正在合并行情分片…',
     cleanup: '正在清理临时分片…',
     precomputing: '正在重算指标缓存…',
+    market_caps: '正在回补历史市值…',
   }
 
   /** 进度条的数字是**按阶段**归一的：合并阶段会从现在的 99% 掉回 60% 左右，所以百分比必须跟着阶段名一起看。 */
@@ -287,6 +288,7 @@ export function useMarketDataProgress(options: MarketDataProgressOptions) {
   function progressUnit(job: MarketSyncJobState | null): string {
     // 合并与清理现在是几步就做完的事，用「只/秒」去外推只剩几十毫秒的剩余没有意义。
     if (job?.phase === 'merging' || job?.phase === 'cleanup') return ''
+    if (job?.phase === 'market_caps') return '个交易日'
     return '只'
   }
 
@@ -344,6 +346,9 @@ export function useMarketDataProgress(options: MarketDataProgressOptions) {
       const done = typeof metadata.precompute_done === 'number' ? metadata.precompute_done : 0
       const total = typeof metadata.precompute_total === 'number' ? metadata.precompute_total : 0
       return total > 0 ? `已重算 ${done} / ${total} 只` : '正在重算指标缓存…'
+    }
+    if (job.phase === 'market_caps') {
+      return `已回补 ${job.total_scanned} / ${job.total_candidates} 个交易日`
     }
     if (job.phase === 'fetching') {
       const downloaded = typeof metadata.downloaded_targets === 'number'

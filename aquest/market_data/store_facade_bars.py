@@ -9,6 +9,7 @@ from pathlib import Path
 import pandas as pd
 
 from .adjustment import CorporateAction
+from .market_caps import MarketCapDailyRecord
 from .models import InstrumentBoard, InstrumentRef, InstrumentType, StockRef
 from .staging import StageMergeReport
 from .store_bars import BarsStore
@@ -16,6 +17,7 @@ from .store_base import DEFAULT_PRICE_BASIS
 from .store_benchmarks import BenchmarkBarsStore
 from .store_calendar import TradingCalendarStore
 from .store_corporate_actions import CorporateActionsStore
+from .store_market_caps import MarketCapsStore
 
 
 class _MarketDataStoreBarsMixin:
@@ -25,6 +27,7 @@ class _MarketDataStoreBarsMixin:
     _actions: CorporateActionsStore
     _calendar: TradingCalendarStore
     _benchmarks: BenchmarkBarsStore
+    _market_caps: MarketCapsStore
 
     def update_instrument_names(self, names: Mapping[tuple[str, str], str | None]) -> int:
         return self._bars.update_instrument_names(names)
@@ -258,6 +261,31 @@ class _MarketDataStoreBarsMixin:
             start_date=start_date,
             end_date=end_date,
         )
+
+    def upsert_market_cap_daily(self, records: Sequence[MarketCapDailyRecord]) -> int:
+        return self._market_caps.upsert_market_cap_daily(records)
+
+    def read_latest_market_caps(
+        self,
+        symbols: Sequence[tuple[str, str]] | None = None,
+    ) -> tuple[date | None, dict[str, float]]:
+        return self._market_caps.read_latest_market_caps(symbols)
+
+    def read_market_caps_on(
+        self,
+        trade_date: date,
+        symbols: Sequence[tuple[str, str]] | None = None,
+    ) -> dict[str, float]:
+        return self._market_caps.read_market_caps_on(trade_date, symbols)
+
+    def read_market_cap_dates(self) -> set[date]:
+        return self._market_caps.read_market_cap_dates()
+
+    def latest_market_cap_date(self) -> date | None:
+        return self._market_caps.latest_market_cap_date()
+
+    def market_cap_coverage(self) -> tuple[date | None, date | None]:
+        return self._market_caps.market_cap_coverage()
 
     def read_authoritative_trading_dates(
         self,

@@ -147,6 +147,17 @@ export async function createOnlineRefresh(payload: {
 }
 
 /**
+ * 回补 2018 年以来缺失的按日历史市值；已存在的交易日会自动跳过。
+ */
+export async function createMarketCapBackfill(): Promise<{ job_id: string; status: string }> {
+  const response = await request<{ data: { job_id: string; status: string } }>(
+    `${API_BASE}/market-cap/backfill`,
+    { method: 'POST' },
+  )
+  return response.data
+}
+
+/**
  * 提交一次行情体检。600 万行的库实测约 10 秒，所以走任务而不是同步返回。
  */
 export async function createHealthCheck(): Promise<{ job_id: string; status: string }> {

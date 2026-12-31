@@ -39,6 +39,7 @@ from .store_facade_history import _MarketDataStoreHistoryMixin
 from .store_health import HealthStore, build_report
 from .store_history import HistoryStore
 from .store_indicator_cache import IndicatorCacheStore
+from .store_market_caps import MarketCapsStore
 
 
 class MarketDataStore(
@@ -63,6 +64,7 @@ class MarketDataStore(
         self._actions = CorporateActionsStore(self)
         self._calendar = TradingCalendarStore(self)
         self._benchmarks = BenchmarkBarsStore(self)
+        self._market_caps = MarketCapsStore(self)
         self._history = HistoryStore(self)
         self._health = HealthStore(self)
         self._indicator_cache = IndicatorCacheStore(self)

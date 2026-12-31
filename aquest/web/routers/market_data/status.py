@@ -18,6 +18,7 @@ from aquest.market_data.benchmark import (
     BENCHMARK_SYNC_META_KEY,
     BenchmarkSpec,
 )
+from aquest.market_data.market_caps import MARKET_CAP_SYNC_META_KEY
 from aquest.market_data.store import MarketDataStoreError
 
 from ._shared import _market_status, _runner, _service, _storage_error_message, _store
@@ -110,6 +111,36 @@ def _benchmark_status(request: Request) -> dict[str, object]:
     }
 
 
+def _market_cap_status(request: Request) -> dict[str, object]:
+    """按日历史市值表的覆盖范围与最近一次同步结果。"""
+
+    empty: dict[str, object] = {"start": None, "end": None, "last_sync": None}
+    try:
+        with _store(request).read_session() as connection:
+            row = connection.execute(
+                "SELECT MIN(trade_date), MAX(trade_date) FROM market_cap_daily"
+            ).fetchone()
+            meta = connection.execute(
+                "SELECT value FROM data_meta WHERE key = ?",
+                [MARKET_CAP_SYNC_META_KEY],
+            ).fetchone()
+    except (OSError, RuntimeError):
+        return empty
+    last_sync: dict[str, object] | None = None
+    if meta:
+        try:
+            parsed = json.loads(str(meta[0]))
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, dict):
+            last_sync = parsed
+    return {
+        "start": _iso(row[0]) if row is not None else None,
+        "end": _iso(row[1]) if row is not None else None,
+        "last_sync": last_sync,
+    }
+
+
 @router.get("/capabilities", response_model=None)
 def market_data_capabilities(request: Request) -> dict[str, object]:
     service = _service(request)
@@ -137,6 +168,7 @@ def market_data_store_status(request: Request) -> dict[str, object] | JSONRespon
         data["full_market_sync_supported"] = False
         data["market_sync_lock"] = None
         data["benchmark"] = _benchmark_status(request)
+        data["market_cap"] = _market_cap_status(request)
         auto_sync_job_id = getattr(request.app.state, "auto_sync_job_id", None)
         if auto_sync_job_id:
             auto_sync_state = _runner(request).get(auto_sync_job_id)

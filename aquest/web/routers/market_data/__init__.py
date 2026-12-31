@@ -41,6 +41,7 @@ from .status import market_data_capabilities, market_data_store_status
 from .sync import (
     create_eastmoney_backfill_job,
     create_full_refresh_job,
+    create_market_cap_backfill_job,
     create_online_sync_job,
     create_sync_job,
     sync_job_status,
@@ -77,6 +78,7 @@ __all__ = [
     "create_health_check_job",
     "create_health_repair_job",
     "create_indicator_precompute_job",
+    "create_market_cap_backfill_job",
     "create_online_sync_job",
     "create_sync_job",
     "delete_market_bars",

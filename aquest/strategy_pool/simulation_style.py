@@ -20,15 +20,45 @@ MARKET_CAP_BUCKETS: tuple[tuple[str, str, float, float], ...] = (
 )
 
 
-def read_market_cap_snapshot(store: Any) -> tuple[str | None, dict[str, float]]:
-    """读取行情库里的最近一次全 A 股流通市值快照。
+def read_market_cap_snapshot(
+    store: Any,
+    symbols: Sequence[tuple[str, str]] | None = None,
+) -> tuple[str | None, dict[str, float]]:
+    """读取行情库里的流通市值：优先按日历史表最新一天，缺失时回退旧快照。
 
     Args:
-        store: 行情数据存储对象，提供 ``get_meta``。
+        store: 行情数据存储对象；新库提供 ``read_latest_market_caps``，
+            旧库或测试替身只提供 ``get_meta``。
+        symbols: 需要查询的 ``(market, code)`` 列表；不传时读取全市场最新一天。
 
     Returns:
-        ``(as_of, {symbol: 流通市值亿元})``；快照缺失或损坏时返回 ``(None, {})``。
+        ``(as_of, {symbol: 流通市值亿元})``；无数据或格式损坏时返回 ``(None, {})``。
     """
+
+    reader = getattr(store, "read_latest_market_caps", None)
+    if callable(reader):
+        try:
+            raw_date, raw_caps = reader(symbols)
+        except Exception:  # noqa: BLE001 - 展示数据失败时退回旧快照
+            raw_date, raw_caps = None, {}
+        if isinstance(raw_caps, Mapping) and raw_caps:
+            caps: dict[str, float] = {}
+            for symbol, value in raw_caps.items():
+                try:
+                    number = float(value)
+                except (TypeError, ValueError):
+                    continue
+                if isinstance(symbol, str) and symbol and math.isfinite(number) and number > 0:
+                    caps[symbol] = number
+            if caps:
+                as_of = (
+                    raw_date.isoformat()
+                    if hasattr(raw_date, "isoformat")
+                    else raw_date
+                    if isinstance(raw_date, str)
+                    else None
+                )
+                return as_of, caps
 
     try:
         raw = store.get_meta(MARKET_CAP_SNAPSHOT_META_KEY)
@@ -45,7 +75,7 @@ def read_market_cap_snapshot(store: Any) -> tuple[str | None, dict[str, float]]:
     raw_as_of = payload.get("as_of")
     as_of = raw_as_of if isinstance(raw_as_of, str) else None
     items = payload.get("float_mv")
-    caps: dict[str, float] = {}
+    caps = {}
     if isinstance(items, Mapping):
         for symbol, value in items.items():
             try:

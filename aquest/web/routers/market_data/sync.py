@@ -29,6 +29,11 @@ from aquest.market_data.benchmark import (
     BENCHMARK_SPECS,
     sync_benchmark,
 )
+from aquest.market_data.market_caps import (
+    MARKET_CAP_BACKFILL_DESCRIPTION,
+    MarketCapSyncError,
+    backfill_market_cap_history,
+)
 from aquest.market_data.store import MarketDataStoreError
 from aquest.market_data.sync_call import call_market_sync
 from aquest.market_data.sync_session import (
@@ -110,6 +115,60 @@ def create_full_refresh_job(payload: MarketRefreshRequest, request: Request) -> 
 @router.post("/sync", status_code=status.HTTP_202_ACCEPTED)
 def create_sync_job(payload: MarketSyncRequest, request: Request) -> JSONResponse:
     return _create_sync_job(payload, request)
+
+
+@router.post("/market-cap/backfill", status_code=status.HTTP_202_ACCEPTED)
+def create_market_cap_backfill_job(request: Request) -> JSONResponse:
+    """回补 2018 年以来缺失的按日历史市值，已存在的交易日自动跳过。"""
+
+    runner = _runner(request)
+    _reject_duplicate_market_job(runner)
+    job_id_holder = [""]
+
+    def abort_check() -> bool:
+        return bool(job_id_holder[0]) and runner.is_cancel_requested(job_id_holder[0])
+
+    def run_backfill(progress: ProgressReporter) -> dict[str, object]:
+        progress(0, 1)
+        report_progress_detail(
+            progress,
+            {
+                "phase": "market_caps",
+                "current_status": "running",
+                "range_label": "回补 2018-01-02 起缺失交易日",
+            },
+        )
+        try:
+            result = backfill_market_cap_history(
+                _store(request),
+                _service(request),
+                progress_callback=progress,
+                abort_check=abort_check,
+            )
+        except MarketCapSyncError as exc:
+            raise TaskUserError(str(exc)) from exc
+        except (MarketDataStoreError, OSError) as exc:
+            raise TaskUserError(_storage_error_message(exc)) from exc
+        if abort_check():
+            raise TaskCancelledError("历史市值回补已取消，已完成日期已保留。")
+        progress(1, 1)
+        return result
+
+    try:
+        job_id = runner.submit_callable(
+            run_backfill,
+            description=MARKET_CAP_BACKFILL_DESCRIPTION,
+            exclusive_group=MARKET_SYNC_EXCLUSIVE_GROUP,
+        )
+        job_id_holder[0] = job_id
+    except ActiveJobConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail="任务执行器暂不可用") from exc
+    return JSONResponse(
+        status_code=status.HTTP_202_ACCEPTED,
+        content={"data": {"job_id": job_id, "status": "queued"}},
+    )
 
 
 @router.get("/sync/jobs/{job_id}")

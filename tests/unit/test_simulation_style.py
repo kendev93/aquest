@@ -117,6 +117,32 @@ def test_fetch_market_caps_parses_eastmoney_rows() -> None:
     assert caps == {"SH600000": 123.0, "SZ000001": 45.0}
 
 
+def test_read_market_cap_snapshot_prefers_daily_market_cap_table(tmp_path) -> None:
+    from aquest.market_data.market_caps import MarketCapDailyRecord
+    from aquest.market_data.store import MarketDataStore
+
+    store = MarketDataStore(tmp_path / "style-db")
+    store.upsert_market_cap_daily(
+        [
+            MarketCapDailyRecord(
+                market="SH",
+                code="600000",
+                trade_date=date(2026, 12, 30),
+                close_price=10.0,
+                total_market_cap=30e8,
+                float_market_cap=10e8,
+                total_shares=3e8,
+                float_shares=1e8,
+            )
+        ]
+    )
+
+    assert read_market_cap_snapshot(store, [("SH", "600000")]) == (
+        "2026-12-30",
+        {"SH600000": 10.0},
+    )
+
+
 def test_fetch_market_caps_uses_tencent_quotes_when_symbols_given() -> None:
     from aquest.adapters.online_market_client import OnlineMarketClient
 
