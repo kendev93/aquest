@@ -29,12 +29,16 @@ it('creates from the chosen signal-board settings and opens the account detail',
     const band = wrapper.get<HTMLInputElement>('[data-testid="simulation-rebalance-band"]')
     expect(band.element.value).toBe('5')
     await band.setValue(8)
+    const reducedPct = wrapper.get<HTMLInputElement>('[data-testid="simulation-reduced-pct"]')
+    expect(reducedPct.element.value).toBe('50')
+    expect(reducedPct.element.disabled).toBe(true)
+    expect(reducedPct.element.required).toBe(false)
     await wrapper.get('form').trigger('submit')
     await flushPromises()
     const post = api.mock.calls.find(([, init]) => init?.method === 'POST')
     expect(JSON.parse(String(post?.[1]?.body))).toMatchObject({
       name: '超额盘', objective: 'sharpe', ranking: 'composite', start_date: '2026-11-26', max_positions: 3,
-      rebalance_band_pct: 8,
+      rebalance_band_pct: 8, reduced_months: [], reduced_position_pct: 50,
     })
     expect(wrapper.text()).toContain('超额盘 · 持仓与成交')
   } finally {
@@ -579,10 +583,17 @@ it('submits month risk rules and shows market cap style distribution', async () 
   try {
     await flushPromises()
     await wrapper.get('form input').setValue('月份风控盘')
+    const pctInput = wrapper.get<HTMLInputElement>('[data-testid="simulation-reduced-pct"]')
+    expect(pctInput.attributes('step')).toBe('1')
+    expect(pctInput.element.value).toBe('50')
+    expect(pctInput.element.disabled).toBe(true)
+    expect(pctInput.element.required).toBe(false)
+    await wrapper.get('[data-testid="simulation-reduced-months"] input[value="7"]').setValue(true)
+    expect(pctInput.element.disabled).toBe(false)
+    expect(pctInput.element.required).toBe(true)
     await wrapper.get('[data-testid="simulation-empty-months"] input[value="4"]').setValue(true)
     await wrapper.get('[data-testid="simulation-empty-months"] input[value="12"]').setValue(true)
-    await wrapper.get('[data-testid="simulation-reduced-months"] input[value="7"]').setValue(true)
-    await wrapper.get<HTMLInputElement>('[data-testid="simulation-reduced-pct"]').setValue(40)
+    await pctInput.setValue(40)
     await wrapper.get('form').trigger('submit')
     await flushPromises()
     const post = api.mock.calls.find(([, init]) => init?.method === 'POST')

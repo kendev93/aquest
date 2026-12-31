@@ -199,6 +199,16 @@ async function refreshDetail(): Promise<void> {
 }
 
 async function create(): Promise<void> {
+  const hasReducedMonths = reducedMonths.value.length > 0
+  const reducedPositionPct = hasReducedMonths ? reducedPct.value : 50
+  if (
+    hasReducedMonths
+    && (typeof reducedPositionPct !== 'number' || !Number.isInteger(reducedPositionPct)
+      || reducedPositionPct < 1 || reducedPositionPct > 100)
+  ) {
+    error.value = '降仓后仓位比例需为 1–100 的整数'
+    return
+  }
   busy.value = true
   error.value = ''
   try {
@@ -209,7 +219,7 @@ async function create(): Promise<void> {
         rebalance_band_pct: rebalanceBand.value,
         empty_months: [...emptyMonths.value].sort((a, b) => a - b),
         reduced_months: [...reducedMonths.value].sort((a, b) => a - b),
-        reduced_position_pct: reducedPct.value,
+        reduced_position_pct: reducedPositionPct,
       }),
     })
     creating.value = false
@@ -578,7 +588,7 @@ const detailExtraBenchmarks = computed(() => {
               <label v-for="month in monthChoices" :key="`reduced-${month}`"><input v-model="reducedMonths" type="checkbox" :value="month" />{{ month }}月</label>
             </div>
           </div>
-          <label>降仓后仓位比例（%）<input v-model.number="reducedPct" data-testid="simulation-reduced-pct" type="number" min="1" max="100" step="5" required /></label>
+          <label>降仓后仓位比例（%）<input v-model.number="reducedPct" data-testid="simulation-reduced-pct" type="number" min="1" max="100" step="1" :required="reducedMonths.length > 0" :disabled="!reducedMonths.length" /></label>
           <div class="simulation-form-footer">
             <p v-if="!loadingDays && !days.length" class="simulation-copy">
               暂无可用日期。旧版信号缺少排序归档，请到 <a class="simulation-back" href="/strategy-pool">全市场策略池</a> 完成一轮新版信号扫描。
