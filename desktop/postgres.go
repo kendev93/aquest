@@ -185,21 +185,28 @@ func parsePostgresMajor(output string) (string, error) {
 
 // start 启动 PostgreSQL；如果上次异常退出留下同数据目录的实例则直接复用。
 func (m *postgresManager) start(ctx context.Context) error {
+	logPath := filepath.Join(m.dataDir, "logs", "postgres.log")
 	if m.proc != nil && !m.proc.hasExited() {
-		return nil
+		return m.waitReady(ctx, logPath)
 	}
 	if err := m.initialize(ctx); err != nil {
 		return err
 	}
 	if m.reuseExisting(ctx) {
-		m.logf("检测到上次未退出的 PostgreSQL 实例，继续复用")
-		return nil
+		m.logf("检测到上次未退出的 PostgreSQL 实例，等待数据库就绪后复用")
+		return m.waitReady(ctx, logPath)
 	}
 
-	logPath := filepath.Join(m.dataDir, "logs", "postgres.log")
 	m.logf("启动 PostgreSQL（127.0.0.1:%d）", m.port)
 	if handled, err := m.startElevatedPostgres(ctx, logPath); handled {
-		return err
+		if err != nil {
+			return err
+		}
+		if err := m.waitReady(ctx, logPath); err != nil {
+			_ = m.stop()
+			return err
+		}
+		return nil
 	}
 	proc, err := startChild(childOptions{
 		name:       "postgres",
@@ -216,14 +223,20 @@ func (m *postgresManager) start(ctx context.Context) error {
 		return err
 	}
 	m.proc = proc
+	if err := m.waitReady(ctx, logPath); err != nil {
+		_ = m.stop()
+		return err
+	}
+	return nil
+}
 
+func (m *postgresManager) waitReady(ctx context.Context, logPath string) error {
 	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		if ctx.Err() != nil {
-			_ = m.stop()
 			return ctx.Err()
 		}
-		if proc.hasExited() {
+		if m.proc != nil && m.proc.hasExited() {
 			return fmt.Errorf("PostgreSQL 启动后立即退出，详见 %s", logPath)
 		}
 		if m.isReady(ctx) {
@@ -231,16 +244,14 @@ func (m *postgresManager) start(ctx context.Context) error {
 		}
 		select {
 		case <-ctx.Done():
-			_ = m.stop()
 			return ctx.Err()
 		case <-time.After(250 * time.Millisecond):
 		}
 	}
-	_ = m.stop()
 	return fmt.Errorf("等待 PostgreSQL 就绪超时，详见 %s", logPath)
 }
 
-// reuseExisting 判断 postmaster.pid 是否指向当前数据目录且实例可连接。
+// reuseExisting 判断当前端口是否属于同一数据目录的存活实例，恢复中的实例也可以复用。
 func (m *postgresManager) reuseExisting(ctx context.Context) bool {
 	pidPath := filepath.Join(m.pgDataDir, "postmaster.pid")
 	payload, err := os.ReadFile(pidPath)
@@ -248,7 +259,7 @@ func (m *postgresManager) reuseExisting(ctx context.Context) bool {
 		return false
 	}
 	lines := strings.Split(string(payload), "\n")
-	if len(lines) < 2 {
+	if len(lines) < 4 || strings.TrimSpace(lines[3]) != strconv.Itoa(m.port) {
 		return false
 	}
 	runningDir := strings.TrimSpace(lines[1])
@@ -265,14 +276,21 @@ func (m *postgresManager) reuseExisting(ctx context.Context) bool {
 	} else if filepath.Clean(runningDir) != filepath.Clean(m.pgDataDir) {
 		return false
 	}
-	return m.isReady(ctx)
+	return m.isListening(ctx)
 }
 
-// isReady 检查 postmaster 存活且本地 TCP 端口可连接。
-//
-// 内嵌 PostgreSQL 不包含 pg_isready，因此用 pg_ctl status 校验进程状态，
-// 再用一次 TCP 连接确认已经在监听 127.0.0.1 的专用端口。
+// PostgreSQL 在恢复期间也会监听端口。只有 postmaster.pid 的状态为 ready，
+// 才能继续执行需要写入的数据库初始化。
 func (m *postgresManager) isReady(ctx context.Context) bool {
+	payload, err := os.ReadFile(filepath.Join(m.pgDataDir, "postmaster.pid"))
+	if err != nil {
+		return false
+	}
+	lines := strings.Split(string(payload), "\n")
+	return len(lines) >= 8 && strings.TrimSpace(lines[7]) == "ready" && m.isListening(ctx)
+}
+
+func (m *postgresManager) isListening(ctx context.Context) bool {
 	connection, err := net.DialTimeout(
 		"tcp",
 		net.JoinHostPort("127.0.0.1", strconv.Itoa(m.port)),
