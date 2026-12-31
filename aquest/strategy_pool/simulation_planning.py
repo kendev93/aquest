@@ -45,6 +45,34 @@ from .store import StrategyPoolStore
 
 logger = logging.getLogger(__name__)
 
+#: 归档卖出只带中文原因：风控退出按原因找回同一版本生效配置里的冷却天数。
+_ARCHIVED_RISK_COOLDOWN_FIELDS: dict[str, str] = {
+    _risk_trigger_label("stop_loss"): "stop_loss_cooldown_days",
+    _risk_trigger_label("take_profit"): "take_profit_cooldown_days",
+    _risk_trigger_label("trailing_stop"): "trailing_stop_cooldown_days",
+}
+
+
+def _archived_exit_cooldown(reason: str, pinned: PortfolioBacktestConfig) -> int:
+    """按归档卖出原因还原风控冷却天数；非风控退出返回 0。
+
+    策略池逐股账户的持仓起点与模拟盘不同，模拟盘直接执行归档卖出时不会再跑
+    本地风控判定；若不从原因还原，归档路径上的风控冷却期会恒为 0 天，止损后
+    下一交易日就能重新买回同一只标的。
+
+    Args:
+        reason: 归档里的中文卖出原因（如「止损」「止盈」「移动止盈」）。
+        pinned: 该持仓建仓版本当前生效的风控配置。
+
+    Returns:
+        对应的冷却交易日数；非风控退出或未配置冷却时为 0。
+    """
+
+    field = _ARCHIVED_RISK_COOLDOWN_FIELDS.get(reason)
+    if field is None:
+        return 0
+    return max(0, int(getattr(pinned, field, 0) or 0))
+
 
 class _SimulationPlanningMixin:
     """Order preview and exit planning shared by the pool simulation engine."""

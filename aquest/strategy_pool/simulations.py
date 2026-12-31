@@ -92,7 +92,7 @@ from .simulation_orders import (
 from .simulation_orders import (
     rebalance_targets as rebalance_targets,
 )
-from .simulation_planning import _SimulationPlanningMixin
+from .simulation_planning import _archived_exit_cooldown, _SimulationPlanningMixin
 from .simulation_style import position_market_cap_style, read_market_cap_snapshot
 
 logger = logging.getLogger(__name__)
@@ -680,6 +680,9 @@ class PoolSimulations(_SimulationPlanningMixin):
                     pinned,
                     opened_today=str(row["entry_date"]) == str(signal_day),
                 )
+        else:
+            # 归档卖出直接执行，本地不再跑风控判定：按归档原因还原该版本的风控冷却。
+            cooldown = _archived_exit_cooldown(reason, pinned)
         if reason:
             state["pending"][symbol] = {
                 "signal_date": str(signal_day),

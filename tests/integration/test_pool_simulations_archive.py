@@ -587,3 +587,156 @@ def test_archived_exit_sells_even_when_the_local_rules_do_not_fire(tmp_path, mon
     assert sell["reason"] == "持有到期"
     assert sell["signal_date"] == days[1]
     assert sell["date"] == days[2]
+
+
+def test_archived_risk_exit_applies_version_cooldown_before_rebuy(tmp_path, monkeypatch):
+    """归档的风控卖出同样要按版本冷却天数挡住后续回补。
+
+    模拟盘直接执行归档卖出时不再跑本地风控判定；若不按归档原因还原冷却天数，
+    止损后的冷却期恒为 0 天，空位一腾出来就会立刻买回同一只标的。
+    """
+
+    store = MarketDataStore(tmp_path / "market-db")
+    days = [
+        "2026-11-23",
+        "2026-11-24",
+        "2026-11-25",
+        "2026-11-26",
+        "2026-11-27",
+        "2026-11-30",
+    ]
+    codes = ["600000", "600001", "600002", "600003"]
+    monkeypatch.setattr(
+        simulations,
+        "shanghai_now",
+        lambda: datetime(2026, 11, 24, 16, tzinfo=ZoneInfo("Asia/Shanghai")),
+    )
+    pool = PoolSimulations(store)
+    pool.initialize()
+    StrategyPoolStore(store).initialize()
+    PoolTrackingStore(store).bootstrap()
+    for code in codes:
+        store.replace_local_bars(
+            "SH",
+            code,
+            "stock",
+            pd.DataFrame(
+                {
+                    "date": pd.to_datetime(days),
+                    "open": [10.0] * len(days),
+                    "high": [10.0] * len(days),
+                    "low": [10.0] * len(days),
+                    "close": [10.0] * len(days),
+                    "volume": [1000.0] * len(days),
+                    "amount": [10000.0] * len(days),
+                    "bar_status": ["completed"] * len(days),
+                }
+            ),
+        )
+    rules = {
+        "buy_rule": {
+            "conditions": [{"left_value": "price.close", "operator": "gt", "right_constant": 0}]
+        },
+        "sell_rule": {
+            "conditions": [{"left_value": "price.close", "operator": "lt", "right_constant": 0}]
+        },
+    }
+    archive_days = [
+        (
+            days[0],
+            [_signal(code, 1 - index * 0.1) for index, code in enumerate(codes)],
+            [],
+            codes,
+        ),
+        (days[1], [], [{"market": "SH", "code": codes[0], "reason": "止损"}], codes),
+        (
+            days[2],
+            [_signal(codes[0], 0.9)],
+            [{"market": "SH", "code": codes[1], "reason": "卖出条件"}],
+            codes[1:],
+        ),
+        (
+            days[3],
+            [_signal(codes[0], 0.9)],
+            [{"market": "SH", "code": codes[2], "reason": "卖出条件"}],
+            codes[2:],
+        ),
+        (
+            days[4],
+            [_signal(codes[0], 0.9)],
+            [{"market": "SH", "code": codes[3], "reason": "卖出条件"}],
+            codes[3:],
+        ),
+    ]
+    with store.state_write_transaction() as con:
+        for code in codes:
+            con.execute(
+                """INSERT INTO pool_tracking_versions
+                (version_id, market, code, objective, source, signature, candidate_json,
+                 created_at, is_current, updated_at) VALUES (?, 'SH', ?,
+                 'annual_return', 'automatic', 'sig', ?, ?, TRUE, ?)""",
+                [
+                    code,
+                    code,
+                    dumps(
+                        {
+                            "config": {
+                                "stop_loss_pct": 0.2,
+                                "stop_loss_cooldown_days": 2,
+                            },
+                            **rules,
+                        }
+                    ),
+                    days[0],
+                    days[0],
+                ],
+            )
+        for day, buys, exits, held in archive_days:
+            con.execute(
+                "INSERT INTO pool_simulation_signals VALUES (?, 'annual_return', ?, ?, ?)",
+                [
+                    date.fromisoformat(day),
+                    f"job-{day}",
+                    dumps(
+                        {
+                            "buys": buys,
+                            "exits": exits,
+                            "rank_version": 2,
+                            "holdings": [{"market": "SH", "code": code} for code in held],
+                        }
+                    ),
+                    datetime.fromisoformat(f"{day}T16:00:00"),
+                ],
+            )
+    key = pool.create(
+        {
+            "name": "冷却盘",
+            "objective": "annual_return",
+            "ranking": "annual_return",
+            "direction": "desc",
+            "initial_cash": 100_000.0,
+            "min_days": 0,
+            "start_date": days[0],
+            "max_positions": 4,
+        }
+    )
+    assert pool.read(key)[0]["holding_count"] == 4
+
+    monkeypatch.setattr(
+        simulations,
+        "shanghai_now",
+        lambda: datetime(2026, 11, 30, 16, tzinfo=ZoneInfo("Asia/Shanghai")),
+    )
+    pool.advance()
+    trades = pool.read(key)[0]["trades"]
+    stop = next(
+        trade for trade in trades if trade["direction"] == "SELL" and trade["reason"] == "止损"
+    )
+    assert stop["symbol"] == "SH600000"
+    assert stop["date"] == days[2]
+    # 冷却 2 个交易日：成交日后的 11-26、11-27 都不能买回，11-30 空位腾出后才重新建仓。
+    assert sorted(
+        trade["date"]
+        for trade in trades
+        if trade["direction"] == "BUY" and trade["symbol"] == "SH600000"
+    ) == [days[1], days[5]]
