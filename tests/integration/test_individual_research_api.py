@@ -142,7 +142,10 @@ def test_full_history_range_uses_the_selected_stocks_own_bar_dates(tmp_path: Pat
     assert state["status"] == "completed", state
     assert service.config.start_date == selected_bars["date"].iloc[0].date()
     assert service.config.end_date == selected_bars["date"].iloc[-1].date()
-    assert detail.json()["data"]["request"]["date_mode"] == "full"
+    request = detail.json()["data"]["request"]
+    assert request["date_mode"] == "full"
+    assert request["start_date"] == service.config.start_date.isoformat()
+    assert request["end_date"] == service.config.end_date.isoformat()
 
 
 def test_individual_research_job_can_be_cancelled(tmp_path: Path) -> None:
@@ -162,6 +165,7 @@ def test_individual_research_job_can_be_cancelled(tmp_path: Path) -> None:
         assert service.started.wait(timeout=2)
         cancelled = client.post(f"/api/v1/individual-research/jobs/{job_id}/cancel")
         state = _wait_for_job(client, job_id)
+        assert client.get(f"/api/v1/individual-research/history/{job_id}").status_code == 404
 
     assert cancelled.status_code == 200
     assert state["status"] == "cancelled"

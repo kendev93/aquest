@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import ResearchWorkDetails from '../components/ResearchWorkDetails.vue'
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onActivated, onDeactivated, onMounted, onUnmounted, reactive, ref, shallowRef } from 'vue'
 
 import PageIntro from '../components/PageIntro.vue'
 import DateRangeSelector from '../components/DateRangeSelector.vue'
 import IndividualResearchBacktestDetail from '../components/IndividualResearchBacktestDetail.vue'
 import { fetchMetadata } from '../api/formulaScreen'
-import { describeError } from '../api/client'
+import { ApiError, describeError } from '../api/client'
 import { INTERACTIVE_JOB_TIMEOUT_MS, PollTimeoutError, pollUntil } from '../composables/usePolling'
 import {
   cancelIndividualResearch,
@@ -74,7 +74,7 @@ const selectedValues = ref<Set<string>>(new Set())
 const selectedSignals = ref<Set<string>>(new Set())
 const running = ref(false)
 const job = ref<IndividualResearchJobState | null>(null)
-const result = ref<IndividualResearchResult | null>(null)
+const result = shallowRef<IndividualResearchResult | null>(null)
 const history = ref<IndividualResearchHistorySummary[]>([])
 const historyLoading = ref(false)
 const historyBusyId = ref('')
@@ -84,6 +84,24 @@ const expandedFullBacktestKey = ref('')
 const message = ref('')
 const messageIsError = ref(false)
 const errors = ref<Record<string, string>>({})
+const lifetime = new AbortController()
+const pageActive = ref(true)
+const trackingLost = ref(false)
+const restoringTask = ref(true)
+const historyError = ref('')
+const instrumentSearched = ref(false)
+let searchVersion = 0
+let historyVersion = 0
+onActivated(() => {
+  pageActive.value = true
+  if (trackingLost.value && !running.value && job.value) void pollJob(job.value.job_id)
+})
+onDeactivated(() => { pageActive.value = false })
+onUnmounted(() => {
+  lifetime.abort()
+  invalidateSearch()
+})
+
 let instrumentSearchTimer: ReturnType<typeof setTimeout> | null = null
 
 const searchableValues = computed<ValueDefinition[]>(() => (
@@ -104,6 +122,9 @@ const dateRange = computed<DateRangeSelection>({
 })
 const canSubmit = computed(() => (
   !running.value
+  && !trackingLost.value
+  && !restoringTask.value
+  && !historyBusyId.value
   && metadata.value !== null
   && form.code.length === 6
   && selectedValues.value.size > 0
@@ -150,28 +171,45 @@ function clearSignals(): void {
   selectedSignals.value = new Set()
 }
 
-async function searchInstruments(): Promise<void> {
-  instrumentLoading.value = true
+function invalidateSearch(): void {
+  if (instrumentSearchTimer !== null) clearTimeout(instrumentSearchTimer)
+  instrumentSearchTimer = null
+  searchVersion += 1
+  instrumentLoading.value = false
+  instrumentSearched.value = false
   instrumentError.value = ''
+  instrumentOptions.value = []
+}
+
+async function searchInstruments(): Promise<void> {
+  invalidateSearch()
+  const version = searchVersion
+  instrumentLoading.value = true
   try {
     const response = await fetchLocalInstruments({ keyword: searchText.value.trim(), page_size: 20 })
+    if (version !== searchVersion) return
     instrumentOptions.value = response.items.filter(
       (item) => item.instrument_type === 'stock' && item.bars > 0,
     )
+    instrumentSearched.value = true
   } catch (error) {
-    instrumentOptions.value = []
-    instrumentError.value = apiMessage(error, '读取本地股票目录失败。')
+    if (version === searchVersion) instrumentError.value = apiMessage(error, '读取本地股票目录失败。')
   } finally {
-    instrumentLoading.value = false
+    if (version === searchVersion) instrumentLoading.value = false
   }
 }
 
 function scheduleInstrumentSearch(): void {
-  if (instrumentSearchTimer !== null) clearTimeout(instrumentSearchTimer)
+  invalidateSearch()
+  // 必须从当前搜索结果重新选股，避免把上一次选择的代码提交到后台。
+  form.code = ''
+  form.name = ''
+  selectedInstrumentRange.value = null
   instrumentSearchTimer = setTimeout(() => void searchInstruments(), 250)
 }
 
 function selectInstrument(item: LocalInstrument): void {
+  invalidateSearch()
   form.market = item.market
   form.code = item.code
   form.name = item.name ?? ''
@@ -229,15 +267,18 @@ function buildPayload(): IndividualResearchPayload {
 
 async function pollJob(jobId: string): Promise<void> {
   running.value = true
+  trackingLost.value = false
   try {
     const state = await pollUntil(
       async () => {
         const current = await getIndividualResearchJob(jobId)
-        job.value = current
+        if (!lifetime.signal.aborted) job.value = current
         return current
       },
       {
-        intervalMs: 500,
+        intervalMs: 1000,
+        signal: lifetime.signal,
+        shouldContinue: () => pageActive.value,
         timeoutMs: INTERACTIVE_JOB_TIMEOUT_MS,
         until: (current) => {
           if (current.status === 'failed') {
@@ -253,12 +294,14 @@ async function pollJob(jobId: string): Promise<void> {
       },
     )
     if (state.status === 'completed') {
-      result.value = state.result
-      if (result.value) result.value.history_id = jobId
+      result.value = state.result ? { ...state.result, history_id: jobId } : null
+      expandedFullBacktestKey.value = ''
       showMessage(state.result?.reason ?? '个股研究完成。')
       await loadHistory()
     }
   } catch (error) {
+    if (lifetime.signal.aborted) return
+    trackingLost.value = !(error instanceof ApiError && error.status === 404)
     if (error instanceof PollTimeoutError) {
       showMessage('个股研究已等待超过 15 分钟，页面停止等待；任务仍在后台运行，稍后可刷新查看结果。')
       return
@@ -270,12 +313,16 @@ async function pollJob(jobId: string): Promise<void> {
 }
 
 async function submit(): Promise<void> {
+  if (running.value || restoringTask.value || historyBusyId.value || trackingLost.value) return
   errors.value = validate()
   showMessage('')
-  result.value = null
   if (Object.values(errors.value).some(Boolean)) return
+  running.value = true
   try {
     const created = await createIndividualResearch(buildPayload())
+    if (lifetime.signal.aborted) return
+    result.value = null
+    expandedFullBacktestKey.value = ''
     job.value = {
       job_id: created.job_id,
       status: 'queued',
@@ -293,35 +340,50 @@ async function submit(): Promise<void> {
     }
     await pollJob(created.job_id)
   } catch (error) {
-    showMessage(apiMessage(error, '个股研究任务提交失败。'), true)
+    if (!lifetime.signal.aborted) showMessage(apiMessage(error, '个股研究任务提交失败。'), true)
+  } finally {
+    running.value = false
   }
 }
 
 async function cancel(): Promise<void> {
-  if (!job.value || !running.value) return
+  const active = job.value
+  if (!active || !running.value || active.cancel_requested || active.phase === 'saving'
+    || !['queued', 'running'].includes(active.status)) return
   try {
-    await cancelIndividualResearch(job.value.job_id)
-    showMessage('正在取消个股研究…')
+    const response = await cancelIndividualResearch(active.job_id)
+    if (response.cancelled && job.value?.job_id === active.job_id
+      && ['queued', 'running'].includes(job.value.status)) {
+      job.value = { ...job.value, cancel_requested: true }
+      showMessage('正在取消个股研究…')
+    }
   } catch (error) {
     showMessage(apiMessage(error, '取消个股研究失败。'), true)
   }
 }
 
 async function loadHistory(): Promise<void> {
+  const version = ++historyVersion
   historyLoading.value = true
+  historyError.value = ''
   try {
-    history.value = await fetchIndividualResearchHistory()
+    const items = await fetchIndividualResearchHistory()
+    if (version === historyVersion && !lifetime.signal.aborted) history.value = items
   } catch (error) {
-    showMessage(apiMessage(error, '读取个股研究历史失败。'), true)
+    if (version === historyVersion) historyError.value = apiMessage(error, '读取个股研究历史失败。')
   } finally {
-    historyLoading.value = false
+    if (version === historyVersion) historyLoading.value = false
   }
 }
 
 async function loadHistoryDetail(historyId: string): Promise<void> {
+  if (running.value || restoringTask.value || trackingLost.value || historyBusyId.value) return
   historyBusyId.value = historyId
   try {
     const record = await getIndividualResearchHistory(historyId)
+    if (lifetime.signal.aborted) return
+    invalidateSearch()
+    expandedFullBacktestKey.value = ''
     result.value = { ...record.result, history_id: historyId }
     selectedInstrumentRange.value = null
     job.value = null
@@ -336,6 +398,7 @@ async function loadHistoryDetail(historyId: string): Promise<void> {
     }
     form.startDate = typeof request.start_date === 'string' ? request.start_date : ''
     form.endDate = typeof request.end_date === 'string' ? request.end_date : ''
+    if (form.startDate && form.endDate) form.dateMode = 'custom'
     if (typeof request.reversal_multiple === 'number') form.reversalMultiple = request.reversal_multiple
     if (typeof request.atr_window === 'number') form.atrWindow = request.atr_window
     if (typeof request.min_bars === 'number') form.minBars = request.min_bars
@@ -365,14 +428,23 @@ async function loadHistoryDetail(historyId: string): Promise<void> {
 }
 
 async function deleteHistory(historyId: string): Promise<void> {
-  if (!window.confirm('删除这条个股研究历史？')) return
+  if (running.value || restoringTask.value || trackingLost.value || historyBusyId.value
+    || !window.confirm('删除这条个股研究历史？')) return
+  historyBusyId.value = historyId
   try {
-    await deleteIndividualResearchHistory(historyId)
+    const response = await deleteIndividualResearchHistory(historyId)
+    if (!response.deleted) {
+      await loadHistory()
+      showMessage('这条历史记录已不存在。')
+      return
+    }
     if (result.value?.history_id === historyId) result.value = null
     await loadHistory()
     showMessage('个股研究历史已删除。')
   } catch (error) {
     showMessage(apiMessage(error, '删除个股研究历史失败。'), true)
+  } finally {
+    historyBusyId.value = ''
   }
 }
 
@@ -521,12 +593,12 @@ const { resumeActiveJob: resumeActiveResearch } = useActiveJobResume({
 })
 
 onMounted(async () => {
+  void loadHistory()
+  void resumeActiveResearch().finally(() => { restoringTask.value = false })
   try {
     metadata.value = await fetchMetadata()
     if (!selectedValues.value.size) setAllValues()
     if (!selectedSignals.value.size) setAllSignals()
-    await loadHistory()
-    await resumeActiveResearch()
   } catch (error) {
     showMessage(apiMessage(error, '个股研究初始化失败，请检查本地服务。'), true)
   }
@@ -561,11 +633,13 @@ onMounted(async () => {
                 <strong>{{ item.market }} {{ item.code }}</strong><span>{{ item.name || '未同步名称' }}</span><small>{{ item.board ? BOARD_OPTIONS.find((board) => board.key === item.board)?.label : '股票' }}</small>
               </button>
             </div>
+            <p v-if="instrumentSearched && !instrumentOptions.length" class="scope-helper">没有符合条件的本地股票。</p>
             <p v-if="instrumentError" class="field-error">{{ instrumentError }}</p>
             <p v-if="errors.code" class="field-error">{{ errors.code }}</p>
             <p v-if="form.code" class="scope-helper">当前：{{ form.market }} {{ form.code }}<template v-if="form.name"> · {{ form.name }}</template></p>
           </fieldset>
 
+          <button v-if="trackingLost && !running && job" type="button" class="text-button" @click="pollJob(job.job_id)">重新连接研究任务</button>
           <DateRangeSelector v-model="dateRange" prefix="individual" testid="individual-date-range" default-mode="full" helper="默认使用所选股票全部本地行情；按交易日切成训练 / 验证 / 留出 60/20/20，并清除前视窗口边界。" />
           <p v-if="selectedInstrumentRange" class="scope-helper" data-testid="individual-stock-date-range">
             本地行情覆盖：{{ selectedInstrumentRange.data_start ?? '未知' }} → {{ selectedInstrumentRange.data_end ?? '未知' }} · {{ selectedInstrumentRange.bars }} 根日线
@@ -629,7 +703,7 @@ onMounted(async () => {
 
           <div class="action-stack">
             <button class="primary-button" data-testid="individual-start" type="submit" :disabled="!canSubmit">{{ running ? '个股研究中…' : '开始个股研究' }}</button>
-            <button v-if="running" class="secondary-button" data-testid="individual-cancel" type="button" @click="cancel">取消研究</button>
+            <button v-if="running" class="secondary-button" data-testid="individual-cancel" type="button" :disabled="!job || job.cancel_requested || job.phase === 'saving'" @click="cancel">取消研究</button>
           </div>
         </form>
 
@@ -707,7 +781,8 @@ onMounted(async () => {
 
       <section class="panel individual-history" data-testid="individual-history">
         <div class="panel-heading"><div><span class="section-kicker">HISTORY</span><h2>个股研究历史</h2></div><button class="secondary-button" type="button" :disabled="historyLoading" @click="loadHistory">{{ historyLoading ? '读取中…' : '刷新' }}</button></div>
-        <div v-if="!history.length" class="inline-empty">暂无个股研究历史。</div>
+        <p v-if="historyError" class="field-error">{{ historyError }}</p>
+        <div v-if="!history.length" class="inline-empty">{{ historyLoading ? '正在读取历史…' : historyError ? '历史暂不可用。' : '暂无个股研究历史。' }}</div>
         <div v-else class="table-wrap"><table><thead><tr><th>股票</th><th>完成时间</th><th>区间</th><th>研究时长</th><th>候选</th><th>最高全区间年化</th><th>对应超额收益</th><th>对应夏普</th><th>对应最大回撤</th><th>操作</th></tr></thead><tbody>
           <tr v-for="item in history" :key="item.history_id">
             <td>{{ item.summary.name || item.summary.code || '个股研究' }}<small class="muted-code">{{ item.summary.market }} {{ item.summary.code }}</small></td>
@@ -719,7 +794,7 @@ onMounted(async () => {
             <td :class="{ positive: (historyMetric(item, 'best_full_excess_return') ?? 0) > 0, negative: (historyMetric(item, 'best_full_excess_return') ?? 0) < 0 }">{{ formatSignedPercent(historyMetric(item, 'best_full_excess_return')) }}</td>
             <td>{{ formatNumber(historyMetric(item, 'best_full_sharpe'), 3) }}</td>
             <td class="negative">{{ formatPercent(historyMetric(item, 'best_full_max_drawdown')) }}</td>
-            <td><button class="table-link" type="button" :disabled="historyBusyId !== ''" @click="loadHistoryDetail(item.history_id)">{{ historyBusyId === item.history_id ? '载入中…' : '载入' }}</button><button class="table-link danger-link" type="button" :disabled="historyBusyId !== ''" @click="deleteHistory(item.history_id)">删除</button></td>
+            <td><button class="table-link" type="button" :disabled="running || restoringTask || trackingLost || historyBusyId !== ''" @click="loadHistoryDetail(item.history_id)">{{ historyBusyId === item.history_id ? '载入中…' : '载入' }}</button><button class="table-link danger-link" type="button" :disabled="running || restoringTask || trackingLost || historyBusyId !== ''" @click="deleteHistory(item.history_id)">删除</button></td>
           </tr>
         </tbody></table></div>
       </section>

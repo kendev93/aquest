@@ -51,12 +51,14 @@ def create_individual_research(
         ref = request.app.state.market_data_adapter.stock_ref("", payload.market, payload.code)
         if getattr(ref, "instrument_type", "stock") != "stock":
             raise ValueError("个股研究只支持 A 股股票")
-        store_status = resolve_market_status(request)
         available_start = ref.first_date
         available_end = ref.last_date
-        if available_start is None or available_end is None:
-            available_start = store_status.data_start
-            available_end = store_status.data_end
+        if (payload.start_date is None or payload.end_date is None) and (
+            available_start is None or available_end is None
+        ):
+            store_status = resolve_market_status(request)
+            available_start = available_start or store_status.data_start
+            available_end = available_end or store_status.data_end
         start_date, end_date = resolve_date_range(
             mode=payload.date_mode,
             requested_start=payload.start_date,
@@ -72,6 +74,11 @@ def create_individual_research(
             name=ref.name or "",
         )
         request_snapshot = cast(dict[str, object], payload.model_dump(mode="json"))
+        request_snapshot.update(
+            start_date=start_date.isoformat(),
+            end_date=end_date.isoformat(),
+            name=config.name,
+        )
         job_id = uuid.uuid4().hex
 
         def run_task(progress: ProgressReporter) -> dict[str, object]:
@@ -86,6 +93,8 @@ def create_individual_research(
                 raise
             except ValueError as exc:
                 raise TaskUserError(str(exc)) from exc
+            if not _runner(request).begin_result_save(job_id):
+                raise TaskCancelledError("个股研究已取消")
             result["history_id"] = job_id
             finished_at = utc_now()
             save_completed_backtest_history(
@@ -139,10 +148,8 @@ def individual_research_history_detail(history_id: str, request: Request) -> dic
 @router.delete("/history/{history_id}")
 def delete_individual_research_history(history_id: str, request: Request) -> dict[str, object]:
     with store_guard("个股研究历史暂不可用", include_runtime=False):
-        record = _store(request).read_backtest_history(history_id)
-        if record is None or record.get("backtest_type") != HISTORY_TYPE:
-            return {"data": {"deleted": False}}
-        return {"data": {"deleted": _store(request).delete_backtest_history(history_id)}}
+        deleted = _store(request).delete_backtest_history(history_id, backtest_type=HISTORY_TYPE)
+    return {"data": {"deleted": deleted}}
 
 
 @router.get("/jobs/{job_id}")

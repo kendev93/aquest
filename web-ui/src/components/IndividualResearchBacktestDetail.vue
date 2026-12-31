@@ -6,6 +6,14 @@ import { formatNumber, formatPercent, formatSignedPercent } from '../utils/forma
 
 type ExtraBenchmark = { label?: string; dates?: unknown[]; totals?: unknown[] }
 const props = defineProps<{ backtest: IndividualResearchFullBacktest | null; launchDate?: string; baselineDate?: string; researchWindows?: ResearchWindows & { observed_windows?: ResearchWindows }; returnCurve?: boolean; hideMetrics?: boolean; hideTrades?: boolean; benchmarkLabel?: string; extraBenchmarks?: ExtraBenchmark[] | null }>()
+const tradePage = ref(1)
+const tradePageSize = 50
+const tradePages = computed(() => Math.max(1, Math.ceil((props.backtest?.trades.length ?? 0) / tradePageSize)))
+const visibleTrades = computed(() => props.backtest?.trades.slice(
+  (tradePage.value - 1) * tradePageSize, tradePage.value * tradePageSize,
+) ?? [])
+watch(() => props.backtest, () => { tradePage.value = 1 })
+
 const EXTRA_BENCHMARK_COLORS = ['#38bdf8', '#c084fc', '#34d399', '#f472b6']
 
 // 方向与曲线图例同词同色：图例写「买入/卖出」，表格里露 BUY/SELL 会让用户以为
@@ -278,7 +286,7 @@ function closedTrades(): number {
             <table>
               <thead><tr><th>日期</th><th>方向</th><th>价格</th><th>数量</th><th>盈亏</th><th>原因</th><th>信号日</th></tr></thead>
               <tbody>
-                <tr v-for="(trade, index) in props.backtest.trades" :key="`${String(trade.date ?? '')}-${index}`">
+                <tr v-for="(trade, index) in visibleTrades" :key="`${String(trade.date ?? '')}-${index}`">
                   <td>{{ tradeValue(trade, 'date') }}</td>
                   <td :class="tradeDirectionClass(trade.direction)">{{ tradeDirection(trade.direction) }}</td>
                   <td>{{ tradeValue(trade, 'price') }}</td><td>{{ tradeValue(trade, 'size') }}</td>
@@ -288,6 +296,11 @@ function closedTrades(): number {
               </tbody>
             </table>
           </div>
+          <nav v-if="tradePages > 1" class="pagination" aria-label="成交明细分页">
+            <button type="button" :disabled="tradePage <= 1" @click="tradePage -= 1">上一页</button>
+            <span>{{ tradePage }} / {{ tradePages }}</span>
+            <button type="button" :disabled="tradePage >= tradePages" @click="tradePage += 1">下一页</button>
+          </nav>
         </template>
         <p v-else class="inline-empty">该候选在全区间没有成交。</p>
       </template>

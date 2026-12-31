@@ -199,8 +199,26 @@ describe('IndividualResearchPage', () => {
       meta: { total: 1, page: 1, page_size: 20, pages: 1 },
     })
     vi.mocked(jobsApi.fetchActiveJobs).mockResolvedValue([])
+    vi.mocked(individualApi.cancelIndividualResearch).mockResolvedValue({ cancelled: true })
     vi.mocked(individualApi.fetchIndividualResearchHistory).mockResolvedValue([])
     vi.mocked(strategyApi.createStrategy).mockResolvedValue({} as never)
+  })
+
+  it('ignores a stock search response after the query changes', async () => {
+    const previous = await marketApi.fetchLocalInstruments({})
+    let release: (value: typeof previous) => void = () => {}
+    vi.mocked(marketApi.fetchLocalInstruments).mockImplementationOnce(() => new Promise((resolve) => { release = resolve }))
+    vi.mocked(marketApi.fetchLocalInstruments).mockResolvedValueOnce({ ...previous, items: [] })
+    const page = mountPage()
+    await flushPromises()
+    await page.get('[data-testid="individual-stock-search-button"]').trigger('click')
+    await page.get('[data-testid="individual-stock-search"]').setValue('不存在的股票')
+    await page.get('[data-testid="individual-stock-search-button"]').trigger('click')
+    await flushPromises()
+    release(previous)
+    await flushPromises()
+    expect(page.find('[data-testid="individual-stock-options"]').exists()).toBe(false)
+    expect(page.text()).toContain('没有符合条件的本地股票')
   })
 
   it('lets the user select one local stock and submits a single-security request', async () => {
@@ -536,7 +554,7 @@ describe('IndividualResearchPage', () => {
       await page.get('[data-testid="individual-cancel"]').trigger('click')
       await flushPromises()
       expect(individualApi.cancelIndividualResearch).toHaveBeenCalledWith('job-cancel')
-      await vi.advanceTimersByTimeAsync(500)
+      await vi.advanceTimersByTimeAsync(1000)
       await flushPromises()
       expect(page.get('[data-testid="individual-research-message"]').text()).toContain('个股研究已取消')
     } finally {
