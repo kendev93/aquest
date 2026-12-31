@@ -352,12 +352,12 @@ def test_pool_entry_list_carries_only_what_the_table_reads(tmp_path, monkeypatch
     )
     # 列表这条热路径还得走「不读 candidate_json」的那条查询：读出来再在投影里丢掉，
     # 等于每次刷新白白解析几千份候选（2026-10-19 实测一次刷新 4439 行）。
-    asked_with_candidate: list[bool] = []
+    requested_tracking: list[tuple[bool, str | None]] = []
     real_current_versions = PoolTrackingStore.current_versions
 
-    def spy(self, *, with_candidate: bool = True):
-        asked_with_candidate.append(with_candidate)
-        return real_current_versions(self, with_candidate=with_candidate)
+    def spy(self, *, with_candidate: bool = True, objective: str | None = None):
+        requested_tracking.append((with_candidate, objective))
+        return real_current_versions(self, with_candidate=with_candidate, objective=objective)
 
     monkeypatch.setattr(PoolTrackingStore, "current_versions", spy)
 
@@ -369,7 +369,7 @@ def test_pool_entry_list_carries_only_what_the_table_reads(tmp_path, monkeypatch
             listed = client.get(f"/api/v1/strategy-pool/entries?objective={objective}").json()
             rows[objective] = listed["data"]["items"][0]
 
-    assert asked_with_candidate and all(not flag for flag in asked_with_candidate)
+    assert requested_tracking == [(False, "annual_return"), (False, "sharpe")]
 
     for objective, row in rows.items():
         candidate = row["active_candidate"]

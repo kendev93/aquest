@@ -128,6 +128,8 @@ const {
   latestSignalDay,
   signalIsPinned,
   signalResult,
+  invalidateLatestSignalRead,
+  invalidateSignalReads,
   restoreLatestSignalResult,
   loadSignalDays,
   selectSignalDay,
@@ -326,6 +328,7 @@ const signalSimulationHref = computed(() => '/strategy-pool/simulations?' + new 
 }))
 
 function selectObjective(value: StrategyPoolObjective): void {
+  invalidateSignalReads()
   objective.value = value
   window.localStorage.setItem(OBJECTIVE_STORAGE_KEY, value)
   errorMessage.value = ''
@@ -334,33 +337,38 @@ function selectObjective(value: StrategyPoolObjective): void {
   liveSignalResult.value = null
   pinnedSignalResult.value = null
   signalDate.value = latestSignalDay.value
-  void refreshPage(true)
+  void refreshPage()
 }
 
-async function refreshPage(_refreshSignals: boolean): Promise<void> {
+async function refreshPage(): Promise<void> {
   if (!objective.value) return
+  invalidateLatestSignalRead()
   const selectedObjective = objective.value
   const token = ++pageRequest
   loading.value = true
+  void loadHistoryStats()
+  void loadSignalDays()
   errorMessage.value = ''
   const canApply = () => token === pageRequest && objective.value === selectedObjective
   try {
-    const [nextEntries, nextHistory, nextMarketStatus] = await Promise.all([
-      fetchStrategyPoolEntries(selectedObjective),
-      fetchStrategyPoolJobs(),
-      fetchStoreStatus().catch(() => null),
+    const responses = await Promise.allSettled([
+      fetchStrategyPoolEntries(selectedObjective).then((nextEntries) => {
+        if (!canApply()) return
+        entries.value = nextEntries
+        page.value = Math.min(page.value, Math.max(1, Math.ceil(nextEntries.length / pageSize.value)))
+        loading.value = false
+      }),
+      fetchStrategyPoolJobs().then((nextHistory) => {
+        if (!canApply()) return
+        history.value = nextHistory
+        return restoreLatestSignalResult(nextHistory)
+      }),
+      fetchStoreStatus().then((nextStatus) => {
+        if (canApply()) marketStatus.value = nextStatus
+      }).catch(() => undefined),
     ])
-    if (!canApply()) return
-    entries.value = nextEntries
-    marketStatus.value = nextMarketStatus
-    page.value = Math.min(page.value, Math.max(1, Math.ceil(nextEntries.length / pageSize.value)))
-    history.value = nextHistory
-    void loadHistoryStats()
-    // 交易日列表只喂那个下拉，不挡页面首屏；读不到时下拉自己退成一句说明。
-    void loadSignalDays()
-    await restoreLatestSignalResult(nextHistory)
-  } catch (error) {
-    if (canApply()) errorMessage.value = apiMessage(error)
+    const failed = responses.find((response) => response.status === 'rejected')
+    if (failed && canApply()) errorMessage.value = apiMessage(failed.reason)
   } finally {
     if (token === pageRequest) loading.value = false
   }
@@ -434,7 +442,7 @@ async function finishJob(
 ): Promise<void> {
   if (state.status === 'completed') {
     if (intent === 'full') {
-      await refreshPage(false)
+      await refreshPage()
       const changes = result?.strategy_changes
       const summary = changes ? `同窗口验证：${strategyChangesText(changes)}。` : ''
       const pending = result?.unpersisted_entries
@@ -444,7 +452,7 @@ async function finishJob(
     }
     if (intent === 'single') {
       pendingSingle.value = result?.single_candidate ?? null
-      await refreshPage(false)
+      await refreshPage()
       if (pendingSingle.value?.status === 'insufficient_history') {
         successMessage.value = `${pendingSingle.value.market} ${pendingSingle.value.code} 历史样本不足，已记录；数据或研究配置变化后可再次重跑。`
       } else if (pendingSingle.value?.saved_to_pool) {
@@ -456,6 +464,7 @@ async function finishJob(
       const requestedTarget = activeSignalTarget.value
       activeSignalTarget.value = null
       if (result?.objective === objective.value) {
+        invalidateLatestSignalRead()
         const previous = liveSignalResult.value
         liveSignalResult.value = requestedTarget && previous?.objective === result.objective
           ? mergeSignalResult(previous, result, requestedTarget, objective.value ?? 'annual_return')
@@ -537,7 +546,8 @@ function setSort(column: StrategyPoolMetricColumn): void {
 }
 
 function changePageSize(value: string): void {
-  pageSize.value = Number(value) || 50
+  const size = Number(value)
+  pageSize.value = [25, 50, 100].includes(size) ? size : 50
   page.value = 1
 }
 
@@ -550,8 +560,10 @@ async function initialize(): Promise<void> {
   void loadFocus()
   const params = new URLSearchParams(window.location.search)
   searchQuery.value = params.get('search') ?? ''
-  page.value = Math.max(1, Number(params.get('page') ?? 1))
-  pageSize.value = Number(params.get('pageSize') ?? 50)
+  const requestedPage = Number(params.get('page') ?? 1)
+  page.value = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1
+  const requestedSize = Number(params.get('pageSize') ?? 50)
+  pageSize.value = [25, 50, 100].includes(requestedSize) ? requestedSize : 50
   const sort = params.get('sort')
   if (isStrategyPoolSortColumn(sort)) sortColumn.value = sort
   // 方向只认 asc，其余一律回到高→低；sort 已经是 status（取消排序）时方向不参与排序。
@@ -559,7 +571,7 @@ async function initialize(): Promise<void> {
   const stored = params.get('objective') ?? window.localStorage.getItem(OBJECTIVE_STORAGE_KEY)
   if (stored === 'annual_return' || stored === 'sharpe') {
     objective.value = stored
-    await refreshPage(false)
+    await refreshPage()
     const queuedSingle = history.value.find((item) => item.mode === 'single' && item.status === 'queued')
     queuedSingleSymbol.value = queuedSingle?.market && queuedSingle.code
       ? `${queuedSingle.market}${queuedSingle.code}`
@@ -597,6 +609,7 @@ const { activeSignalTarget, startSignalScan, startTask, pollJob, cancelCurrentJo
     submittingTask, queuedSingleSymbol, errorMessage, pollWarning, successMessage,
     refreshPoolEntries, loadHistory, finishJob, apiMessage,
     onRebuild: () => {
+      invalidateSignalReads()
       entries.value = []
       liveSignalResult.value = null
       pinnedSignalResult.value = null
@@ -606,6 +619,8 @@ const { activeSignalTarget, startSignalScan, startTask, pollJob, cancelCurrentJo
   })
 
 onUnmounted(() => {
+  pageRequest += 1
+  invalidateSignalReads()
   stopPolling()
   if (elapsedTimer !== null) window.clearInterval(elapsedTimer)
 })

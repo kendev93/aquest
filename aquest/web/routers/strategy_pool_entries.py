@@ -298,7 +298,9 @@ def list_strategy_pool_entries(
     selected = _objective(objective)
     items = _pool_store(request).list_entries(objective=selected)
     # 列表只要摘要：candidate_json 读出来会在投影里整个丢掉，所以干脆不读、不解析。
-    tracks = PoolTrackingStore(_market_store(request)).current_versions(with_candidate=False)
+    tracks = PoolTrackingStore(_market_store(request)).current_versions(
+        with_candidate=False, objective=selected
+    )
     track_index = {(v["market"], v["code"], v["objective"], v["source"]): v for v in tracks}
     closes = _latest_closes(
         request, frozenset((str(item["market"]), str(item["code"])) for item in items)

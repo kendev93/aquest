@@ -408,6 +408,15 @@ describe('StrategyPoolPage 任务排队与刷新', () => {
     const buys = wrapper.get('[data-testid="pool-buy-signals"]')
     expect(buys.text()).toContain('当前没有股票触发买入规则')
 
+    let releaseOldDay: (state: Awaited<ReturnType<typeof api.getStrategyPoolJob>>) => void = () => {}
+    vi.mocked(api.getStrategyPoolJob).mockImplementationOnce(() => new Promise((resolve) => { releaseOldDay = resolve }))
+    await picker.setValue('2026-10-01')
+    await picker.setValue('2026-10-02')
+    await flushPromises()
+    releaseOldDay({ job_id: 'scan-1', status: 'completed', result: resultFor('2026-10-01', true) } as never)
+    await flushPromises()
+    expect(wrapper.get('[data-testid="pool-buy-signals"]').text()).toContain('当前没有股票触发买入规则')
+
     await picker.setValue('2026-10-01')
     await flushPromises()
     const historical = wrapper.get('[data-testid="pool-buy-signals"]')

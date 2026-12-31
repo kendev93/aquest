@@ -246,6 +246,7 @@ export function useStrategyPoolTasks(options: StrategyPoolTaskOptions) {
           return
         }
       } catch (error) {
+        if (!canApply()) return
         pollWarning.value = refreshingEntries
           ? `标的状态刷新暂时失败：${apiMessage(error)} 下一轮轮询会自动重试。`
           : `任务仍在后台运行，状态读取暂时失败：${apiMessage(error)} 正在自动重试。`
@@ -256,10 +257,11 @@ export function useStrategyPoolTasks(options: StrategyPoolTaskOptions) {
   }
 
   async function cancelCurrentJob(): Promise<void> {
-    if (!activeJobId.value) return
+    const id = activeJobId.value
+    if (!id || activeJob.value?.status === 'cancelling') return
     try {
-      await cancelStrategyPoolJob(activeJobId.value)
-      if (activeJob.value) activeJob.value.status = 'cancelling'
+      const response = await cancelStrategyPoolJob(id)
+      if (response.cancelled && activeJobId.value === id && activeJob.value) activeJob.value.status = 'cancelling'
     } catch (error) {
       errorMessage.value = apiMessage(error)
     }

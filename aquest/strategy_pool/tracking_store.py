@@ -429,9 +429,14 @@ class PoolTrackingStore:
             [cutoff, cutoff],
         )
 
-    def current_versions(self, *, with_candidate: bool = True) -> list[dict[str, Any]]:
+    def current_versions(
+        self, *, with_candidate: bool = True, objective: str | None = None
+    ) -> list[dict[str, Any]]:
+        scope = " AND objective = ?" if objective is not None else ""
         return self._query(
-            "WHERE is_current ORDER BY market,code,objective,source", with_candidate=with_candidate
+            f"WHERE is_current{scope} ORDER BY market,code,objective,source",
+            [objective] if objective is not None else None,
+            with_candidate=with_candidate,
         )
 
     def current_version_ids(self, market: str, code: str) -> list[str]:
