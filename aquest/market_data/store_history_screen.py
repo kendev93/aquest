@@ -49,16 +49,7 @@ class ScreenHistoryMixin:
                         history_id, created_at, total_candidates, total_scanned,
                         total_signals, errors, skipped, result_count, meta_json, results_json
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT (history_id) DO UPDATE SET
-                        created_at = excluded.created_at,
-                        total_candidates = excluded.total_candidates,
-                        total_scanned = excluded.total_scanned,
-                        total_signals = excluded.total_signals,
-                        errors = excluded.errors,
-                        skipped = excluded.skipped,
-                        result_count = excluded.result_count,
-                        meta_json = excluded.meta_json,
-                        results_json = excluded.results_json
+                    ON CONFLICT (history_id) DO NOTHING
                     """,
                     [
                         normalized_id,

@@ -88,6 +88,25 @@ class ScanConfig:
         )
         object.__setattr__(self, "conditions", tuple(self.conditions))
 
+    def result_settings(self) -> dict[str, object]:
+        return {
+            "selected_signals": list(self.selected_signals),
+            "combine_mode": self.combine_mode,
+            "minimum_matches": self.minimum_matches,
+            "universe": self.universe,
+            "universe_file": self.universe_file,
+            "period": self.period,
+            "workers": self.workers,
+            "ranking_value": self.ranking_value,
+            "rank_order": self.rank_order,
+            "instrument_types": list(self.instrument_types),
+            "boards": list(self.boards),
+            "exclude_st": self.exclude_st,
+            "formula_text": self.formula_text,
+            "formula_parameters": dict(self.formula_parameters),
+            "conditions": [vars(condition).copy() for condition in self.conditions],
+        }
+
 
 @dataclass(frozen=True)
 class ScreenMatch:
@@ -132,6 +151,8 @@ class ScanReport:
     skip_reasons: Mapping[str, int]
     ranking_value: str | None = None
     rank_order: RankOrder = "desc"
+    latest_signal_date: int | None = None
+    settings: Mapping[str, object] | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "failure_reasons", MappingProxyType(dict(self.failure_reasons)))
@@ -147,6 +168,10 @@ class ScanReport:
             "failure_reasons": dict(self.failure_reasons),
             "skip_reasons": dict(self.skip_reasons),
         }
+        if self.latest_signal_date is not None:
+            summary["latest_signal_date"] = self.latest_signal_date
+        if self.settings is not None:
+            summary["settings"] = dict(self.settings)
         if self.ranking_value is not None:
             summary.update({"ranking_value": self.ranking_value, "rank_order": self.rank_order})
         return summary

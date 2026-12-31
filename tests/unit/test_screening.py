@@ -258,3 +258,30 @@ def test_engine_scans_a_custom_formula_signal(tmp_path: Path) -> None:
     assert len(report.results) == 1
     assert report.results[0].matched_signals == ("custom.accumulation",)
     assert "custom.ACCUMULATION" in report.results[0].indicator_values
+
+
+def test_batch_scan_stops_before_loading_the_next_batch_when_cancelled(tmp_path: Path) -> None:
+    refs = [StockRef("SH", str(600000 + index), tmp_path) for index in range(130)]
+    requests: list[int] = []
+    phases: list[tuple[str, int]] = []
+    progress: list[tuple[int, int]] = []
+
+    class BatchAdapter(FakeAdapter):
+        def read_many_stocks(self, refs):
+            requests.append(len(refs))
+            return pd.concat(
+                [make_bars().assign(market=ref.market, code=ref.code) for ref in refs],
+                ignore_index=True,
+            )
+
+    engine = ScreenEngine(BatchAdapter(refs, {}))
+    report = engine.scan(
+        config("indicator_three.accumulation_zone"),
+        progress_callback=lambda current, total, _: progress.append((current, total)),
+        abort_check=lambda: len(progress) == 64,
+        phase_callback=lambda phase, total: phases.append((phase, total)),
+    )
+    assert requests == [64]
+    assert phases == [("reading", 130), ("scanning", 130)]
+    assert progress[-1] == (64, 130)
+    assert report.total_scanned == 64

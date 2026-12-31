@@ -46,6 +46,7 @@ from aquest.screening.jobs import (
     ScanEngineLike,
     ScreenJobRunner,
 )
+from aquest.screening.models import ScanReport
 from aquest.stock_groups.service import StockGroupService
 from aquest.strategy_discovery.job_backend import (
     DatabaseStrategyJobBackend,
@@ -214,8 +215,17 @@ def _resolve_storage(overrides: _AppOverrides) -> _StorageServices:
         MarketDataSync,
         overrides.market_sync if overrides.market_sync is not None else MarketDataSync(store=store),
     )
+
+    def save_scan(job_id: str, report: ScanReport) -> None:
+        store.save_screen_history(
+            job_id,
+            results=(result.to_dict() for result in report.results),
+            meta=report.summary_dict(),
+        )
+
     runner = overrides.runner or ScreenJobRunner(
-        engine=overrides.engine or ScreenEngine(adapter=adapter, indicator_cache=indicator_cache)
+        engine=overrides.engine or ScreenEngine(adapter=adapter, indicator_cache=indicator_cache),
+        save_scan=save_scan,
     )
     return _StorageServices(
         store=store,

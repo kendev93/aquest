@@ -93,6 +93,7 @@ export interface PollUntilOptions<T> {
   until: (result: T, attempt: number) => boolean
   /** 可选总预算（毫秒）。到点抛 PollTimeoutError，卡住的单轮也会被撤掉；不设就无限等。 */
   timeoutMs?: number
+  signal?: AbortSignal
   /**
    * 页面是否还需要继续发请求。返回 false 时暂停轮询（等待而不是发请求），
    * 恢复后继续；KeepAlive 页面切走时用它停掉 250ms/1s 的任务轮询。
@@ -114,11 +115,13 @@ export async function pollUntil<T>(
   let attempt = 0
   let failures = 0
   for (;;) {
+    options.signal?.throwIfAborted()
     if (deadline !== null && Date.now() >= deadline) throw new PollTimeoutError()
     // 页面切走（KeepAlive deactivated）时不发请求；总预算仍按墙钟走，
     // 用户切回来再继续，任务本身仍由后端跑。
     while (options.shouldContinue !== undefined && !options.shouldContinue()) {
       await sleep(500)
+      options.signal?.throwIfAborted()
       if (deadline !== null && Date.now() >= deadline) throw new PollTimeoutError()
     }
     attempt += 1
@@ -137,6 +140,7 @@ export async function pollUntil<T>(
       }
       throw error
     }
+    options.signal?.throwIfAborted()
     if (options.until(result, attempt)) return result
     await sleep(options.intervalMs)
   }

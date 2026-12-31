@@ -26,6 +26,7 @@ import type {
 } from '../types'
 import { buildChartGeometry } from '../utils/chart'
 import { buildScanPayload, describeScreenForm } from '../utils/formulaScreen'
+import { researchToFormState } from '../utils/screenPresets'
 import { savePortfolioBacktestHandoff } from '../utils/portfolioBacktestHandoff'
 import { formatChinaTimestamp } from '../utils/time'
 
@@ -165,6 +166,15 @@ export function useFormulaScreenStockGroups(options: FormulaScreenStockGroupOpti
     groupBusy.value = true
     groupError.value = ''
     try {
+      const snapshot = options.resultMeta.value?.settings
+      const criteriaForm = snapshot ? {
+        ...options.form,
+        ...researchToFormState({
+          ...snapshot,
+          mode: snapshot.formula_text ? 'custom' : 'preset',
+          signals: snapshot.selected_signals,
+        }, { signalIds: [], valueIds: [] }).state,
+      } : options.form
       const created = await createStockGroup({
         name: groupName.value.trim() || defaultGroupName(),
         items: picked.map((item) => ({
@@ -177,12 +187,12 @@ export function useFormulaScreenStockGroups(options: FormulaScreenStockGroupOpti
         // 历史已被淘汰时，只有组里这句人话还能回答「这批票是按什么选出来的」。
         criteria: {
           summary: describeScreenForm(
-            options.form,
+            criteriaForm,
             options.availableValues.value,
             options.metadata.value,
             options.customMetadata.value,
           ),
-          payload: buildScanPayload(options.form) as unknown as Record<string, unknown>,
+          payload: { ...(snapshot ?? buildScanPayload(criteriaForm)) },
         },
       })
       groupName.value = ''

@@ -6,7 +6,6 @@ import type {
   JobState,
   LocalMarketChart,
   ResultsMeta,
-  ScreenFormState,
   ScreenHistorySummary,
   ScreenResult,
 } from '../types'
@@ -14,14 +13,13 @@ import { resultsToCsv } from '../utils/formulaScreen'
 import { formatChinaTimestamp } from '../utils/time'
 
 interface FormulaScreenResultOptions {
-  form: ScreenFormState
   job: Ref<JobState | null>
   showMessage: (text: string, isError?: boolean) => void
   apiMessage: (error: unknown, context: string) => string
 }
 
 export function useFormulaScreenResultDetails(options: FormulaScreenResultOptions) {
-  const { form, job, showMessage, apiMessage } = options
+  const { job, showMessage, apiMessage } = options
   const results = ref<ScreenResult[]>([])
   const resultMeta = ref<ResultsMeta | null>(null)
   const historyItems = ref<ScreenHistorySummary[]>([])
@@ -39,11 +37,6 @@ export function useFormulaScreenResultDetails(options: FormulaScreenResultOption
 
   function indicatorOptions(result: ScreenResult): string[] {
     return Object.keys(result.indicator_values)
-  }
-
-  function formulaIdsForResult(result: ScreenResult): string[] {
-    void result
-    return ['indicator_two', 'indicator_three', 'indicator_one']
   }
 
   function selectedIndicatorIds(result: ScreenResult): string[] {
@@ -64,19 +57,17 @@ export function useFormulaScreenResultDetails(options: FormulaScreenResultOption
     return formatChinaTimestamp(value)
   }
 
+  let historyRequest = 0
+  let resultVersion = 0
+
   function applyResultPayload(nextResults: ScreenResult[], nextMeta: ResultsMeta): void {
+    resultVersion += 1
     results.value = nextResults
     resultMeta.value = nextMeta
-    if (nextMeta.ranking_value !== undefined) {
-      form.rankingValue = nextMeta.ranking_value ?? ''
-      form.rankingOrder = nextMeta.rank_order === 'asc' ? 'asc' : 'desc'
-    }
     expandedResultKey.value = null
-    for (const result of nextResults) {
-      const key = resultKey(result)
-      if (!primaryIndicatorSelections[key]) {
-        primaryIndicatorSelections[key] = indicatorOptions(result).slice(0, 3)
-      }
+    resultChartLoading.value = null
+    for (const cache of [resultCharts, resultChartErrors, primaryIndicatorSelections]) {
+      for (const key of Object.keys(cache)) delete cache[key]
     }
   }
 
@@ -107,8 +98,12 @@ export function useFormulaScreenResultDetails(options: FormulaScreenResultOption
   }
 
   async function loadScreenHistory(historyId: string): Promise<void> {
+    const request = ++historyRequest
+    const version = resultVersion
+    const priorJobId = job.value?.job_id
     try {
       const record = await getScreenHistory(historyId)
+      if (request !== historyRequest || version !== resultVersion || job.value?.job_id !== priorJobId) return
       applyResultPayload(record.results, record.meta)
       job.value = historyJobState(historyItems.value.find((item) => item.history_id === historyId) ?? {
         history_id: record.history_id,
@@ -122,7 +117,9 @@ export function useFormulaScreenResultDetails(options: FormulaScreenResultOption
       })
       showMessage(`已加载历史筛选：${formatHistoryDate(record.created_at)}`)
     } catch (error) {
-      showMessage(apiMessage(error, '历史筛选加载失败'), true)
+      if (request === historyRequest && version === resultVersion) {
+        showMessage(apiMessage(error, '历史筛选加载失败'), true)
+      }
     }
   }
 
@@ -134,19 +131,23 @@ export function useFormulaScreenResultDetails(options: FormulaScreenResultOption
     }
     expandedResultKey.value = key
     if (resultCharts[key]) return
+    const version = resultVersion
     resultChartLoading.value = key
     delete resultChartErrors[key]
     try {
-      resultCharts[key] = await fetchLocalChart({
+      const date = String(result.signal_date).replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3')
+      const chart = await fetchLocalChart({
         market: result.market as 'SH' | 'SZ',
         code: result.code,
         period: 'daily',
-        formula_ids: formulaIdsForResult(result),
+        end_date: date,
+        limit: 220,
       })
+      if (version === resultVersion) resultCharts[key] = chart
     } catch (error) {
-      resultChartErrors[key] = apiMessage(error, '标的行情加载失败')
+      if (version === resultVersion) resultChartErrors[key] = apiMessage(error, '标的行情加载失败')
     } finally {
-      if (resultChartLoading.value === key) resultChartLoading.value = null
+      if (version === resultVersion && resultChartLoading.value === key) resultChartLoading.value = null
     }
   }
 

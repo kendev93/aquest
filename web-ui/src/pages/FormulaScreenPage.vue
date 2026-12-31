@@ -78,7 +78,6 @@ const {
   exportJson,
   exportCsv,
 } = useFormulaScreenResultDetails({
-  form,
   job,
   showMessage,
   apiMessage,
@@ -93,6 +92,7 @@ const {
   syncRemaining,
   resumeActiveScreenJob,
   syncMarketData,
+  cancelScreen,
   submit,
 } = useFormulaScreenJob({
   form,
@@ -110,6 +110,7 @@ const {
 const customParseLoading = ref(false)
 const customParseError = ref('')
 const parsedFormulaText = ref('')
+let formulaParseRequest = 0
 const showAdvanced = ref(false)
 const presetSignals = computed(() => (
   metadata.value?.indicators.flatMap((indicator) => indicator.signals) ?? []
@@ -305,7 +306,7 @@ function conditionText(condition: ScreenCondition): string {
 function resultLabel(signalId: string): string {
   const match = /^condition_(\d+)$/.exec(signalId)
   if (match) {
-    const condition = form.conditions[Number(match[1]) - 1]
+    const condition = resultMeta.value?.settings?.conditions[Number(match[1]) - 1]
     return condition ? conditionText(condition) : `条件 ${match[1]}`
   }
   return signalDisplayName(signalId, metadata.value, customMetadata.value)
@@ -325,15 +326,19 @@ function showMessage(text: string, isError = false): void {
 
 async function parseCustomFormula(): Promise<void> {
   customParseError.value = ''
-  if (!form.formulaText.trim()) {
+  const text = form.formulaText.trim()
+  const request = ++formulaParseRequest
+  if (!text) {
+    customParseLoading.value = false
     customParseError.value = '请输入通达信公式后再解析。'
     return
   }
   customParseLoading.value = true
   try {
-    const parsed = await parseFormula(form.formulaText)
+    const parsed = await parseFormula(text)
+    if (request !== formulaParseRequest || text !== form.formulaText.trim() || form.mode !== 'custom') return
     customMetadata.value = parsed
-    parsedFormulaText.value = form.formulaText.trim()
+    parsedFormulaText.value = text
     const previousParameters = form.formulaParameters
     form.formulaParameters = Object.fromEntries(
       parsed.parameters.map((parameter) => [
@@ -341,7 +346,9 @@ async function parseCustomFormula(): Promise<void> {
         previousParameters[parameter.name] ?? parameter.default,
       ]),
     )
-    form.selectedSignals = parsed.signals.map((signal) => signal.id)
+    const signals = parsed.signals.map((signal) => signal.id)
+    const retained = form.selectedSignals.filter((signal) => signals.includes(signal))
+    form.selectedSignals = retained.length ? retained : signals
     normalizeConditionsToAvailableValues(form, availableValues.value)
     normalizeRankingToAvailableValues(form, rankableValues.value, metadata.value, customMetadata.value)
     const conditionCount = form.ruleMode === 'conditions'
@@ -354,12 +361,13 @@ async function parseCustomFormula(): Promise<void> {
     errors.value = {}
     showMessage(`公式解析完成：已识别 ${parsed.parameters.length} 个参数、${parsed.signals.length} 个输出信号。`)
   } catch (error) {
+    if (request !== formulaParseRequest || text !== form.formulaText.trim() || form.mode !== 'custom') return
     customMetadata.value = null
     parsedFormulaText.value = ''
     form.selectedSignals = []
     customParseError.value = describeError(error, { fallback: '公式解析失败，请检查语法和函数是否受支持。' })
   } finally {
-    customParseLoading.value = false
+    if (request === formulaParseRequest) customParseLoading.value = false
   }
 }
 
@@ -495,6 +503,11 @@ const {
 })
 
 onMounted(async () => {
+  void refreshScreenHistory()
+  void refreshScreenPresets()
+  void refreshStockGroups()
+  void refreshGroupSummaries()
+  void resumeActiveScreenJob()
   try {
     metadata.value = await fetchMetadata()
     if (form.mode === 'preset') {
@@ -516,27 +529,60 @@ onMounted(async () => {
       await parseCustomFormula()
     }
     normalizeRankingToAvailableValues(form, rankableValues.value, metadata.value, customMetadata.value)
-    await refreshScreenHistory()
-    await resumeActiveScreenJob()
-    await refreshScreenPresets()
-    // 条件研究的桥接放在最后：它可能解析自定义公式并改写信号，而前面几步要把
-    // 元数据先加载完才能判断哪些信号还存在。
-    // 组列表（轻量）和折叠态的阶段收益（一次请求算完全部组）同时发：折叠态要
-    // 显示的东西这才齐，而两者都不会去算「入组至今」那份重活。
-    await Promise.all([refreshStockGroups(), refreshGroupSummaries()])
     await applyResearchToScreen()
+
   } catch (error) {
     showMessage(apiMessage(error, '公式元数据加载失败，请检查后端服务和网络后重试'), true)
   }
 })
 
+const pageSize = 50
+const resultPage = ref(1)
+const latestDateOnly = ref(false)
+const latestSignalDate = computed(() => resultMeta.value?.latest_signal_date
+  ?? results.value.reduce((latest, result) => Math.max(latest, result.signal_date), 0))
+const dateCounts = computed(() => {
+  const counts = new Map<number, number>()
+  for (const result of results.value) counts.set(result.signal_date, (counts.get(result.signal_date) ?? 0) + 1)
+  return [...counts].sort(([a], [b]) => b - a)
+})
+const filteredRows = computed(() => results.value
+  .map((result, index) => ({ result, rank: index + 1 }))
+  .filter(({ result }) => !latestDateOnly.value || result.signal_date === latestSignalDate.value))
+const resultPages = computed(() => Math.max(1, Math.ceil(filteredRows.value.length / pageSize)))
+const visibleRows = computed(() => filteredRows.value.slice((resultPage.value - 1) * pageSize, resultPage.value * pageSize))
+watch(results, () => {
+  selectedResultKeys.clear()
+  latestDateOnly.value = false
+  resultPage.value = 1
+})
+watch(latestDateOnly, () => { resultPage.value = 1 })
+watch(resultPage, () => { expandedResultKey.value = null })
+
+function resultEmptyTitle(): string {
+  if (loading.value) {
+    if (job.value?.phase === 'reading') return '正在读取本地行情…'
+    if (job.value?.phase === 'saving') return '正在保存扫描结果…'
+    return '正在扫描…'
+  }
+  if (job.value?.status === 'failed') return '扫描失败'
+  if (job.value?.status === 'cancelled') return '扫描已取消'
+  if (!resultMeta.value) return '还没有扫描结果'
+  if (!resultMeta.value.total_candidates) return '当前范围没有可扫描的行情'
+  if (resultMeta.value.skipped + resultMeta.value.errors === resultMeta.value.total_scanned) {
+    return '当前范围没有成功计算的标的'
+  }
+  return '本次扫描没有命中'
+}
+
 watch(form, (value) => saveForm(value), { deep: true })
 watch(() => form.formulaText, (value) => {
-  if (form.mode !== 'custom' || customMetadata.value === null) return
-  if (value.trim() === parsedFormulaText.value) return
+  if (form.mode !== 'custom' || value.trim() === parsedFormulaText.value) return
+  if (customMetadata.value === null && !customParseLoading.value) return
+  formulaParseRequest += 1
+  customParseLoading.value = false
   customMetadata.value = null
   parsedFormulaText.value = ''
-  form.selectedSignals = []
   customParseError.value = '公式已修改，请重新解析。'
 })
 </script>
@@ -787,6 +833,7 @@ watch(() => form.formulaText, (value) => {
               <span v-if="loading" class="spinner" aria-hidden="true"></span>
               {{ loading ? '扫描中…' : '开始扫描' }}
             </button>
+            <button v-if="loading && job && job.phase !== 'saving'" class="secondary-button" type="button" data-testid="cancel-scan" :disabled="job.cancel_requested" @click="cancelScreen">{{ job.cancel_requested ? '取消中…' : '取消扫描' }}</button>
             <button class="sync-button" data-testid="sync-market-data" type="button" :disabled="loading || syncLoading" :aria-busy="syncLoading" @click="syncMarketData">
               <span v-if="syncLoading" class="spinner sync-spinner" aria-hidden="true"></span>
               {{ syncLoading ? '同步中…' : '同步最新行情' }}
@@ -812,7 +859,7 @@ watch(() => form.formulaText, (value) => {
           <div class="screen-history" data-testid="screen-history">
             <div class="screen-history-heading"><div><strong>历史筛选</strong><small>自动保留最近 10 次</small></div><span v-if="historyLoading">读取中…</span></div>
             <div v-if="historyItems.length" class="screen-history-list">
-              <button v-for="item in historyItems" :key="item.history_id" class="screen-history-item" :class="{ active: job?.job_id === item.history_id }" :data-testid="`screen-history-item-${item.history_id}`" type="button" @click="loadScreenHistory(item.history_id)">
+              <button v-for="item in historyItems" :key="item.history_id" class="screen-history-item" :class="{ active: job?.job_id === item.history_id }" :data-testid="`screen-history-item-${item.history_id}`" type="button" :disabled="loading" @click="loadScreenHistory(item.history_id)">
                 <span>{{ formatHistoryDate(item.created_at) }}</span><small>{{ item.result_count }} 条结果 · 命中 {{ item.total_signals }}</small>
               </button>
             </div>
@@ -851,15 +898,20 @@ watch(() => form.formulaText, (value) => {
 
           <div v-if="results.length === 0" class="empty-state" data-testid="empty-results">
             <div class="empty-icon" aria-hidden="true">/</div>
-            <h3>{{ loading ? '正在读取本地行情…' : '还没有扫描结果' }}</h3>
-            <p>{{ loading ? '完成后会在这里显示命中的股票与指标值。' : '在左侧选择信号并开始一次扫描。' }}</p>
+            <h3>{{ resultEmptyTitle() }}</h3>
           </div>
           <div v-else class="table-wrap">
-              <table data-testid="results-table">
+            <label v-if="latestSignalDate"><input v-model="latestDateOnly" type="checkbox" data-testid="screen-latest-date-only"> 仅看本次扫描最新行情日 {{ latestSignalDate }}</label>
+            <details v-if="dateCounts.length > 1">
+              <summary>行情日期分布（{{ dateCounts.length }} 个日期）</summary>
+              <ul><li v-for="[date, count] in dateCounts" :key="date">{{ date }} · {{ count }} 只</li></ul>
+            </details>
+            <p v-if="!visibleRows.length">最新行情日没有命中。</p>
+              <table v-else data-testid="results-table">
                 <caption class="sr-only">公式选股结果</caption>
               <thead><tr><th class="pick-column">存组</th><th v-if="displayedRankingValue">排名</th><th>市场</th><th>代码</th><th>中文名</th><th>信号日期</th><th>最新收盘</th><th>命中条件</th><th>指标值</th></tr></thead>
               <tbody>
-                <template v-for="(result, resultIndex) in results" :key="`${result.market}-${result.code}`">
+                <template v-for="{ result, rank } in visibleRows" :key="`${result.market}-${result.code}`">
                 <tr class="screen-result-row" :class="{ expanded: expandedResultKey === resultKey(result), picked: selectedResultKeys.has(resultKey(result)) }" role="button" tabindex="0" :aria-expanded="expandedResultKey === resultKey(result)" @click="toggleResultDetails(result)" @keydown.enter.prevent="toggleResultDetails(result)">
                   <td class="pick-column">
                     <input
@@ -871,7 +923,7 @@ watch(() => form.formulaText, (value) => {
                       @change="toggleResultPick(result, ($event.target as HTMLInputElement).checked)"
                     >
                   </td>
-                  <td v-if="displayedRankingValue" class="muted-code">{{ resultIndex + 1 }}</td>
+                  <td v-if="displayedRankingValue" class="muted-code">{{ rank }}</td>
                   <td><span class="market-pill" :class="result.market.toLowerCase()">{{ result.market }}</span></td>
                   <td><strong class="code">{{ result.code }}</strong><small v-if="result.instrument_type" class="muted-code">{{ result.instrument_type }}</small></td>
                   <td class="instrument-name">{{ result.name || '未同步名称' }}</td>
@@ -883,12 +935,20 @@ watch(() => form.formulaText, (value) => {
                 <tr v-if="expandedResultKey === resultKey(result)" :key="`${result.market}-${result.code}-detail`" class="screen-result-detail-row">
                   <td :colspan="displayedRankingValue ? 9 : 8">
                     <div class="screen-result-detail" :data-testid="`result-detail-${result.market}-${result.code}`">
-                      <div class="screen-result-detail-heading"><div><strong>{{ result.name || `${result.market} ${result.code}` }}</strong><small>点击结果行收起 · 本地日线行情</small></div><span>{{ result.signal_date }}</span></div>
+                      <div class="screen-result-detail-heading"><div><strong>{{ result.name || `${result.market} ${result.code}` }}</strong><small>截至信号日的本地不复权行情</small></div><span>{{ result.signal_date }}</span></div>
+                      <details v-if="resultMeta?.settings">
+                        <summary>当次扫描规则与参数</summary>
+                        <p>{{ resultMeta.settings.combine_mode === 'all' ? '全部满足' : resultMeta.settings.combine_mode === 'any' ? '满足任意一项' : `至少满足 ${resultMeta.settings.minimum_matches} 项` }}</p>
+                        <ul v-if="resultMeta.settings.conditions.length"><li v-for="(condition, index) in resultMeta.settings.conditions" :key="index">{{ conditionText(condition) }}</li></ul>
+                        <ul v-else><li v-for="signal in resultMeta.settings.selected_signals" :key="signal">{{ resultLabel(signal) }}</li></ul>
+                        <pre v-if="resultMeta.settings.formula_text">{{ resultMeta.settings.formula_text }}</pre>
+                        <p v-for="(value, name) in resultMeta.settings.formula_parameters" :key="name">{{ name }} = {{ value }}</p>
+                      </details>
                       <div v-if="resultChartLoading === resultKey(result)" class="chart-loading">正在读取 K 线…</div>
                       <div v-else-if="resultChartErrors[resultKey(result)]" class="inline-empty">{{ resultChartErrors[resultKey(result)] }}</div>
                       <MarketCandlestickChart v-else-if="resultCharts[resultKey(result)]" :candles="resultCharts[resultKey(result)].candles" :ma-keys="RESULT_CHART_MA_KEYS" :formula-panels="resultCharts[resultKey(result)].formula_panels ?? []" :show-volume="false" period="daily" :show-macd="false" :show-rsi="false" />
                       <div v-if="indicatorOptions(result).length" class="result-primary-indicators">
-                        <div class="section-heading"><div><span class="section-kicker">MAIN INDICATORS</span><h3>主要指标</h3></div><small>可自定义最多 3 个</small></div>
+                        <div class="section-heading"><div><span class="section-kicker">MAIN INDICATORS</span><h3>扫描时的指标值</h3></div><small>可自定义最多 3 个</small></div>
                         <div class="result-primary-grid">
                           <div v-for="(indicatorId, index) in selectedIndicatorIds(result)" :key="`${resultKey(result)}-${index}`" class="result-primary-card">
                             <select :value="indicatorId" :data-testid="`result-indicator-${result.market}-${result.code}-${index}`" @click.stop @change="setPrimaryIndicator(result, index, ($event.target as HTMLSelectElement).value)">
@@ -904,9 +964,17 @@ watch(() => form.formulaText, (value) => {
                 </template>
               </tbody>
             </table>
+            <nav v-if="resultPages > 1" class="pagination" aria-label="扫描结果分页">
+              <button type="button" :disabled="resultPage <= 1" @click="resultPage -= 1">上一页</button>
+              <span>{{ resultPage }} / {{ resultPages }}</span>
+              <button type="button" :disabled="resultPage >= resultPages" @click="resultPage += 1">下一页</button>
+            </nav>
           </div>
           <div v-if="resultMeta && resultMeta.errors > 0" class="failure-summary" data-testid="failure-summary">
             <strong>失败摘要</strong><span v-for="(count, reason) in resultMeta.failure_reasons" :key="reason">{{ reason }} · {{ count }}</span>
+          </div>
+          <div v-if="resultMeta && resultMeta.skipped > 0" class="failure-summary">
+            <strong>跳过原因</strong><span v-for="(count, reason) in resultMeta.skip_reasons" :key="reason">{{ reason }} · {{ count }}</span>
           </div>
         </section>
 

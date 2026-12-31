@@ -172,6 +172,8 @@ export interface ResultsMeta {
   skip_reasons: Record<string, number>
   ranking_value?: string | null
   rank_order?: 'asc' | 'desc'
+  latest_signal_date?: number
+  settings?: ScanPayload & { conditions: ScreenCondition[] }
 }
 
 

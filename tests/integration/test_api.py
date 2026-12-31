@@ -92,6 +92,35 @@ def test_metadata_returns_signals_modes_and_supported_markets() -> None:
     assert data["supported_markets"] == ["SH", "SZ"]
 
 
+def test_formula_scan_can_be_cancelled_without_writing_history(tmp_path: Path) -> None:
+    started = Event()
+    release = Event()
+
+    class WaitingEngine(EmptyEngine):
+        def scan(self, config, progress_callback=None, *, abort_check=None):
+            started.set()
+            assert release.wait(timeout=5)
+            assert abort_check is not None and abort_check()
+            return super().scan(config, progress_callback)
+
+    with TestClient(create_app(engine=WaitingEngine())) as client:
+        created = client.post("/api/v1/formula-screen/jobs", json=valid_payload(tmp_path))
+        assert created.status_code == 202
+        job_id = created.json()["data"]["job_id"]
+        try:
+            assert started.wait(timeout=5)
+            active = client.get("/api/v1/jobs/active").json()["data"]
+            assert any(
+                job["job_id"] == job_id and job["description"] == "公式选股" for job in active
+            )
+            response = client.post(f"/api/v1/formula-screen/jobs/{job_id}/cancel")
+            assert response.json()["data"]["cancelled"] is True
+        finally:
+            release.set()
+        assert wait_for_done(client, job_id)["status"] == "cancelled"
+        assert client.get(f"/api/v1/formula-screen/history/{job_id}").status_code == 404
+
+
 def test_completed_screen_results_are_saved_to_history(tmp_path: Path) -> None:
     store = MarketDataStore(tmp_path / "market-db")
     with TestClient(create_app(engine=EmptyEngine(), market_data_store=store)) as client:
@@ -99,8 +128,11 @@ def test_completed_screen_results_are_saved_to_history(tmp_path: Path) -> None:
         assert response.status_code == 202
         job_id = response.json()["data"]["job_id"]
         state = wait_for_done(client, job_id)
-        results = client.get(f"/api/v1/formula-screen/jobs/{job_id}/results")
         history = client.get("/api/v1/formula-screen/history")
+        results = client.get(f"/api/v1/formula-screen/jobs/{job_id}/results")
+        assert client.get("/api/v1/formula-screen/history").json() == history.json()
+        detail = client.get(f"/api/v1/formula-screen/history/{job_id}").json()["data"]
+        assert detail["meta"]["settings"]["selected_signals"]
 
     assert state["status"] == "completed"
     assert results.status_code == 200

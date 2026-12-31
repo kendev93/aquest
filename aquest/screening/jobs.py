@@ -8,7 +8,7 @@ import uuid
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from inspect import Parameter, signature
 from threading import Lock
 from typing import Literal, Protocol, cast
@@ -19,6 +19,7 @@ from .engine import ProgressCallback, ScanOutcome, ScreenEngine
 from .models import ScanConfig, ScanReport
 
 logger = logging.getLogger(__name__)
+FORMULA_SCREEN_DESCRIPTION = "公式选股"
 JobStatus = Literal["queued", "running", "completed", "failed", "cancelled"]
 ProgressReporter = Callable[[int, int], None]
 ProgressDetailReporter = Callable[[Mapping[str, object]], None]
@@ -158,6 +159,7 @@ class ScreenJobRunner:
         engine: ScanEngineLike | None = None,
         max_workers: int = MAX_WORKERS,
         max_results: int = 100,
+        save_scan: Callable[[str, ScanReport], None] | None = None,
     ) -> None:
         if isinstance(max_workers, bool) or not 1 <= max_workers <= MAX_WORKERS:
             raise ValueError(f"后台任务并发数必须在 1 到 {MAX_WORKERS} 之间")
@@ -170,6 +172,7 @@ class ScreenJobRunner:
         self._jobs: OrderedDict[str, JobState] = OrderedDict()
         self._lock = Lock()
         self._max_results = max_results
+        self._save_scan = save_scan
         self._shutdown = False
 
     def submit(self, config: ScanConfig, *, exclusive_group: str | None = None) -> str:
@@ -181,6 +184,7 @@ class ScreenJobRunner:
             self._jobs[job_id] = JobState(
                 job_id=job_id,
                 worker_count=config.workers,
+                description=FORMULA_SCREEN_DESCRIPTION,
                 exclusive_group=exclusive_group,
             )
             self._executor.submit(self._run, job_id, config)
@@ -248,7 +252,11 @@ class ScreenJobRunner:
 
         with self._lock:
             state = self._jobs.get(job_id)
-            if state is None or state.status not in {"queued", "running"}:
+            if (
+                state is None
+                or state.status not in {"queued", "running"}
+                or state.phase == "saving"
+            ):
                 return False
             state.cancel_requested = True
             state.phase = "cancelling"
@@ -404,10 +412,23 @@ class ScreenJobRunner:
                 state.errors += 1 if outcome.error_reason else 0
                 state.skipped += 1 if outcome.skipped_reason else 0
 
+        def on_phase(phase: str, total: int) -> None:
+            with self._lock:
+                if not state.cancel_requested:
+                    state.phase = phase
+                    state.total_candidates = total
+
         try:
             scan = self._engine.scan
             scan_parameters = signature(scan).parameters.values()
-            if any(
+            if isinstance(self._engine, ScreenEngine):
+                report = self._engine.scan(
+                    config,
+                    progress_callback=on_progress,
+                    abort_check=lambda: self.is_cancel_requested(job_id),
+                    phase_callback=on_phase,
+                )
+            elif any(
                 parameter.name == "abort_check" or parameter.kind is Parameter.VAR_KEYWORD
                 for parameter in scan_parameters
             ):
@@ -420,6 +441,13 @@ class ScreenJobRunner:
                 # Keep embedded engines implementing the historical protocol
                 # usable; only the built-in engine can stop between stocks.
                 report = scan(config, progress_callback=on_progress)
+            report = replace(report, settings=config.result_settings())
+            with self._lock:
+                save_result = self._save_scan is not None and not state.cancel_requested
+                if save_result:
+                    state.phase = "saving"
+            if save_result and self._save_scan is not None:
+                self._save_scan(job_id, report)
         except Exception:  # noqa: BLE001 - API receives a safe task-level error
             logger.exception("公式选股任务 %s 执行失败", job_id)
             with self._lock:
@@ -439,6 +467,7 @@ class ScreenJobRunner:
                 state.phase = "cancelled"
             else:
                 state.status = "completed"
+                state.phase = "completed"
                 state.progress = 1.0
                 state.total_candidates = report.total_candidates
                 state.total_scanned = report.total_scanned

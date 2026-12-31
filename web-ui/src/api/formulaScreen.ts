@@ -1,3 +1,4 @@
+import type { MarketSyncSubmit } from './marketData'
 
 import { ApiError, createRequestClient } from './client'
 import type {
@@ -55,6 +56,13 @@ export async function getJob(jobId: string): Promise<JobState> {
   return response.data
 }
 
+export async function cancelJob(jobId: string): Promise<boolean> {
+  const response = await request<{ data: { cancelled: boolean } }>(
+    `/jobs/${encodeURIComponent(jobId)}/cancel`, { method: 'POST' },
+  )
+  return response.data.cancelled
+}
+
 export async function getResults(jobId: string): Promise<{ results: ScreenResult[]; meta: ResultsMeta }> {
   const response = await request<{ data: ScreenResult[]; meta: ResultsMeta }>(
     `/jobs/${encodeURIComponent(jobId)}/results`,
@@ -79,8 +87,8 @@ export async function createSyncJob(payload: {
   bars?: number
   instrument_types?: InstrumentType[]
   boards?: InstrumentBoard[]
-} = {}): Promise<{ job_id: string; status: string }> {
-  const response = await requestAt<{ data: { job_id: string; status: string } }>(`${API_ROOT}/market-data/sync`, {
+} = {}): Promise<MarketSyncSubmit> {
+  const response = await requestAt<{ data: MarketSyncSubmit }>(`${API_ROOT}/market-data/sync`, {
     method: 'POST',
     body: JSON.stringify(payload),
   })

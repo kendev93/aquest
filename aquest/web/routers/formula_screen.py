@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 from collections.abc import Mapping
 
 from fastapi import APIRouter, HTTPException, Request, status
@@ -14,6 +13,7 @@ from aquest.formulas.registry import FORMULA_REGISTRY
 from aquest.market_data.store import MarketDataStoreError
 from aquest.screening.export import report_to_csv, report_to_json
 from aquest.screening.jobs import (
+    FORMULA_SCREEN_DESCRIPTION,
     ActiveJobConflictError,
 )
 from aquest.screening.models import ScanReport
@@ -29,7 +29,6 @@ from ._deps import market_store as _store
 from ._deps import require_universe_file
 
 router = APIRouter(prefix="/formula-screen", tags=["formula-screen"])
-logger = logging.getLogger(__name__)
 
 
 def _rankable_value_ids() -> frozenset[str]:
@@ -169,15 +168,19 @@ def _completed_report(job_id: str, request: Request) -> ScanReport:
     return state.report
 
 
+@router.post("/jobs/{job_id}/cancel")
+def cancel_job(job_id: str, request: Request) -> dict[str, object]:
+    state = _runner(request).get(job_id)
+    if state is None or state.description != FORMULA_SCREEN_DESCRIPTION:
+        raise HTTPException(status_code=404, detail="选股任务不存在或已过期")
+    return {"data": {"cancelled": _runner(request).request_cancel(job_id)}}
+
+
 @router.get("/jobs/{job_id}/results")
 def job_results(job_id: str, request: Request) -> dict[str, object]:
     report = _completed_report(job_id, request)
     results = [result.to_dict() for result in report.results]
     meta = report.summary_dict()
-    try:
-        _store(request).save_screen_history(job_id, results=results, meta=meta)
-    except (OSError, ValueError, MarketDataStoreError):
-        logger.exception("筛选历史保存失败: %s", job_id)
     return {"data": results, "meta": meta}
 
 

@@ -49,7 +49,7 @@ vi.mock('../api/screenPresets', async () => {
 
 vi.mock('../api/formulaScreen', async () => {
   const actual = await vi.importActual<typeof import('../api/formulaScreen')>('../api/formulaScreen')
-  return { ...actual, fetchMetadata: vi.fn(), parseFormula: vi.fn(), createJob: vi.fn(), getJob: vi.fn(), getResults: vi.fn(), fetchScreenHistory: vi.fn(), getScreenHistory: vi.fn(), createSyncJob: vi.fn(), getSyncJob: vi.fn() }
+  return { ...actual, fetchMetadata: vi.fn(), parseFormula: vi.fn(), createJob: vi.fn(), getJob: vi.fn(), getResults: vi.fn(), fetchScreenHistory: vi.fn(), getScreenHistory: vi.fn(), createSyncJob: vi.fn(), getSyncJob: vi.fn(), cancelJob: vi.fn() }
 })
 
 vi.mock('../api/marketData', async () => {
@@ -262,7 +262,7 @@ describe('FormulaScreenPage', () => {
     await flushPromises()
 
     expect(marketApi.fetchLocalChart).toHaveBeenCalledWith(expect.objectContaining({ market: 'SH', code: '600000', period: 'daily' }))
-    expect(wrapper.get('[data-testid="result-detail-SH-600000"]').text()).toContain('主要指标')
+    expect(wrapper.get('[data-testid="result-detail-SH-600000"]').text()).toContain('扫描时的指标值')
     expect(wrapper.get('[data-testid="result-indicator-SH-600000-0"]')).toBeTruthy()
   })
 
@@ -273,6 +273,54 @@ describe('FormulaScreenPage', () => {
 
     expect(wrapper.get('[data-testid="screen-message"]').text()).toContain('公式元数据加载失败')
     expect(wrapper.get('[data-testid="screen-message"]').text()).toContain('metadata network down')
+  })
+
+  it('handles an already-covered sync without requesting a task', async () => {
+    vi.mocked(api.createSyncJob).mockResolvedValueOnce({
+      job_id: null, status: 'skipped', skipped: true, session: '2026-08-24',
+    })
+    const wrapper = mount(FormulaScreenPage)
+    await flushPromises()
+    await wrapper.get('[data-testid="sync-market-data"]').trigger('click')
+    await flushPromises()
+    expect(api.getSyncJob).not.toHaveBeenCalled()
+    expect(wrapper.get('[data-testid="screen-message"]').text()).toContain('本地已覆盖')
+  })
+
+  it('paginates large result sets and can show only the latest scanned date', async () => {
+    const base = await api.getResults('fixture')
+    vi.mocked(api.getResults).mockResolvedValueOnce({
+      ...base,
+      results: Array.from({ length: 55 }, (_, index) => ({
+        ...base.results[0], code: String(600000 + index), signal_date: index === 54 ? 20260824 : 20260821,
+      })),
+      meta: { ...base.meta, latest_signal_date: 20260824 },
+    })
+    const wrapper = mount(FormulaScreenPage)
+    await flushPromises()
+    await wrapper.get('[data-testid="screen-config"]').trigger('submit')
+    await flushPromises()
+    expect(wrapper.findAll('.screen-result-row')).toHaveLength(50)
+    await wrapper.get('nav[aria-label="扫描结果分页"] button:last-child').trigger('click')
+    expect(wrapper.findAll('.screen-result-row')).toHaveLength(5)
+    await wrapper.get('[data-testid="screen-latest-date-only"]').setValue(true)
+    expect(wrapper.findAll('.screen-result-row')).toHaveLength(1)
+  })
+
+  it('ignores formula metadata returned for text edited during the request', async () => {
+    const parsed = await api.parseFormula('fixture')
+    let release: (value: typeof parsed) => void = () => {}
+    vi.mocked(api.parseFormula).mockImplementationOnce(() => new Promise((resolve) => { release = resolve }))
+    const wrapper = mount(FormulaScreenPage)
+    await flushPromises()
+    await wrapper.get('[data-testid="mode-custom"]').trigger('click')
+    await wrapper.get('[data-testid="custom-formula"]').setValue('OLD:C>1;')
+    await wrapper.get('[data-testid="parse-formula"]').trigger('click')
+    await wrapper.get('[data-testid="custom-formula"]').setValue('NEW:C>2;')
+    release(parsed)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="custom-formula-meta"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="formula-parse-error"]').text()).toContain('请重新解析')
   })
 
   it('keeps advanced settings collapsed until requested', async () => {
@@ -295,7 +343,15 @@ describe('FormulaScreenPage', () => {
     await wrapper.get('[data-testid="condition-constant-0"]').setValue('10')
     vi.mocked(api.getResults).mockResolvedValueOnce({
       results: [{ market: 'SH', code: '600000', name: '浦发银行', signal_date: 20260824, last_close: 12.35, matched_signals: ['condition_1'], match_count: 1, indicator_values: { 'indicator_three.var1': 2.2 } }],
-      meta: { total_candidates: 2, total_scanned: 2, total_signals: 1, errors: 0, skipped: 0, failure_reasons: {}, skip_reasons: {} },
+      meta: {
+        total_candidates: 2, total_scanned: 2, total_signals: 1, errors: 0, skipped: 0,
+        failure_reasons: {}, skip_reasons: {},
+        settings: {
+          conditions: [{ left_value: 'indicator_three.var1', operator: 'lt', right_value: null, right_constant: 10 }],
+          selected_signals: [], combine_mode: 'all', minimum_matches: null, formula_text: null, formula_parameters: {},
+          universe: 'all', universe_file: null, workers: 1, period: 'daily',
+        },
+      },
     })
     await wrapper.get('[data-testid="screen-config"]').trigger('submit')
     await flushPromises()

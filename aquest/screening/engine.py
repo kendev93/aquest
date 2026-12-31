@@ -101,16 +101,23 @@ def values_equal(left: np.ndarray, right: np.ndarray) -> np.ndarray:
 
 
 def _condition_mask(
-    condition: ScreenCondition, formula_results: Mapping[str, FormulaResult]
+    condition: ScreenCondition,
+    formula_results: Mapping[str, FormulaResult],
+    *,
+    latest_only: bool = False,
 ) -> np.ndarray:
     left = _value_series(condition.left_value, formula_results)
     if condition.right_value is not None:
         right = _value_series(condition.right_value, formula_results)
+        if len(left) != len(right):
+            raise ValueError("条件两侧指标的历史长度不一致")
+        if latest_only:
+            right = right[-2:]
     else:
         assert condition.right_constant is not None
-        right = np.full(len(left), float(condition.right_constant), dtype=float)
-    if len(left) != len(right):
-        raise ValueError("条件两侧指标的历史长度不一致")
+        right = np.full(min(2, len(left)) if latest_only else len(left), condition.right_constant)
+    if latest_only:
+        left = left[-2:]
 
     valid = np.isfinite(left) & np.isfinite(right)
     operator = condition.operator
@@ -293,7 +300,8 @@ def _evaluate_condition_branch(
     if any(not formula_results[formula_id].sufficient_data for formula_id in required_formula_ids):
         return ScanOutcome(skipped_reason="数据不足")
     condition_masks = [
-        _condition_mask(condition, formula_results) for condition in config.conditions
+        _condition_mask(condition, formula_results, latest_only=True)
+        for condition in config.conditions
     ]
     matched_ids = tuple(
         f"condition_{index + 1}"
@@ -457,6 +465,7 @@ class ScreenEngine:
         progress_callback: ProgressCallback | None = None,
         *,
         abort_check: Callable[[], bool] | None = None,
+        phase_callback: Callable[[str, int], None] | None = None,
     ) -> ScanReport:
         parsed_formula = parse_formula(config.formula_text) if config.formula_text else None
         refs = self._list_refs(config)
@@ -478,10 +487,31 @@ class ScreenEngine:
                 rank_order=config.rank_order,
             )
 
-        frames = self._batch_frames(refs)
-        outcomes = self._scan_refs(
-            refs, config, progress_callback, parsed_formula, frames, abort_check=abort_check
-        )
+        outcomes: list[ScanOutcome] = []
+        for offset in range(0, len(refs), 64):
+            if abort_check is not None and abort_check():
+                break
+            batch = refs[offset : offset + 64]
+            if phase_callback is not None:
+                phase_callback("reading", len(refs))
+            frames = self._batch_frames(batch)
+            if phase_callback is not None:
+                phase_callback("scanning", len(refs))
+
+            def on_batch_progress(current: int, _total: int, outcome: ScanOutcome) -> None:
+                if progress_callback is not None:
+                    progress_callback(offset + current, len(refs), outcome)
+
+            outcomes.extend(
+                self._scan_refs(
+                    batch,
+                    config,
+                    on_batch_progress,
+                    parsed_formula,
+                    frames,
+                    abort_check=abort_check,
+                )
+            )
         results = tuple(outcome.result for outcome in outcomes if outcome.result is not None)
         ranking_value = config.ranking_value
         if ranking_value is not None:
@@ -510,6 +540,10 @@ class ScreenEngine:
             skip_reasons=dict(skips),
             ranking_value=config.ranking_value,
             rank_order=config.rank_order,
+            latest_signal_date=max(
+                (_date_to_int(ref.last_date) for ref in refs if ref.last_date is not None),
+                default=max((result.signal_date for result in results), default=None),
+            ),
         )
 
     def _scan_refs(
