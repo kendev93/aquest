@@ -9,7 +9,7 @@
  * 主体中间的处理进度条读的是页面的 job 进度，所以以 jobProgress 传入。
  */
 
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 
 import PortfolioPnlAnalysis from './PortfolioPnlAnalysis.vue'
 import TermHint from './TermHint.vue'
@@ -40,7 +40,19 @@ const sampledEquity = computed(() => {
   const curve = props.result?.equity_curve ?? []
   return curve.length > 60 ? curve.slice(-60) : curve
 })
-const recentTrades = computed(() => (props.result?.trades ?? []).slice(-100).reverse())
+const tradePage = ref(1)
+const tradesPerPage = 50
+const tradeDirection = ref('')
+const trades = computed(() => {
+  const all = props.result?.trades ?? []
+  return tradeDirection.value ? all.filter((trade) => trade.direction === tradeDirection.value) : all
+})
+const tradePages = computed(() => Math.max(1, Math.ceil(trades.value.length / tradesPerPage)))
+const visibleTrades = computed(() => {
+  const end = trades.value.length - (tradePage.value - 1) * tradesPerPage
+  return trades.value.slice(Math.max(0, end - tradesPerPage), end).reverse()
+})
+watch([() => props.result, tradeDirection], () => { tradePage.value = 1 })
 // 指定标的里没进回测的代码必须让用户看见：否则填了 10 只、实际只跑 8 只，
 // 报告照样完整，只有「已处理 N / M」里的 M 会小一点，没人会去数。
 const droppedCodes = computed(() => [
@@ -165,7 +177,15 @@ const chartSummary = computed(() => {
 
     <section class="data-section"><div class="section-heading"><div><span class="section-kicker">CURRENT HOLDINGS</span><h3>最新持仓</h3></div><span>{{ latestState?.positions_count ?? 0 }} / {{ result!.max_positions }} 个槽位</span></div><div v-if="!latestState?.holdings.length" class="inline-empty">回测结束时没有持仓。</div><div v-else class="table-wrap"><table data-testid="portfolio-holdings"><caption class="sr-only">组合最新持仓</caption><thead><tr><th>市场</th><th>代码</th><th>中文名</th><th>数量</th><th>成本</th><th>收盘</th><th>浮动盈亏</th></tr></thead><tbody><tr v-for="holding in latestState.holdings" :key="`${holding.market}-${holding.code}`"><td><span class="market-pill" :class="holding.market.toLowerCase()">{{ holding.market }}</span></td><td><strong class="code">{{ holding.code }}</strong></td><td>{{ holding.name || '—' }}</td><td>{{ formatNumber(holding.size, 0) }}</td><td>{{ formatMoney(holding.entry_price) }}</td><td>{{ formatMoney(holding.close) }}</td><td :class="{ positive: holding.unrealized_pnl >= 0, negative: holding.unrealized_pnl < 0 }">{{ formatMoney(holding.unrealized_pnl) }}</td></tr></tbody></table></div></section>
 
-    <section class="data-section"><div class="section-heading"><div><span class="section-kicker">TRADES</span><h3>成交记录</h3></div><span>最近 {{ recentTrades.length }} 笔</span></div><div v-if="!recentTrades.length" class="inline-empty">区间内没有形成可执行成交。</div><div v-else class="table-wrap"><table data-testid="portfolio-trades"><caption class="sr-only">组合成交记录</caption><thead><tr><th>成交日期</th><th>标的</th><th>方向</th><th>数量</th><th>价格</th><th>盈亏</th><th>原因</th></tr></thead><tbody><tr v-for="(trade, index) in recentTrades" :key="`${trade.date}-${trade.code}-${index}`"><td class="muted-code">{{ trade.date }}</td><td><span v-if="trade.name">{{ trade.name }} · </span><span class="market-pill" :class="trade.market.toLowerCase()">{{ trade.market }}</span> <strong class="code">{{ trade.code }}</strong></td><td><span class="direction" :class="trade.direction.toLowerCase()">{{ trade.direction === 'BUY' ? '买入' : '卖出' }}</span></td><td>{{ formatNumber(trade.size, 0) }}</td><td>{{ formatMoney(trade.price) }}</td><td :class="{ positive: trade.pnl >= 0, negative: trade.pnl < 0 }">{{ formatMoney(trade.pnl) }}</td><td>{{ trade.reason }}</td></tr></tbody></table></div></section>
+    <section class="data-section"><div class="section-heading"><div><span class="section-kicker">TRADES</span><h3>成交记录</h3></div><span>{{ trades.length }} 笔</span></div>
+      <label v-if="result!.trades.length">成交方向 <select v-model="tradeDirection" data-testid="portfolio-trade-direction"><option value="">全部</option><option value="BUY">买入</option><option value="SELL">卖出</option></select></label>
+      <div v-if="!visibleTrades.length" class="inline-empty">{{ result!.trades.length ? '没有符合条件的成交。' : '区间内没有形成可执行成交。' }}</div><div v-else class="table-wrap"><table data-testid="portfolio-trades"><caption class="sr-only">组合成交记录</caption><thead><tr><th>成交日期</th><th>标的</th><th>方向</th><th>数量</th><th>价格</th><th>盈亏</th><th>原因</th></tr></thead><tbody><tr v-for="(trade, index) in visibleTrades" :key="`${trade.date}-${trade.code}-${index}`"><td class="muted-code">{{ trade.date }}</td><td><span v-if="trade.name">{{ trade.name }} · </span><span class="market-pill" :class="trade.market.toLowerCase()">{{ trade.market }}</span> <strong class="code">{{ trade.code }}</strong></td><td><span class="direction" :class="trade.direction.toLowerCase()">{{ trade.direction === 'BUY' ? '买入' : '卖出' }}</span></td><td>{{ formatNumber(trade.size, 0) }}</td><td>{{ formatMoney(trade.price) }}</td><td :class="{ positive: trade.pnl >= 0, negative: trade.pnl < 0 }">{{ formatMoney(trade.pnl) }}</td><td>{{ trade.reason }}</td></tr></tbody></table></div>
+      <nav v-if="tradePages > 1" class="pagination" aria-label="成交记录分页">
+        <button type="button" :disabled="tradePage <= 1" @click="tradePage -= 1">上一页</button>
+        <span>{{ tradePage }} / {{ tradePages }}</span>
+        <button type="button" :disabled="tradePage >= tradePages" @click="tradePage += 1">下一页</button>
+      </nav>
+    </section>
 
     <section class="data-section"><div class="section-heading"><div><span class="section-kicker">LATEST RANKING</span><h3>最近候选排名</h3></div><span>{{ latestRanking?.date ?? '—' }}</span></div><div v-if="!latestRanking?.candidates.length" class="inline-empty">没有可展示的排名候选。</div><div v-else class="table-wrap"><table data-testid="portfolio-ranking"><caption class="sr-only">最近候选排名</caption><thead><tr><th>排名</th><th>标的</th><th>当前指标 / 综合分</th><th>适配性</th><th>动作</th></tr></thead><tbody><tr v-for="candidate in latestRanking.candidates" :key="`${candidate.market}-${candidate.code}`"><td class="muted-code">{{ candidate.rank }}</td><td><span v-if="candidate.name">{{ candidate.name }} · </span><span class="market-pill" :class="candidate.market.toLowerCase()">{{ candidate.market }}</span> <strong class="code">{{ candidate.code }}</strong></td><td>{{ formatNumber(candidate.score, 4) }}<small v-if="candidate.rank_score !== undefined" class="muted-code"> · {{ formatNumber(candidate.rank_score, 3) }}</small></td><td v-if="candidate.fitness_score !== undefined" :title="candidate.fitness_note ?? ''"><strong>{{ formatNumber(candidate.fitness_score, 2) }}</strong><small class="muted-code"> · {{ candidate.fitness_trades ?? 0 }} 笔</small></td><td v-else class="muted-code">未启用</td><td><span class="result-badge" v-if="candidate.selected">进入候选槽位</span><span class="muted-code" v-else>等待补位</span></td></tr></tbody></table></div></section>
 

@@ -76,12 +76,12 @@ class PortfolioBacktestService(
         """加载一批标的的行情上下文（可选并行），失败按原因计数。"""
 
         def build(ref: StockRef) -> _StockSeries | None:
-            return self._build_context(
-                ref,
-                config,
-                parsed,
-                frame=frames.get((ref.market, ref.code)) if frames is not None else None,
-            )
+            if abort_check is not None and abort_check():
+                raise TaskCancelledError("组合回测已取消")
+            frame = frames.get((ref.market, ref.code)) if frames is not None else None
+            if frames is not None and frame is None:
+                return None
+            return self._build_context(ref, config, parsed, frame=frame)
 
         if executor is None:
             for current, ref in enumerate(chunk, start=offset + 1):
@@ -89,6 +89,8 @@ class PortfolioBacktestService(
                     raise TaskCancelledError("组合回测已取消")
                 try:
                     context = build(ref)
+                except TaskCancelledError:
+                    raise
                 except Exception as exc:  # noqa: BLE001 - one bad stock must not abort a portfolio
                     failure_reasons[error_reason(exc)] += 1
                     context = None
@@ -97,7 +99,8 @@ class PortfolioBacktestService(
                 if progress_callback is not None:
                     progress_callback(current, total)
             return
-        futures = {executor.submit(build, ref): ref for ref in chunk}
+        futures = {executor.submit(build, ref): index for index, ref in enumerate(chunk)}
+        batch_contexts: dict[int, _StockSeries] = {}
         completed = offset
         for future in as_completed(futures):
             if abort_check is not None and abort_check():
@@ -106,14 +109,17 @@ class PortfolioBacktestService(
                 raise TaskCancelledError("组合回测已取消")
             try:
                 context = future.result()
+            except TaskCancelledError:
+                raise
             except Exception as exc:  # noqa: BLE001 - one bad stock must not abort a portfolio
                 failure_reasons[error_reason(exc)] += 1
                 context = None
             if context is not None:
-                contexts.append(context)
+                batch_contexts[futures[future]] = context
             completed += 1
             if progress_callback is not None:
                 progress_callback(completed, total)
+        contexts.extend(batch_contexts[index] for index in sorted(batch_contexts))
 
     def _load_contexts(
         self,
@@ -147,6 +153,8 @@ class PortfolioBacktestService(
                     raise TaskCancelledError("组合回测已取消")
                 chunk = refs[offset : offset + _CONTEXT_PRELOAD_CHUNK_SIZE]
                 frames = self._batch_frames(chunk, config) if batched else None
+                if abort_check is not None and abort_check():
+                    raise TaskCancelledError("组合回测已取消")
                 self._preload_indicator_cache(
                     {
                         (ref.market, ref.code): frames[(ref.market, ref.code)]
@@ -171,7 +179,7 @@ class PortfolioBacktestService(
                 )
         finally:
             if executor is not None:
-                executor.shutdown(wait=True)
+                executor.shutdown(wait=True, cancel_futures=True)
         return contexts, failure_reasons
 
     def run(
@@ -179,7 +187,11 @@ class PortfolioBacktestService(
         config: PortfolioBacktestConfig,
         progress_callback: PortfolioBacktestProgressCallback | None = None,
         abort_check: Callable[[], bool] | None = None,
+        *,
+        phase_callback: Callable[[str], None] | None = None,
     ) -> PortfolioBacktestReport:
+        if phase_callback is not None:
+            phase_callback("loading")
         self._refresh_corporate_action_cache()
         resolved = self._list_refs(config)
         refs = resolved.refs
@@ -197,7 +209,11 @@ class PortfolioBacktestService(
         dates = self._global_dates(contexts)
         if not dates:
             return self._empty_report(config, len(refs), failure_reasons, resolved)
-        fitness_filter = self._build_fitness_filter(contexts, config)
+        if phase_callback is not None and config.fitness_rank_weight > 0:
+            phase_callback("fitness")
+        fitness_filter = self._build_fitness_filter(contexts, config, abort_check=abort_check)
+        if phase_callback is not None:
+            phase_callback("simulation")
         simulation = self._simulate(
             contexts,
             dates,
@@ -205,6 +221,8 @@ class PortfolioBacktestService(
             fitness_filter,
             abort_check=abort_check,
         )
+        if phase_callback is not None:
+            phase_callback("report")
         report = self._build_report(
             config,
             dates,
@@ -217,8 +235,6 @@ class PortfolioBacktestService(
             resolved,
             contexts,
         )
-        if progress_callback is not None:
-            progress_callback(len(refs), len(refs))
         return report
 
     def run_prepared_contexts(
@@ -546,12 +562,16 @@ class PortfolioBacktestService(
         self,
         contexts: list[_StockSeries],
         config: PortfolioBacktestConfig,
+        *,
+        abort_check: Callable[[], bool] | None = None,
     ) -> RollingFitnessFilter | None:
         if config.fitness_rank_weight <= 0:
             return None
         history_config = replace(config, fitness_rank_weight=0.0, max_positions=1)
         histories: dict[str, RollingFitnessHistory] = {}
         for context in contexts:
+            if abort_check is not None and abort_check():
+                raise TaskCancelledError("组合回测已取消")
             simulation = self._simulate(
                 [context],
                 [int(value) for value in context.dates],

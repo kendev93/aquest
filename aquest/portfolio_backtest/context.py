@@ -677,11 +677,19 @@ class PortfolioContextMixin(_PortfolioServiceState):
             raise ValueError("指定标的范围必须提供至少一个有效代码")
         refs: list[StockRef] = []
         missing: list[str] = []
-        for market, code in requested:
-            try:
-                refs.append(self._adapter.stock_ref(config.vipdoc_path, market, code))
-            except (ValueError, KeyError, LookupError):
-                missing.append(f"{market}{code}")
+        batch_reader = getattr(self._adapter, "stock_refs_by_keys", None)
+        if callable(batch_reader):
+            found = batch_reader(config.vipdoc_path, requested)
+            refs = [found[key] for key in requested if key in found]
+            missing = [
+                f"{market}{code}" for market, code in requested if (market, code) not in found
+            ]
+        else:
+            for market, code in requested:
+                try:
+                    refs.append(self._adapter.stock_ref(config.vipdoc_path, market, code))
+                except (ValueError, KeyError, LookupError):
+                    missing.append(f"{market}{code}")
         if missing and not refs:
             raise ValueError(f"找不到已导入的行情: {', '.join(missing)}")
         scope = InstrumentScope.from_values(

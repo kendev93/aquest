@@ -134,6 +134,14 @@ describe('usePortfolioBacktestHistory', () => {
     expect(deps.form.fitnessMaxDrawdown).toBe(18)
   })
 
+  it('pins historical rolling windows to the original dates for replay', async () => {
+    const history = usePortfolioBacktestHistory(deps.deps)
+    await history.applyHistoryRequest({
+      universe: 'all', date_mode: 'recent5', start_date: '2019-01-01', end_date: '2024-01-01',
+    }, '已还原')
+    expect(deps.form.dateMode).toBe('custom')
+  })
+
   it('restores the stored result and its inputs together', async () => {
     const result = { universe: 'all', performance: {} } as PortfolioBacktestResult
     vi.mocked(getPortfolioBacktestHistory).mockResolvedValue({

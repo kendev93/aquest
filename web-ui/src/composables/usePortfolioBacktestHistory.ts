@@ -36,6 +36,7 @@ export interface PortfolioBacktestHistoryDeps {
   message: Ref<string>
   /** 后端错误 → 用户可读文案。 */
   describeError: (error: unknown) => string
+  canRestore?: () => boolean
   /** 历史里带自定义公式时先解析再回填：它会把买卖规则重置成公式默认输出。 */
   parseCustomFormula: () => Promise<void>
   /** 覆盖规则、排序、风控与成本的通用回填。 */
@@ -48,16 +49,22 @@ export function usePortfolioBacktestHistory(deps: PortfolioBacktestHistoryDeps) 
   const history = ref<BacktestHistorySummary[]>([])
   const historyLoading = ref(false)
   const historyError = ref('')
+  const historyDetailLoading = ref(false)
+  let historyRequest = 0
 
   async function loadHistory(): Promise<void> {
+    const request = ++historyRequest
     historyLoading.value = true
     historyError.value = ''
     try {
-      history.value = await fetchPortfolioBacktestHistory()
+      const items = await fetchPortfolioBacktestHistory()
+      if (request === historyRequest) history.value = items
     } catch (error) {
-      historyError.value = error instanceof Error ? error.message : '历史组合回测读取失败。'
+      if (request === historyRequest) {
+        historyError.value = error instanceof Error ? error.message : '历史组合回测读取失败。'
+      }
     } finally {
-      historyLoading.value = false
+      if (request === historyRequest) historyLoading.value = false
     }
   }
 
@@ -93,7 +100,9 @@ export function usePortfolioBacktestHistory(deps: PortfolioBacktestHistoryDeps) 
       deps.form.mode = 'preset'
     }
     deps.applyStoredCandidate(config)
-    if (config.date_mode === 'recent5' || config.date_mode === 'full' || config.date_mode === 'custom') {
+    if (typeof config.start_date === 'string' && typeof config.end_date === 'string') {
+      deps.form.dateMode = 'custom'
+    } else if (config.date_mode === 'recent5' || config.date_mode === 'full' || config.date_mode === 'custom') {
       deps.form.dateMode = config.date_mode
     }
     const atrPeriod = finiteNumber(config.atr_period, Number.NaN)
@@ -105,8 +114,11 @@ export function usePortfolioBacktestHistory(deps: PortfolioBacktestHistoryDeps) 
   }
 
   async function loadHistoryDetail(historyId: string): Promise<void> {
+    if (historyDetailLoading.value || deps.canRestore?.() === false) return
+    historyDetailLoading.value = true
     try {
       const loaded = await getPortfolioBacktestHistory(historyId)
+      if (deps.canRestore?.() === false) return
       deps.onResultRestored(loaded.result)
       await applyHistoryRequest(
         loaded.request,
@@ -114,6 +126,8 @@ export function usePortfolioBacktestHistory(deps: PortfolioBacktestHistoryDeps) 
       )
     } catch (error) {
       deps.message.value = deps.describeError(error)
+    } finally {
+      historyDetailLoading.value = false
     }
   }
 
@@ -130,6 +144,7 @@ export function usePortfolioBacktestHistory(deps: PortfolioBacktestHistoryDeps) 
   return {
     history,
     historyLoading,
+    historyDetailLoading,
     historyError,
     loadHistory,
     applyHistoryRequest,

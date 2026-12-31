@@ -751,6 +751,12 @@ class _BarsReadMixin(_BarsStoreBase):
         rows, _ = self._query_instruments(market=market, code=code, positive_coverage=True)
         return rows[0] if rows else None
 
+    def find_instruments(self, keys: list[tuple[MarketCode, str]]) -> list[InstrumentRef]:
+        if not keys:
+            return []
+        rows, _ = self._query_instruments(market=None, keys=keys, positive_coverage=True)
+        return rows
+
     def _query_instruments(
         self,
         *,
@@ -760,6 +766,7 @@ class _BarsReadMixin(_BarsStoreBase):
         instrument_types: Iterable[InstrumentType] | None = None,
         boards: Iterable[InstrumentBoard] | None = None,
         code: str | None = None,
+        keys: list[tuple[MarketCode, str]] | None = None,
         positive_coverage: bool = False,
         offset: int = 0,
         limit: int | None = None,
@@ -772,6 +779,13 @@ class _BarsReadMixin(_BarsStoreBase):
         if code is not None:
             conditions.append("instruments.code = ?")
             parameters.append(code)
+        if keys is not None:
+            markets, codes = zip(*keys, strict=True)
+            conditions.append(
+                "(instruments.market, instruments.code) IN "
+                "(SELECT * FROM unnest(?::text[], ?::text[]))"
+            )
+            parameters.extend([list(markets), list(codes)])
         if positive_coverage or limit is not None:
             conditions.append("instruments.bar_count > 0")
         normalized_keyword = keyword.strip().upper()

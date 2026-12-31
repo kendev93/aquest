@@ -45,6 +45,9 @@ interface CurrentFormSnapshot {
 export interface PortfolioRiskOptimizationDeps {
   /** 寻优跑的就是当前基础回测配置，提交前先过表单校验。 */
   validate: () => Record<string, string>
+  canStart?: () => boolean
+  pageActive?: () => boolean
+  signal?: AbortSignal
   errors: Ref<Record<string, string>>
   buildPayload: () => PortfolioBacktestPayload
   /** 页面顶部的消息条。 */
@@ -150,6 +153,7 @@ export function usePortfolioRiskOptimization(deps: PortfolioRiskOptimizationDeps
   }
 
   async function startRiskOptimization(): Promise<void> {
+    if (riskOptimizationLoading.value || deps.canStart?.() === false) return
     deps.errors.value = deps.validate()
     deps.message.value = ''
     if (Object.values(deps.errors.value).some(Boolean)) return
@@ -179,7 +183,7 @@ export function usePortfolioRiskOptimization(deps: PortfolioRiskOptimizationDeps
       }
       await pollRiskOptimization(created.job_id)
     } catch (error) {
-      deps.message.value = deps.describeError(error)
+      if (!deps.signal?.aborted) deps.message.value = deps.describeError(error)
     } finally {
       riskOptimizationLoading.value = false
     }
@@ -201,7 +205,9 @@ export function usePortfolioRiskOptimization(deps: PortfolioRiskOptimizationDeps
         return current
       },
       {
-        intervalMs: 250,
+        intervalMs: 500,
+        signal: deps.signal,
+        shouldContinue: deps.pageActive,
         until: (current) => {
           if (current.status === 'failed' || current.status === 'cancelled') {
             deps.message.value = current.error
@@ -222,7 +228,9 @@ export function usePortfolioRiskOptimization(deps: PortfolioRiskOptimizationDeps
       },
     )
     if (state.status === 'completed') {
-      riskOptimizationResult.value = await getStrategyDiscoveryResults(jobId)
+      const completed = await getStrategyDiscoveryResults(jobId)
+      if (deps.signal?.aborted || riskOptimizationJob.value?.job_id !== jobId) return
+      riskOptimizationResult.value = completed
       riskOptimizationResultsVisible.value = true
       riskOptimizationBoard.value = 'sharpe'
       deps.message.value = '风险参数寻优完成：请按验证榜查看候选，并用留出段结果做独立复核。'
@@ -230,27 +238,19 @@ export function usePortfolioRiskOptimization(deps: PortfolioRiskOptimizationDeps
     }
   }
 
-  // 加载态由 pollRiskOptimization 自己的 catch/finally 收尾，因此不把 setLoading
-  // 交给接管流程：接管函数在任务真正跑完前就返回，提前归零会让转圈消失而任务还在跑。
   const { resumeActiveJob: resumeActiveRiskOptimization } = useActiveJobResume({
     candidates: [{
       descriptions: ['组合风险寻优'],
       adopt: (active) => {
         riskOptimizationJob.value = adoptActiveJob<StrategyDiscoveryJobState>(active)
-        // 接回后台任务时无从得知提交时的指纹，只能先标记「需从历史还原」，
-        // 等用户从历史列表载入后再解锁候选应用。
         riskOptimizationBaseFingerprint.value = null
         riskOptimizationBaseFingerprintWithoutSt.value = null
         riskOptimizationRestoreRequired.value = true
-        riskOptimizationLoading.value = true
       },
-      poll: async (active) => {
-        void pollRiskOptimization(active.job_id).catch((error: unknown) => {
-          deps.message.value = deps.describeError(error)
-        })
-      },
+      setLoading: (value) => { riskOptimizationLoading.value = value },
+      poll: (active) => pollRiskOptimization(active.job_id),
     }],
-    reportError: (error) => { deps.message.value = deps.describeError(error) },
+    reportError: (error) => { if (!deps.signal?.aborted) deps.message.value = deps.describeError(error) },
   })
 
   async function loadRiskOptimizationHistory(append = false): Promise<void> {

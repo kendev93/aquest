@@ -146,6 +146,15 @@ class StoreMarketDataAdapter:
             if (ref.bar_count or 0) > 0
         ]
 
+    def stock_refs_by_keys(
+        self, vipdoc_path: str | Path, keys: list[tuple[MarketCode, str]]
+    ) -> dict[tuple[str, str], StockRef]:
+        source_path = Path(vipdoc_path).expanduser()
+        return {
+            (ref.market, ref.code): self._stock_ref(ref, source_path)
+            for ref in self._store.find_instruments(keys)
+        }
+
     def page_stock_refs(
         self, *, market: str, keyword: str, offset: int, limit: int
     ) -> tuple[list[StockRef], int]:

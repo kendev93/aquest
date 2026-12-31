@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from typing import Protocol, cast
 
 from fastapi import APIRouter, HTTPException, Request, status
@@ -24,6 +24,7 @@ from aquest.portfolio_backtest.service import (
 from aquest.screening.jobs import (
     ActiveJobConflictError,
     JobState,
+    ProgressReporter,
     TaskCancelledError,
     TaskUserError,
 )
@@ -106,12 +107,16 @@ def create_portfolio_backtest(
     try:
         if payload.universe == "custom" and payload.universe_file:
             require_universe_file(payload.universe_file)
-        resolved_payload = _resolve_payload_dates(payload, resolve_market_status(request))
+        resolved_payload = (
+            payload.model_copy(update={"date_mode": "custom"})
+            if payload.start_date is not None and payload.end_date is not None
+            else _resolve_payload_dates(payload, resolve_market_status(request))
+        )
         config = resolved_payload.to_config()
         request_snapshot = cast(dict[str, object], resolved_payload.model_dump(mode="json"))
         job_id = uuid.uuid4().hex
 
-        def run_backtest(progress: Callable[[int, int], None]) -> dict[str, object]:
+        def run_backtest(_progress: ProgressReporter) -> dict[str, object]:
             started_at = utc_now()
 
             def check_cancelled() -> None:
@@ -120,21 +125,48 @@ def create_portfolio_backtest(
 
             def report_progress(current: int, total: int) -> None:
                 check_cancelled()
-                progress(current, total)
+                _runner(request).update_callable_state(
+                    job_id,
+                    total_candidates=total,
+                    total_scanned=current,
+                    progress=current / total * 0.8 if total else 0,
+                )
+
+            def report_phase(phase: str) -> None:
+                check_cancelled()
+                progress_by_phase = {
+                    "loading": 0.0,
+                    "fitness": 0.8,
+                    "simulation": 0.85,
+                    "report": 0.95,
+                }
+                _runner(request).update_callable_state(
+                    job_id, phase=phase, progress=progress_by_phase[phase]
+                )
 
             try:
                 check_cancelled()
-                result = _service(request).run(config, report_progress)
+                service = _service(request)
+                result = (
+                    service.run(
+                        config,
+                        report_progress,
+                        abort_check=lambda: _runner(request).is_cancel_requested(job_id),
+                        phase_callback=report_phase,
+                    )
+                    if isinstance(service, PortfolioBacktestService)
+                    else service.run(config, report_progress)
+                )
                 check_cancelled()
             except ValueError as exc:
                 raise TaskUserError(str(exc)) from exc
             except MarketDataStoreError as exc:
-                raise TaskUserError(
-                    "行情数据库正在被同步写入，请等待行情同步完成后重新运行组合回测。"
-                ) from exc
+                raise TaskUserError("读取行情数据库失败，请检查本地 PostgreSQL 后重试。") from exc
             result_payload = (
                 result.to_dict() if isinstance(result, PortfolioBacktestReport) else dict(result)
             )
+            if not _runner(request).begin_result_save(job_id):
+                raise TaskCancelledError("组合回测已取消")
             finished_at = utc_now()
             save_completed_backtest_history(
                 _store(request),
@@ -220,7 +252,15 @@ def portfolio_backtest_status(job_id: str, request: Request) -> dict[str, object
 
 @router.get("/{job_id}/results")
 def portfolio_backtest_results(job_id: str, request: Request) -> dict[str, object]:
-    state = _state_or_404(job_id, request)
+    state = _runner(request).get(job_id)
+    if state is None:
+        with store_guard("组合回测历史暂不可用", include_runtime=False):
+            record = _store(request).read_backtest_history(job_id)
+        if record is not None and record.get("backtest_type") == "portfolio":
+            return {"data": record["result"]}
+        raise HTTPException(status_code=404, detail="组合回测任务不存在或已过期")
+    if state.description != "组合回测":
+        raise HTTPException(status_code=404, detail="组合回测任务不存在或已过期")
     if state.status == "failed":
         raise TaskFailedError(state.error or "组合回测任务失败", job_id=job_id)
     if state.status != "completed" or state.result_payload is None:

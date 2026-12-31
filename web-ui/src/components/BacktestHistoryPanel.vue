@@ -7,6 +7,7 @@ import { formatDuration, formatNumber, formatPercent } from '../utils/format'
 interface Props {
   items: BacktestHistorySummary[]
   loading?: boolean
+  actionsDisabled?: boolean
   testid: string
   title: string
   emptyText: string
@@ -106,7 +107,7 @@ const showPerformanceColumn = computed(() => props.items.some((item) => performa
             <td class="muted-code">{{ formatTimestamp(item.started_at) }}</td>
             <td class="muted-code">{{ formatTimestamp(item.finished_at) }}</td>
             <td>{{ formatDuration(item.duration_seconds) }}</td>
-            <td class="history-actions"><button class="table-link" type="button" :data-testid="`${props.testid}-load-${item.history_id}`" @click="emit('load', item.history_id)">加载</button><a class="table-link" :href="`/history-compare?ids=${item.history_id}`" :data-testid="`${props.testid}-compare-${item.history_id}`">对比</a><button class="table-link danger-link" type="button" :data-testid="`${props.testid}-remove-${item.history_id}`" @click="emit('remove', item.history_id)">删除</button></td>
+            <td class="history-actions"><button class="table-link" type="button" :data-testid="`${props.testid}-load-${item.history_id}`" :disabled="props.actionsDisabled" @click="emit('load', item.history_id)">加载</button><a class="table-link" :href="`/history-compare?ids=${item.history_id}`" :data-testid="`${props.testid}-compare-${item.history_id}`">对比</a><button class="table-link danger-link" type="button" :data-testid="`${props.testid}-remove-${item.history_id}`" :disabled="props.actionsDisabled" @click="emit('remove', item.history_id)">删除</button></td>
           </tr>
         </tbody>
       </table>

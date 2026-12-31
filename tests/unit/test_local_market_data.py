@@ -221,6 +221,8 @@ def test_postgres_page_search_and_chart_revision(tmp_path: Path) -> None:
     store.replace_local_bars(
         "SZ", "000001", "stock", market_frame(2).assign(bar_status="completed"), name="平安银行"
     )
+    refs = store.find_instruments([("SH", "600000"), ("SZ", "000001"), ("SZ", "600000")])
+    assert [(ref.market, ref.code) for ref in refs] == [("SH", "600000"), ("SZ", "000001")]
     service = LocalMarketDataService(store=store)
 
     page = service.list_instruments(keyword="银行", page=2, page_size=1)

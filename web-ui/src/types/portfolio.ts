@@ -75,6 +75,7 @@ export interface PortfolioBacktestJobState {
   error: string | null
   result: PortfolioBacktestResult | null
   cancel_requested?: boolean
+  phase?: string | null
 }
 
 

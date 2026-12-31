@@ -262,6 +262,15 @@ class ScreenJobRunner:
             state.phase = "cancelling"
             return True
 
+    def begin_result_save(self, job_id: str) -> bool:
+        """Reserve the final result write before accepting any further cancellation."""
+        with self._lock:
+            state = self._jobs.get(job_id)
+            if state is None or state.status != "running" or state.cancel_requested:
+                return False
+            state.phase = "saving"
+            return True
+
     def is_cancel_requested(self, job_id: str) -> bool:
         with self._lock:
             state = self._jobs.get(job_id)

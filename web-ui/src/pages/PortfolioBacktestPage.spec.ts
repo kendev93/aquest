@@ -393,6 +393,49 @@ describe('PortfolioBacktestPage', () => {
     expect((wrapper.get('[data-testid="portfolio-ranking-value"]').element as HTMLSelectElement).value).toBe('indicator_three.varo7')
   })
 
+  it('ignores stale custom formula metadata when the text changes during parsing', async () => {
+    const parsed = {
+      parameters: [],
+      signals: [{ id: 'custom.buy', display_name: '买入', description: '' }],
+      values: [],
+      minimum_bars: 1,
+      warnings: [],
+    }
+    let release: (value: typeof parsed) => void = () => {}
+    vi.mocked(formulaApi.parseFormula).mockImplementationOnce(() => new Promise((resolve) => { release = resolve }))
+    const wrapper = mount(PortfolioBacktestPage)
+    await flushPromises()
+    await wrapper.get('[data-testid="portfolio-mode-custom"]').trigger('click')
+    await wrapper.get('[data-testid="portfolio-formula"]').setValue('BUY:C>1;')
+    await wrapper.get('[data-testid="portfolio-parse-formula"]').trigger('click')
+    await wrapper.get('[data-testid="portfolio-formula"]').setValue('NEW:C>2;')
+    release(parsed)
+    await flushPromises()
+    expect(wrapper.text()).toContain('公式已修改，请重新解析')
+    expect(wrapper.get<HTMLButtonElement>('[data-testid="start-portfolio-backtest"]').element.disabled).toBe(true)
+  })
+
+  it('paginates all trades and filters by direction', async () => {
+    vi.mocked(portfolioApi.getPortfolioBacktestResults).mockResolvedValueOnce({
+      ...result,
+      trades: Array.from({ length: 111 }, (_, index) => ({
+        ...result.trades[index % 2], code: String(600000 + index),
+      })),
+    })
+    const wrapper = mount(PortfolioBacktestPage)
+    await flushPromises()
+    await wrapper.get('[data-testid="portfolio-config"]').trigger('submit')
+    await flushPromises()
+    expect(wrapper.findAll('[data-testid="portfolio-trades"] tbody tr')).toHaveLength(50)
+    const next = wrapper.get('nav[aria-label="成交记录分页"] button:last-child')
+    await next.trigger('click')
+    await next.trigger('click')
+    expect(wrapper.findAll('[data-testid="portfolio-trades"] tbody tr')).toHaveLength(11)
+    await wrapper.get('[data-testid="portfolio-trade-direction"]').setValue('SELL')
+    expect(wrapper.findAll('[data-testid="portfolio-trades"] tbody tr')).toHaveLength(50)
+    expect(wrapper.get('[data-testid="portfolio-trades"] tbody').text()).not.toContain('买入')
+  })
+
   it('configures optional sell rules and reports a failed job', async () => {
     vi.mocked(portfolioApi.getPortfolioBacktest).mockResolvedValueOnce({
       job_id: 'portfolio-1', status: 'failed', progress: 1, total_candidates: 3,

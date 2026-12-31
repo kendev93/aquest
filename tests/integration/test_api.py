@@ -13,6 +13,7 @@ from aquest.adapters.online_market_sync import OnlineProviderUnavailable
 from aquest.formulas.registry import FORMULA_REGISTRY
 from aquest.market_data.store import MarketDataStore
 from aquest.portfolio_backtest.models import PortfolioBacktestConfig
+from aquest.portfolio_backtest.service import PortfolioBacktestService
 from aquest.screening.jobs import TaskCancelledError
 from aquest.screening.models import ScanReport
 from aquest.web.app import create_app
@@ -686,6 +687,53 @@ def test_portfolio_backtest_job_can_be_created_and_polled(tmp_path: Path) -> Non
     assert history_response.json()["data"][0]["summary"]["end_date"] == "2024-01-06"
     assert history_detail.status_code == 200
     assert history_detail.json()["data"]["result"]["max_positions"] == 2
+
+
+def test_portfolio_backtest_cancels_during_simulation(tmp_path: Path) -> None:
+    started = Event()
+    proceed = Event()
+
+    class WaitingService(PortfolioBacktestService):
+        def run(self, config, progress_callback=None, abort_check=None, *, phase_callback=None):
+            assert phase_callback is not None
+            phase_callback("simulation")
+            started.set()
+            assert proceed.wait(timeout=5)
+            if abort_check is not None and abort_check():
+                raise TaskCancelledError("组合回测已取消")
+            raise AssertionError("取消标记未传到回测服务")
+
+    with TestClient(
+        create_app(
+            portfolio_backtest_service=WaitingService(),
+            market_data_store=MarketDataStore(tmp_path / "market-db"),
+        )
+    ) as client:
+        payload = valid_payload(tmp_path)
+        payload.pop("workers")
+        payload.pop("period")
+        payload.update(
+            selected_signals=["custom.buy"],
+            ranking_value="custom.rank",
+            formula_text="BUY:C>0; RANK:C;",
+            stop_loss_pct=0.05,
+            start_date="2024-01-02",
+            end_date="2024-01-06",
+        )
+        response = client.post("/api/v1/portfolio-backtests", json=payload)
+        assert response.status_code == 202, response.text
+        job_id = response.json()["data"]["job_id"]
+        path = f"/api/v1/portfolio-backtests/{job_id}"
+        try:
+            assert started.wait(timeout=5)
+            state = client.get(path).json()["data"]
+            assert state["phase"] == "simulation"
+            assert state["progress"] == 0.85
+            assert client.post(f"{path}/cancel").json()["data"]["cancel_requested"]
+        finally:
+            proceed.set()
+        assert wait_for_done(client, job_id, "/api/v1/portfolio-backtests")["status"] == "cancelled"
+        assert client.get(f"/api/v1/portfolio-backtests/history/{job_id}").status_code == 404
 
 
 def test_portfolio_backtest_without_dates_uses_recent_five_years(tmp_path: Path) -> None:

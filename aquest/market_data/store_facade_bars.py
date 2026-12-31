@@ -10,7 +10,7 @@ import pandas as pd
 
 from .adjustment import CorporateAction
 from .market_caps import MarketCapDailyRecord
-from .models import InstrumentBoard, InstrumentRef, InstrumentType, StockRef
+from .models import InstrumentBoard, InstrumentRef, InstrumentType, MarketCode, StockRef
 from .staging import StageMergeReport
 from .store_bars import BarsStore
 from .store_base import DEFAULT_PRICE_BASIS
@@ -393,3 +393,6 @@ class _MarketDataStoreBarsMixin:
 
     def find_instrument(self, market: str, code: str) -> InstrumentRef | None:
         return self._bars.find_instrument(market, code)
+
+    def find_instruments(self, keys: list[tuple[MarketCode, str]]) -> list[InstrumentRef]:
+        return self._bars.find_instruments(keys)

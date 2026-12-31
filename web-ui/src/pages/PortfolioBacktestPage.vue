@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import PageIntro from '../components/PageIntro.vue'
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onActivated, onDeactivated, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from 'vue'
 
 import {
   cancelPortfolioBacktest,
@@ -10,8 +10,8 @@ import {
 } from '../api/portfolioBacktest'
 import { fetchMetadata, parseFormula } from '../api/formulaScreen'
 import { adoptActiveJob, useActiveJobResume } from '../composables/useActiveJobResume'
-import { describeError } from '../api/client'
-import { pollUntil } from '../composables/usePolling'
+import { ApiError, describeError } from '../api/client'
+import { INTERACTIVE_JOB_TIMEOUT_MS, PollTimeoutError, pollUntil } from '../composables/usePolling'
 import { usePortfolioBacktestHistory } from '../composables/usePortfolioBacktestHistory'
 import { usePortfolioHandoff } from '../composables/usePortfolioHandoff'
 import { usePortfolioRiskOptimization } from '../composables/usePortfolioRiskOptimization'
@@ -68,6 +68,8 @@ const BOARD_OPTIONS: { key: InstrumentBoard; label: string }[] = [
 const metadata = ref<FormulaScreenMetadata | null>(null)
 const customMetadata = ref<CustomFormulaMetadata | null>(null)
 const parsedFormulaText = ref('')
+let formulaParseRequest = 0
+let pendingFormulaText = ''
 const form = reactive<PortfolioFormState>({
   mode: 'preset',
   buyRule: { signals: [], conditions: [], combine_mode: 'any', minimum_matches: null },
@@ -125,7 +127,35 @@ const customParseError = ref('')
 const showAdvanced = ref(false)
 const showPnlAnalysis = ref(false)
 const job = ref<PortfolioBacktestJobState | null>(null)
-const result = ref<PortfolioBacktestResult | null>(null)
+const result = shallowRef<PortfolioBacktestResult | null>(null)
+const pageActive = ref(true)
+const pollingLifetime = new AbortController()
+let portfolioTrackingLost = false
+let submittingJob = false
+onActivated(() => {
+  pageActive.value = true
+  const jobId = job.value?.job_id
+  if (portfolioTrackingLost && !loading.value && jobId) {
+    loading.value = true
+    void pollPortfolioBacktest(jobId)
+      .catch((error: unknown) => { if (!pollingLifetime.signal.aborted) message.value = apiMessage(error) })
+      .finally(() => { loading.value = false })
+  }
+})
+onDeactivated(() => { pageActive.value = false })
+onUnmounted(() => { pollingLifetime.abort() })
+const portfolioPhaseLabel = computed(() => {
+  if (job.value?.cancel_requested) return '正在取消，等待当前计算批次结束'
+  if (job.value?.status === 'queued') return '正在排队'
+  switch (job.value?.phase) {
+    case 'loading': return '读取行情与计算指标'
+    case 'fitness': return '计算历史适配性'
+    case 'simulation': return '模拟组合交易'
+    case 'report': return '生成回测报告'
+    case 'saving': return '保存回测历史'
+    default: return '组合回测任务进度'
+  }
+})
 const resultPriceBasis = computed(() => result.value?.price_basis ?? 'raw')
 const resultLimitations = computed(() => (
   result.value?.limitations?.length ? result.value.limitations : PORTFOLIO_BACKTEST_LIMITATIONS
@@ -148,6 +178,7 @@ const canSubmit = computed(() => (
   !loading.value
   && !riskOptimizationLoading.value
   && !customParseLoading.value
+  && !historyDetailLoading.value
   && metadata.value !== null
   && (form.mode !== 'custom' || customMetadata.value !== null)
 ))
@@ -193,6 +224,9 @@ function resetPresetDefaults(): void {
 function setMode(mode: PortfolioFormState['mode']): void {
   if (form.mode === mode) return
   form.mode = mode
+  formulaParseRequest += 1
+  pendingFormulaText = ''
+  customParseLoading.value = false
   errors.value = {}
   message.value = ''
   customParseError.value = ''
@@ -221,15 +255,21 @@ function toggleBoard(board: InstrumentBoard): void {
 
 async function parseCustomFormula(): Promise<void> {
   customParseError.value = ''
-  if (!form.formulaText.trim()) {
+  const text = form.formulaText.trim()
+  const request = ++formulaParseRequest
+  if (!text) {
+    customParseLoading.value = false
     customParseError.value = '请输入通达信公式后再解析。'
     return
   }
+  pendingFormulaText = text
   customParseLoading.value = true
   try {
-    const parsed = await parseFormula(form.formulaText)
+    const parsed = await parseFormula(text)
+    if (request !== formulaParseRequest || text !== form.formulaText.trim() || form.mode !== 'custom') return
+    const sameFormula = parsedFormulaText.value === text && customMetadata.value !== null
     customMetadata.value = parsed
-    parsedFormulaText.value = form.formulaText.trim()
+    parsedFormulaText.value = text
     const previousParameters = form.formulaParameters
     form.formulaParameters = Object.fromEntries(
       parsed.parameters.map((parameter) => [
@@ -237,12 +277,15 @@ async function parseCustomFormula(): Promise<void> {
         previousParameters[parameter.name] ?? parameter.default,
       ]),
     )
-    form.buyRule = ruleForSignal(parsed.signals[0]?.id ?? '')
-    form.sellRule = ruleForSignal(parsed.signals[1]?.id ?? '')
-    form.rankingValue = parsed.values?.[0]?.id ?? ''
+    if (!sameFormula) {
+      form.buyRule = ruleForSignal(parsed.signals[0]?.id ?? '')
+      form.sellRule = ruleForSignal(parsed.signals[1]?.id ?? '')
+      form.rankingValue = parsed.values?.[0]?.id ?? ''
+    }
     errors.value = {}
     message.value = `公式解析完成：识别 ${parsed.parameters.length} 个参数、${parsed.signals.length} 个买卖输出、${parsed.values?.length ?? 0} 个指标输出。`
   } catch (error) {
+    if (request !== formulaParseRequest || text !== form.formulaText.trim() || form.mode !== 'custom') return
     customMetadata.value = null
     parsedFormulaText.value = ''
     form.buyRule = ruleForSignal('')
@@ -250,7 +293,10 @@ async function parseCustomFormula(): Promise<void> {
     form.rankingValue = ''
     customParseError.value = describeError(error, { fallback: '公式解析失败，请检查语法和函数是否受支持。' })
   } finally {
-    customParseLoading.value = false
+    if (request === formulaParseRequest) {
+      pendingFormulaText = ''
+      customParseLoading.value = false
+    }
   }
 }
 
@@ -377,8 +423,8 @@ function buildPayload(): PortfolioBacktestPayload {
     compare_operator: null,
     compare_right_value: null,
     sell_rule: sellRule.signals.length || sellRule.conditions.length || sellRule.required_conditions?.length ? sellRule : null,
-    start_date: form.startDate || null,
-    end_date: form.endDate || null,
+    start_date: form.dateMode === 'custom' ? form.startDate || null : null,
+    end_date: form.dateMode === 'custom' ? form.endDate || null : null,
     initial_cash: form.initialCash,
     commission: form.commission,
     min_commission: form.minCommission,
@@ -419,11 +465,14 @@ const {
 })
 
 async function submit(): Promise<void> {
+  if (loading.value || riskOptimizationLoading.value || customParseLoading.value || historyDetailLoading.value) return
   errors.value = validate()
   message.value = ''
   if (Object.values(errors.value).some(Boolean)) return
   loading.value = true
   result.value = null
+  replayComparison.value = null
+  submittingJob = true
   try {
     const created = await createPortfolioBacktest(buildPayload())
     job.value = {
@@ -438,28 +487,49 @@ async function submit(): Promise<void> {
     }
     await pollPortfolioBacktest(created.job_id)
   } catch (error) {
-    message.value = apiMessage(error)
+    if (!pollingLifetime.signal.aborted) message.value = apiMessage(error)
   } finally {
+    submittingJob = false
     loading.value = false
   }
 }
 
 async function pollPortfolioBacktest(jobId: string): Promise<void> {
-  const state = await pollUntil(
-    async () => {
-      const current = await getPortfolioBacktest(jobId)
-      job.value = current
-      return current
-    },
-    {
-      intervalMs: 220,
-      until: (current) =>
-        current.status === 'completed' || current.status === 'failed' || current.status === 'cancelled',
-    },
-  )
+  portfolioTrackingLost = false
+  let state: PortfolioBacktestJobState
+  try {
+    state = await pollUntil(
+      async () => {
+        const current = await getPortfolioBacktest(jobId)
+        if (!pollingLifetime.signal.aborted) job.value = current
+        return current
+      },
+      {
+        intervalMs: 750,
+        timeoutMs: INTERACTIVE_JOB_TIMEOUT_MS,
+        signal: pollingLifetime.signal,
+        shouldContinue: () => pageActive.value,
+        retryableError: (error, count) =>
+          error instanceof ApiError && [0, 500, 502, 503, 504].includes(error.status) && count <= 4
+            ? count * 500 : null,
+        until: (current) =>
+          current.status === 'completed' || current.status === 'failed' || current.status === 'cancelled',
+      },
+    )
+  } catch (error) {
+    if (pollingLifetime.signal.aborted) return
+    portfolioTrackingLost = !(error instanceof ApiError && error.status === 404)
+    if (error instanceof PollTimeoutError) {
+      message.value = '页面已停止等待。回测仍在后台运行，完成后可从历史加载。'
+      return
+    }
+    throw error
+  }
   if (state.status === 'completed') {
-    result.value = await getPortfolioBacktestResults(jobId)
-    await compareAppliedCandidate(result.value)
+    const completed = await getPortfolioBacktestResults(jobId)
+    if (pollingLifetime.signal.aborted || job.value?.job_id !== jobId) return
+    result.value = completed
+    await compareAppliedCandidate(completed)
     message.value = `组合回测完成：${result.value.trades.length} 笔成交，区间 ${result.value.start_date} 至 ${result.value.end_date}。`
     await loadHistory()
     return
@@ -477,8 +547,9 @@ async function cancelRunningPortfolioBacktest(): Promise<void> {
   ) return
   try {
     const response = await cancelPortfolioBacktest(active.job_id)
+    if (job.value?.job_id !== active.job_id || !['queued', 'running'].includes(job.value.status)) return
     if (response.cancel_requested) {
-      job.value = { ...active, cancel_requested: true }
+      job.value = { ...job.value, cancel_requested: true }
       message.value = '已请求取消组合回测，正在等待当前计算批次结束。'
     } else if (response.status === 'completed') {
       message.value = '组合回测已完成。'
@@ -537,6 +608,7 @@ const {
 const {
   history,
   historyLoading,
+  historyDetailLoading,
   historyError,
   loadHistory,
   applyHistoryRequest,
@@ -548,9 +620,11 @@ const {
   describeError: apiMessage,
   parseCustomFormula,
   applyStoredCandidate,
+  canRestore: () => !loading.value && !riskOptimizationLoading.value,
   onResultRestored: (restored) => {
     result.value = restored
     replayComparison.value = null
+    appliedDiscoveryCandidate.value = null
   },
 })
 
@@ -562,7 +636,7 @@ const { resumeActiveJob: resumeActivePortfolioBacktest } = useActiveJobResume({
     poll: (active) => pollPortfolioBacktest(active.job_id),
     setLoading: (value) => { loading.value = value },
   }],
-  reportError: (error) => { message.value = apiMessage(error) },
+  reportError: (error) => { if (!pollingLifetime.signal.aborted) message.value = apiMessage(error) },
 })
 
 // 退出风控寻优（提交/轮询/取消/候选榜/历史）在 composables/usePortfolioRiskOptimization；
@@ -601,6 +675,9 @@ const {
   applyRiskOptimizationCandidate,
 } = usePortfolioRiskOptimization({
   validate,
+  canStart: () => !loading.value && !historyDetailLoading.value && !customParseLoading.value,
+  pageActive: () => pageActive.value,
+  signal: pollingLifetime.signal,
   errors,
   buildPayload,
   message,
@@ -616,6 +693,9 @@ const {
 })
 
 onMounted(async () => {
+  void loadHistory()
+  void loadRiskOptimizationHistory()
+  void loadStrategies()
   try {
     metadata.value = await fetchMetadata()
     resetPresetDefaults()
@@ -623,6 +703,7 @@ onMounted(async () => {
     if (stored) {
       try {
         applyStoredCandidate(JSON.parse(stored) as unknown)
+        if (form.startDate && form.endDate) form.dateMode = 'custom'
       } finally {
         sessionStorage.removeItem(DISCOVERY_APPLY_KEY)
       }
@@ -646,21 +727,21 @@ onMounted(async () => {
     }
     const portfolioHandoff = consumePortfolioBacktestHandoff()
     if (portfolioHandoff) await applyPortfolioBacktestHandoff(portfolioHandoff)
-    await loadHistory()
-    await loadRiskOptimizationHistory()
-    await loadStrategies()
-    await Promise.all([
-      resumeActivePortfolioBacktest(),
-      resumeActiveRiskOptimization(),
-    ])
   } catch (error) {
     message.value = apiMessage(error)
+  } finally {
+    if (!submittingJob && !pollingLifetime.signal.aborted) void resumeActivePortfolioBacktest()
+    if (!pollingLifetime.signal.aborted) void resumeActiveRiskOptimization()
   }
 })
 
 watch(() => form.formulaText, (value) => {
-  if (form.mode !== 'custom' || customMetadata.value === null) return
-  if (value.trim() === parsedFormulaText.value) return
+  if (form.mode !== 'custom' || value.trim() === parsedFormulaText.value
+    || (customParseLoading.value && value.trim() === pendingFormulaText)) return
+  if (customMetadata.value === null && !customParseLoading.value) return
+  formulaParseRequest += 1
+  pendingFormulaText = ''
+  customParseLoading.value = false
   customMetadata.value = null
   parsedFormulaText.value = ''
   form.buyRule = ruleForSignal('')
@@ -923,7 +1004,7 @@ watch(() => form.formulaText, (value) => {
           />
         </section>
       </div>
-      <div v-if="loading && job" class="task-progress task-progress-panel" data-testid="portfolio-progress"><div class="task-progress-heading"><span>{{ job.cancel_requested ? '正在取消，等待当前计算批次结束' : '组合回测任务进度' }}</span><strong>{{ Math.round(job.progress * 100) }}%</strong></div><div class="progress-track"><span :style="{ width: `${Math.round(job.progress * 100)}%` }"></span></div><small>已处理 {{ job.total_scanned }} / {{ job.total_candidates || 1 }}</small><button class="text-button" type="button" data-testid="cancel-portfolio-backtest" :disabled="job.cancel_requested || !['queued', 'running'].includes(job.status)" @click="cancelRunningPortfolioBacktest">{{ job.cancel_requested ? '正在取消…' : '取消回测' }}</button></div>
+      <div v-if="loading && job" class="task-progress task-progress-panel" data-testid="portfolio-progress"><div class="task-progress-heading"><span>{{ portfolioPhaseLabel }}</span><strong>{{ Math.round(job.progress * 100) }}%</strong></div><div class="progress-track"><span :style="{ width: `${Math.round(job.progress * 100)}%` }"></span></div><small>已处理 {{ job.total_scanned }} / {{ job.total_candidates || '—' }}</small><button class="text-button" type="button" data-testid="cancel-portfolio-backtest" :disabled="job.cancel_requested || job.phase === 'saving' || !['queued', 'running'].includes(job.status)" @click="cancelRunningPortfolioBacktest">{{ job.cancel_requested ? '正在取消…' : '取消回测' }}</button></div>
 
       <section class="panel risk-optimization-history" data-testid="portfolio-risk-optimization-history">
         <div class="section-heading">
@@ -965,6 +1046,7 @@ watch(() => form.formulaText, (value) => {
       <BacktestHistoryPanel
         :items="history"
         :loading="historyLoading"
+        :actions-disabled="loading || riskOptimizationLoading || historyDetailLoading"
         testid="portfolio-history"
         title="历史组合回测"
         empty-text="暂无历史组合回测。"
