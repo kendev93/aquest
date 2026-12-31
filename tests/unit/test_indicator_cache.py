@@ -575,6 +575,18 @@ def test_precompute_only_changed_skips_fresh_instruments(tmp_path: Path) -> None
     first = service.run(vipdoc_path=str(tmp_path), universe="all", only_changed=True)
     assert first.total_candidates == 2
     assert first.processed == 2
+    timings = first.to_dict()["stage_seconds"]
+    assert isinstance(timings, dict)
+    assert set(timings) == {
+        "select_candidates",
+        "cache_metadata",
+        "read_and_adjust",
+        "compare_fingerprints",
+        "compute",
+        "write_cache",
+        "total",
+    }
+    assert all(0 <= seconds <= timings["total"] for seconds in timings.values())
 
     # 第二轮的候选集合是空的：两个标的的缓存都还在有效期内。
     second = service.run(vipdoc_path=str(tmp_path), universe="all", only_changed=True)

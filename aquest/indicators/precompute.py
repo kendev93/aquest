@@ -10,6 +10,7 @@ from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
+from time import perf_counter
 from typing import Protocol, cast
 
 import numpy as np
@@ -97,6 +98,7 @@ class IndicatorPrecomputeReport:
     computed: int
     cache_hits: int
     failure_reasons: Mapping[str, int]
+    stage_seconds: Mapping[str, float] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -107,6 +109,9 @@ class IndicatorPrecomputeReport:
             "computed": self.computed,
             "cache_hits": self.cache_hits,
             "failure_reasons": dict(self.failure_reasons),
+            "stage_seconds": {
+                stage: round(seconds, 3) for stage, seconds in self.stage_seconds.items()
+            },
         }
 
 
@@ -131,6 +136,19 @@ class _PrecomputeTotals:
     computed: int = 0
     cache_hits: int = 0
     failures: Counter[str] = field(default_factory=Counter)
+    stage_seconds: dict[str, float] = field(
+        default_factory=lambda: dict.fromkeys(
+            (
+                "select_candidates",
+                "cache_metadata",
+                "read_and_adjust",
+                "compare_fingerprints",
+                "compute",
+                "write_cache",
+            ),
+            0.0,
+        )
+    )
 
 
 def _validate_precompute_args(years: int, warmup_bars: int, end_year: int | None) -> None:
@@ -228,6 +246,7 @@ class IndicatorPrecomputeService:
         progress_callback: ProgressCallback | None = None,
         abort_check: AbortCheck | None = None,
     ) -> IndicatorPrecomputeReport:
+        started = perf_counter()
         _validate_precompute_args(years, warmup_bars, end_year)
         refs = self._adapter.list_stock_refs(
             vipdoc_path,
@@ -246,6 +265,7 @@ class IndicatorPrecomputeService:
         }
         windows = _year_windows(years, end_year)
         totals = _PrecomputeTotals()
+        totals.stage_seconds["select_candidates"] = perf_counter() - started
         progress_count = 0
         for offset in range(0, len(refs), _PRECOMPUTE_CHUNK_SIZE):
             if abort_check is not None and abort_check():
@@ -264,6 +284,7 @@ class IndicatorPrecomputeService:
                 progress_count += 1
                 if progress_callback is not None:
                     progress_callback(progress_count, len(refs))
+        totals.stage_seconds["total"] = perf_counter() - started
         return IndicatorPrecomputeReport(
             total_candidates=len(refs),
             processed=totals.processed,
@@ -272,6 +293,7 @@ class IndicatorPrecomputeService:
             computed=totals.computed,
             cache_hits=totals.cache_hits,
             failure_reasons=totals.failures,
+            stage_seconds=totals.stage_seconds,
         )
 
     def _precompute_batch(
@@ -288,8 +310,10 @@ class IndicatorPrecomputeService:
         """处理一批标的：按年份窗口收集过期公式、并行计算并落库。"""
 
         batch_keys = {(str(ref.market).strip().upper(), str(ref.code).strip()) for ref in batch}
+        started = perf_counter()
         cached_index = self._cache.cached_chunk_index(batch_keys, formula_ids)
         offsets_by_key = self._initial_offsets(batch, batch_keys, windows)
+        totals.stage_seconds["cache_metadata"] += perf_counter() - started
         failed_keys: set[tuple[str, str]] = set()
         seen_keys: set[tuple[str, str]] = set()
         retags: list[dict[str, object]] = []
@@ -321,7 +345,9 @@ class IndicatorPrecomputeService:
                     totals=totals,
                 )
             )
+        started = perf_counter()
         self._cache.retag_cached_chunks(retags)
+        totals.stage_seconds["write_cache"] += perf_counter() - started
         totals.processed += len(seen_keys - failed_keys)
         totals.skipped += len(batch_keys - seen_keys) + len(failed_keys & seen_keys)
 
@@ -343,12 +369,15 @@ class IndicatorPrecomputeService:
     ) -> dict[tuple[str, str], tuple[pd.DataFrame, str, str, int, tuple[str, ...]]]:
         """读取该年份窗口的行情并筛出仍需计算的标的与公式。"""
 
+        started = perf_counter()
         year_frames = self._batch_frames(
             batch,
             start_date=year_start,
             end_date=year_end,
             warmup_bars=warmup_bars,
         )
+        totals.stage_seconds["read_and_adjust"] += perf_counter() - started
+        started = perf_counter()
         work: dict[tuple[str, str], tuple[pd.DataFrame, str, str, int, tuple[str, ...]]] = {}
         for raw_key, frame in year_frames.items():
             key = (str(raw_key[0]).strip().upper(), str(raw_key[1]).strip())
@@ -368,6 +397,7 @@ class IndicatorPrecomputeService:
             )
             if item is not None:
                 work[key] = item
+        totals.stage_seconds["compare_fingerprints"] += perf_counter() - started
         return work
 
     def _prepare_year_work(
@@ -455,6 +485,7 @@ class IndicatorPrecomputeService:
     ) -> set[tuple[str, str]]:
         """并行计算该年份窗口的过期公式并落库，返回失败标的集合。"""
 
+        started = perf_counter()
         write_frames: dict[tuple[str, str], pd.DataFrame] = {}
         write_results: dict[tuple[str, str], dict[str, FormulaResult]] = {}
         chunks_by_key: dict[tuple[str, str], tuple[Chunk, ...]] = {}
@@ -509,6 +540,8 @@ class IndicatorPrecomputeService:
                 totals.computed += len(year_results)
         if abort_check is not None and abort_check():
             raise PrecomputeCancelledError("指标预计算已取消")
+        totals.stage_seconds["compute"] += perf_counter() - started
+        started = perf_counter()
         failed_keys.update(
             self._persist_year_results(
                 write_frames,
@@ -518,6 +551,7 @@ class IndicatorPrecomputeService:
                 totals=totals,
             )
         )
+        totals.stage_seconds["write_cache"] += perf_counter() - started
         return failed_keys
 
     def _submit_year_computations(
