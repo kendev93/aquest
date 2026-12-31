@@ -579,13 +579,13 @@ const detailExtraBenchmarks = computed(() => {
           <div class="simulation-month-field">
             <span>空仓月份（整月清仓停买）</span>
             <div class="simulation-month-grid" data-testid="simulation-empty-months">
-              <label v-for="month in monthChoices" :key="`empty-${month}`"><input v-model="emptyMonths" type="checkbox" :value="month" />{{ month }}月</label>
+              <label v-for="month in monthChoices" :key="`empty-${month}`"><input v-model="emptyMonths" type="checkbox" :value="month" :disabled="reducedMonths.includes(month)" />{{ month }}月</label>
             </div>
           </div>
           <div class="simulation-month-field">
             <span>降仓月份（按比例缩减仓位）</span>
             <div class="simulation-month-grid" data-testid="simulation-reduced-months">
-              <label v-for="month in monthChoices" :key="`reduced-${month}`"><input v-model="reducedMonths" type="checkbox" :value="month" />{{ month }}月</label>
+              <label v-for="month in monthChoices" :key="`reduced-${month}`"><input v-model="reducedMonths" type="checkbox" :value="month" :disabled="emptyMonths.includes(month)" />{{ month }}月</label>
             </div>
           </div>
           <label>降仓后仓位比例（%）<input v-model.number="reducedPct" data-testid="simulation-reduced-pct" type="number" min="1" max="100" step="1" :required="reducedMonths.length > 0" :disabled="!reducedMonths.length" /></label>

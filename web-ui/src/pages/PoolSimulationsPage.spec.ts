@@ -588,11 +588,23 @@ it('submits month risk rules and shows market cap style distribution', async () 
     expect(pctInput.element.value).toBe('50')
     expect(pctInput.element.disabled).toBe(true)
     expect(pctInput.element.required).toBe(false)
-    await wrapper.get('[data-testid="simulation-reduced-months"] input[value="7"]').setValue(true)
-    expect(pctInput.element.disabled).toBe(false)
-    expect(pctInput.element.required).toBe(true)
+    const reducedMonth = (month: number) => wrapper.get<HTMLInputElement>(
+      `[data-testid="simulation-reduced-months"] input[value="${month}"]`,
+    ).element
+    const emptyMonth = (month: number) => wrapper.get<HTMLInputElement>(
+      `[data-testid="simulation-empty-months"] input[value="${month}"]`,
+    ).element
     await wrapper.get('[data-testid="simulation-empty-months"] input[value="4"]').setValue(true)
     await wrapper.get('[data-testid="simulation-empty-months"] input[value="12"]').setValue(true)
+    expect(reducedMonth(4).disabled).toBe(true)
+    expect(reducedMonth(12).disabled).toBe(true)
+    expect(reducedMonth(7).disabled).toBe(false)
+    expect(emptyMonth(7).disabled).toBe(false)
+    await wrapper.get('[data-testid="simulation-reduced-months"] input[value="7"]').setValue(true)
+    expect(emptyMonth(7).disabled).toBe(true)
+    expect(emptyMonth(4).disabled).toBe(false)
+    expect(pctInput.element.disabled).toBe(false)
+    expect(pctInput.element.required).toBe(true)
     await pctInput.setValue(40)
     await wrapper.get('form').trigger('submit')
     await flushPromises()
