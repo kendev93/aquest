@@ -25,6 +25,7 @@ from aquest.market_data.adapter import MarketDataAdapter, StoreMarketDataAdapter
 from aquest.market_data.adjustment import CorporateAction, mark_adjusted
 from aquest.market_data.classification import classify_board, classify_instrument
 from aquest.market_data.models import StockRef
+from aquest.market_data.risk_warning import is_risk_warning_symbol
 from aquest.market_data.store import MarketDataStore
 
 from .models import ScanConfig, ScanReport, ScreenCondition, ScreenMatch
@@ -459,6 +460,8 @@ class ScreenEngine:
     ) -> ScanReport:
         parsed_formula = parse_formula(config.formula_text) if config.formula_text else None
         refs = self._list_refs(config)
+        if config.exclude_st:
+            refs = [ref for ref in refs if not is_risk_warning_symbol(ref)]
         if not refs:
             if progress_callback is not None:
                 progress_callback(0, 0, ScanOutcome())

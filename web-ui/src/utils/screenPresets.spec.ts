@@ -22,6 +22,7 @@ const form: ScreenFormState = {
   universeFile: '',
   instrumentTypes: ['stock'],
   boards: ['main'],
+  excludeSt: true,
   workers: 4,
   period: 'daily',
   formulaText: 'N:=5;',
@@ -45,6 +46,7 @@ describe('screenPresets', () => {
     expect(result.state.ruleMode).toBe('conditions')
     expect(result.state.universe).toBe('sh')
     expect(result.state.workers).toBe(4)
+    expect(result.state.excludeSt).toBe(true)
     expect(result.state.conditions).toHaveLength(1)
     expect(result.staleConditions).toBe(0)
   })

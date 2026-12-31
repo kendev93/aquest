@@ -565,18 +565,20 @@ describe('FormulaScreenPage', () => {
     clickSpy.mockRestore()
   })
 
-  it('submits the selected instrument and board scope', async () => {
+  it('submits the selected instrument and board scope with ST exclusion', async () => {
     const wrapper = mount(FormulaScreenPage)
     await flushPromises()
     await wrapper.get('[data-testid="advanced-toggle"]').trigger('click')
     await wrapper.get('[data-testid="screen-scope-type-stock"]').setValue(true)
     await wrapper.get('[data-testid="screen-scope-board-main"]').setValue(true)
+    await wrapper.get('[data-testid="screen-exclude-st"]').setValue(true)
     await wrapper.get('[data-testid="screen-config"]').trigger('submit')
     await flushPromises()
 
     expect(api.createJob).toHaveBeenCalledWith(expect.objectContaining({
       instrument_types: ['stock'],
       boards: ['main'],
+      exclude_st: true,
     }))
   })
 

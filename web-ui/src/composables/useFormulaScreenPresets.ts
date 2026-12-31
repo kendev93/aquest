@@ -105,6 +105,7 @@ export function useFormulaScreenPresets(options: FormulaScreenPresetsOptions) {
       form.universeFile = state.universeFile
       form.instrumentTypes = [...state.instrumentTypes]
       form.boards = [...state.boards]
+      form.excludeSt = state.excludeSt
       form.workers = state.workers
       form.period = state.period
       form.formulaText = state.formulaText

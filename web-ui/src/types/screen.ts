@@ -50,6 +50,7 @@ export interface ScreenFormState {
   universeFile: string
   instrumentTypes: InstrumentType[]
   boards: InstrumentBoard[]
+  excludeSt: boolean
   workers: number
   period: 'daily'
   formulaText: string
@@ -102,6 +103,7 @@ export interface ScreenPresetPayload {
   universe_file: string
   instrument_types: InstrumentType[]
   boards: InstrumentBoard[]
+  exclude_st?: boolean
   workers: number
   period: 'daily'
   formula_text: string
@@ -142,6 +144,7 @@ export interface ScanPayload {
   rank_order?: 'asc' | 'desc'
   instrument_types?: InstrumentType[]
   boards?: InstrumentBoard[]
+  exclude_st?: boolean
 }
 
 

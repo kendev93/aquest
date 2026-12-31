@@ -400,6 +400,7 @@ function applyBuyRuleToFormulaScreen(): void {
     universe: form.universe,
     universe_file: form.universe === 'custom' ? form.universeFile.trim() : null,
     boards: [...form.boards],
+    exclude_st: form.excludeSt,
     instrument_types: [...form.instrumentTypes],
     mode: form.mode,
     formula_text: form.mode === 'custom' ? form.formulaText.trim() : null,

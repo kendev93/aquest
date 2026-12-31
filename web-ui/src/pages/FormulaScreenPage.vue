@@ -44,6 +44,7 @@ const form = reactive<ScreenFormState>({
   universeFile: savedForm.universeFile ?? '',
   instrumentTypes: savedForm.instrumentTypes ?? [],
   boards: savedForm.boards ?? [],
+  excludeSt: savedForm.excludeSt ?? false,
   workers: savedForm.workers ?? 8,
   period: savedForm.period ?? 'daily',
   formulaText: savedForm.formulaText ?? '',
@@ -376,6 +377,7 @@ interface ResearchToScreenPayload {
   universe?: Universe
   universe_file?: string | null
   boards?: InstrumentBoard[]
+  exclude_st?: boolean
   instrument_types?: InstrumentType[]
   mode?: 'preset' | 'custom'
   formula_text?: string | null
@@ -408,6 +410,7 @@ async function applyResearchToScreen(): Promise<void> {
     form.universe = state.universe
     form.universeFile = state.universeFile
     form.boards = state.boards
+    if (typeof payload.exclude_st === 'boolean') form.excludeSt = state.excludeSt
     form.instrumentTypes = state.instrumentTypes
     form.formulaText = state.formulaText
     form.formulaParameters = state.formulaParameters
@@ -429,7 +432,7 @@ async function applyResearchToScreen(): Promise<void> {
     }
     notes.push(...result.notes)
     if (sourceLabel === '组合回测') {
-      notes.push('卖出条件、止盈止损、持仓槽位和 ST 过滤不会用于公式选股；这里只带入买入筛选与排序。')
+      notes.push('已带入买入筛选、扫描范围和排序。')
     }
   } catch {
     notes.push('带过来的条件没能还原，已保留原有设置。')
@@ -645,6 +648,7 @@ watch(() => form.formulaText, (value) => {
               <div class="scope-config inline-scope-config" data-testid="screen-scope">
                 <div class="scope-options"><span>证券类型</span><label v-for="option in INSTRUMENT_TYPE_OPTIONS" :key="option.key"><input type="checkbox" :data-testid="`screen-scope-type-${option.key}`" :checked="form.instrumentTypes.includes(option.key)" @change="toggleInstrumentType(option.key)">{{ option.label }}</label></div>
                 <div class="scope-options"><span>板块</span><label v-for="option in BOARD_OPTIONS" :key="option.key"><input type="checkbox" :data-testid="`screen-scope-board-${option.key}`" :checked="form.boards.includes(option.key)" @change="toggleBoard(option.key)">{{ option.label }}</label></div>
+                <div class="scope-options"><label><input v-model="form.excludeSt" type="checkbox" data-testid="screen-exclude-st">排除 ST 股票</label></div>
                 <small class="scope-helper">未勾选表示全部；类型和板块同时选择时取交集。</small>
               </div>
             </fieldset>

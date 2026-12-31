@@ -39,6 +39,7 @@ const baseForm = (): ScreenFormState => ({
   universeFile: '',
   instrumentTypes: [],
   boards: [],
+  excludeSt: false,
   workers: 2,
   period: 'daily',
   formulaText: '',

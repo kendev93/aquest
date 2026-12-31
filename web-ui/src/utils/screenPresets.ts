@@ -89,6 +89,7 @@ export function buildPresetPayload(form: ScreenFormState): ScreenPresetPayload {
     universe_file: form.universeFile,
     instrument_types: [...form.instrumentTypes],
     boards: [...form.boards],
+    ...(form.excludeSt ? { exclude_st: true } : {}),
     workers: form.workers,
     period: 'daily',
     formula_text: form.formulaText,
@@ -161,6 +162,7 @@ export function presetToFormState(
       instrumentTypes: stringList(record.instrument_types).filter((item): item is InstrumentType =>
         INSTRUMENT_TYPES.has(item as InstrumentType),
       ),
+      excludeSt: record.exclude_st === true,
       boards: stringList(record.boards).filter((item): item is InstrumentBoard =>
         BOARDS.has(item as InstrumentBoard),
       ),
@@ -277,6 +279,7 @@ export function researchToFormState(
       instrumentTypes: stringList(record.instrument_types).filter(
         (item): item is InstrumentType => INSTRUMENT_TYPES.has(item as InstrumentType),
       ),
+      excludeSt: record.exclude_st === true,
       boards: stringList(record.boards).filter((item): item is InstrumentBoard =>
         BOARDS.has(item as InstrumentBoard),
       ),

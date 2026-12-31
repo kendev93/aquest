@@ -65,6 +65,7 @@ class ScanConfig:
     conditions: tuple[ScreenCondition, ...] = ()
     ranking_value: str | None = None
     rank_order: RankOrder = "desc"
+    exclude_st: bool = False
 
     def __post_init__(self) -> None:
         if isinstance(self.workers, bool) or not 1 <= self.workers <= MAX_WORKERS:

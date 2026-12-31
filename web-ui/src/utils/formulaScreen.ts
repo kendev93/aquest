@@ -81,6 +81,7 @@ export function loadSavedForm(): Partial<ScreenFormState> {
       safe.universe = parsed.universe
     }
     if (typeof parsed.universeFile === 'string') safe.universeFile = parsed.universeFile
+    if (typeof parsed.excludeSt === 'boolean') safe.excludeSt = parsed.excludeSt
     if (Array.isArray(parsed.instrumentTypes)) {
       const values = parsed.instrumentTypes.filter((value): value is InstrumentType => (
         value === 'stock'
@@ -294,6 +295,7 @@ export function buildScanPayload(form: ScreenFormState): ScanPayload {
       : {}),
     ...(form.instrumentTypes.length > 0 ? { instrument_types: [...form.instrumentTypes] } : {}),
     ...(form.boards.length > 0 ? { boards: [...form.boards] } : {}),
+    ...(form.excludeSt ? { exclude_st: true } : {}),
   }
 }
 

@@ -9,6 +9,7 @@ import pandas as pd
 from aquest.market_data.models import StockRef
 from aquest.screening.engine import ScanOutcome, ScreenEngine, combine_matches
 from aquest.screening.models import ScanConfig
+from aquest.web.schemas.screening import FormulaScreenRequest
 
 
 def make_bars(length: int = 160) -> pd.DataFrame:
@@ -111,6 +112,25 @@ def test_engine_scans_multiple_stocks_and_keeps_user_facing_result_fields(tmp_pa
     }
     # 中间变量算得出来，但不是选股页能选的输出。
     assert "indicator_three.sma_inner" not in report.results[0].indicator_values
+
+
+def test_formula_screen_request_excludes_risk_warning_stocks_when_enabled(tmp_path: Path) -> None:
+    refs = [
+        StockRef(market="SH", code="600000", path=tmp_path / "normal.day", name="浦发银行"),
+        StockRef(market="SH", code="600001", path=tmp_path / "st.day", name="ST 示例"),
+        StockRef(market="SH", code="600002", path=tmp_path / "star-st.day", name="*ST 示例"),
+    ]
+    engine = ScreenEngine(FakeAdapter(refs, {ref.code: make_bars() for ref in refs}))
+    request = FormulaScreenRequest(
+        selected_signals=["indicator_three.accumulation_zone"], combine_mode="any"
+    )
+
+    assert engine.scan(request.to_config()).total_candidates == 3
+    filtered = request.model_copy(update={"exclude_st": True})
+    report = engine.scan(filtered.to_config())
+
+    assert report.total_candidates == report.total_scanned == 1
+    assert [result.code for result in report.results] == ["600000"]
 
 
 def test_engine_stops_between_stocks_when_cancellation_is_requested(tmp_path: Path) -> None:

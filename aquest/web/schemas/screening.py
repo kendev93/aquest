@@ -114,6 +114,7 @@ class FormulaScreenRequest(BaseModel):
     universe_file: str | None = Field(default=None, max_length=1024)
     instrument_types: list[InstrumentType] | None = Field(default=None, max_length=1)
     boards: list[InstrumentBoard] | None = Field(default=None, max_length=7)
+    exclude_st: bool = False
     vipdoc_path: str = Field(default="", max_length=1024)
     workers: int = Field(default=MAX_WORKERS, ge=1, le=MAX_WORKERS)
     period: Literal["daily"] = "daily"
@@ -179,6 +180,7 @@ class FormulaScreenRequest(BaseModel):
             period=self.period,
             instrument_types=tuple(self.instrument_types or ()),
             boards=tuple(self.boards or ()),
+            exclude_st=self.exclude_st,
             formula_text=self.formula_text,
             formula_parameters=self.formula_parameters,
             conditions=tuple(condition.to_model() for condition in self.conditions),

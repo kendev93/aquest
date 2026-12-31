@@ -867,7 +867,7 @@ watch(() => form.formulaText, (value) => {
           <div class="action-stack">
             <button class="primary-button" data-testid="start-portfolio-backtest" type="button" :disabled="!canSubmit" @click="submit"><span v-if="loading" class="spinner" aria-hidden="true"></span>{{ loading ? '组合回测中…' : '开始组合回测' }}</button>
             <button class="secondary-button" data-testid="portfolio-apply-to-formula-screen" type="button" :disabled="loading || customParseLoading" @click="applyBuyRuleToFormulaScreen">把买入条件与排序带到公式选股</button>
-            <p class="helper">只带入买入侧条件、标的范围和排序；卖出/风控、槽位数量和 ST 排除不属于一次性公式选股。</p>
+            <p class="helper">带入买入条件、标的范围、ST 排除和排序。</p>
             <label class="portfolio-inline-field" for="portfolio-risk-search-level"><span>风险寻优强度</span><select id="portfolio-risk-search-level" v-model.number="riskOptimizationMaxTrials" data-testid="portfolio-risk-search-level"><option :value="1000">低 · 1000 组</option><option :value="2000">中 · 2000 组</option><option :value="3000">高 · 3000 组</option></select></label>
             <button class="secondary-button" data-testid="start-portfolio-risk-optimization" type="button" :disabled="!canSubmit" @click="startRiskOptimization"><span v-if="riskOptimizationLoading" class="spinner" aria-hidden="true"></span>{{ riskOptimizationLoading ? '寻优中…' : '寻优退出风控' }}</button>
           </div>
