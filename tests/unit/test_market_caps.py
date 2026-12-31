@@ -7,6 +7,7 @@ from datetime import date, datetime, timezone
 import pandas as pd
 import pytest
 
+from aquest.adapters.market_data_sync import MarketDataSync
 from aquest.adapters.online_market_client import OnlineDataError, OnlineMarketClient
 from aquest.market_data.benchmark import BENCHMARK_SYMBOL, sync_benchmark
 from aquest.market_data.market_caps import (
@@ -113,9 +114,20 @@ def test_fetch_market_cap_history_parses_rows_and_paginates() -> None:
         ]
     )
 
-    records = OnlineMarketClient(transport=transport).fetch_market_cap_history(
-        date(2026, 12, 30), timeout=8.0
+    abort_checks: list[bool] = []
+
+    def abort_check() -> bool:
+        abort_checks.append(True)
+        return False
+
+    service = MarketDataSync(
+        eastmoney_module_factory=lambda: OnlineMarketClient(transport=transport)
     )
+    records = service.fetch_market_cap_history(
+        date(2026, 12, 30), timeout=8.0, abort_check=abort_check
+    )
+
+    assert abort_checks
 
     assert len(records) == 2
     by_symbol = {f"{item.market}{item.code}": item for item in records}
