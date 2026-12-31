@@ -358,8 +358,6 @@ def _mine_cross_conditions(
     left_id: str,
     right_id: str,
     valid: np.ndarray,
-    valid_left: np.ndarray,
-    valid_right: np.ndarray,
     context: _MiningContext,
 ) -> None:
     """对一对指标挖「上穿 / 下穿」时点条件。"""
@@ -373,8 +371,8 @@ def _mine_cross_conditions(
         return
     previous_left = previous_left_all[cross_valid]
     previous_right = previous_right_all[cross_valid]
-    crossed_left = valid_left[cross_valid]
-    crossed_right = valid_right[cross_valid]
+    crossed_left = context.arrays[left_id][cross_valid]
+    crossed_right = context.arrays[right_id][cross_valid]
     cross_groups = context.group_codes[cross_valid]
     cross_target = context.target_float[cross_valid]
     cross_baseline = _grouped_outcome_rate(cross_target, cross_groups)
@@ -434,7 +432,7 @@ def _mine_pair_conditions(
                 continue
             _mine_pair_comparisons(left_id, right_id, valid, valid_left, valid_right, context)
             if left_id in context.previous_arrays and right_id in context.previous_arrays:
-                _mine_cross_conditions(left_id, right_id, valid, valid_left, valid_right, context)
+                _mine_cross_conditions(left_id, right_id, valid, context)
 
 
 def _candidate_rank_key(

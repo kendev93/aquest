@@ -875,13 +875,22 @@ def _cross_frames() -> tuple[pd.DataFrame, pd.DataFrame, pd.Series, pd.Series]:
     return features, previous, outcomes, symbols
 
 
-def test_mines_cross_conditions_when_previous_day_features_are_available() -> None:
+@pytest.mark.parametrize("with_missing_current_values", [False, True])
+def test_mines_cross_conditions_when_previous_day_features_are_available(
+    with_missing_current_values: bool,
+) -> None:
     """「MA5 上穿 MA20」这类时点条件：命中 2 条，两条都盈利。
 
     只给大小比较的话，同样的命中里混着两条一直站在上面的样本，胜率被拉到 1/2。
     """
 
     features, previous, outcomes, symbols = _cross_frames()
+    if with_missing_current_values:
+        missing = features.iloc[[0]].assign(**{"technical.ma5": float("nan")})
+        features = pd.concat([missing, features], ignore_index=True)
+        previous = pd.concat([previous.iloc[[0]], previous], ignore_index=True)
+        outcomes = pd.concat([outcomes.iloc[[0]], outcomes], ignore_index=True)
+        symbols = pd.concat([symbols.iloc[[0]], symbols], ignore_index=True)
 
     candidates = mine_binary_conditions(
         features,
