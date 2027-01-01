@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { curveHoverIndex } from '../utils/chart'
 import { computed, onActivated, onDeactivated, ref, watch } from 'vue'
 import AppTopbar from '../components/AppTopbar.vue'
 import ResultDisclaimer from '../components/ResultDisclaimer.vue'
@@ -462,7 +463,7 @@ const chart = computed(() => {
       }
     }).filter((tick, index, all) => index === 0 || tick.label !== all[index - 1]!.label)
   return {
-    low, high, xTicks,
+    low, high, xTicks, axisTimes, x,
     lines: items.value.map((item, index) => {
       // 只有一天净值时 polyline 画不出线：把点放中间并单独画圆点。
       const coords = seriesByItem[index]!.map(p => ({
@@ -471,6 +472,8 @@ const chart = computed(() => {
       }))
       return {
         id: item.id, name: item.name, color: colors[index % colors.length],
+        label: item.name,
+        values: new Map(seriesByItem[index]!.map(p => [Date.parse(p.date), p.value / item.initial_cash - 1])),
         points: coords.map(c => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' '),
         dots: coords.length === 1 ? coords : [],
       }
@@ -487,6 +490,24 @@ const curveRanges: { key: CurveRange; label: string }[] = [
   { key: 'ytd', label: '今年以来' },
   { key: 'all', label: '成立以来' },
 ]
+const hoverIndex = ref<number | null>(null)
+const curveHover = computed(() => {
+  const data = chart.value
+  const time = hoverIndex.value === null ? undefined : data?.axisTimes[hoverIndex.value]
+  if (!data || time === undefined) return null
+  return {
+    date: new Date(time).toISOString().slice(0, 10),
+    x: data.x(time),
+    rows: data.lines.map(line => ({ label: line.label, value: line.values.get(time) })),
+  }
+})
+
+function trackCurve(event: PointerEvent): void {
+  hoverIndex.value = curveHoverIndex(event, 62, 774, 22, 198, chart.value?.axisTimes.length ?? 0)
+}
+
+watch(chart, () => { hoverIndex.value = null })
+
 const curveRange = ref<CurveRange>('all')
 
 function curveStart(end: string): string {
@@ -608,16 +629,25 @@ const detailExtraBenchmarks = computed(() => {
         </div>
         <template v-if="chart">
           <div class="simulation-legend"><span v-for="line in chart.lines" :key="line.id" :style="{ color: line.color }">{{ line.name }}</span></div>
-          <svg class="simulation-chart" viewBox="0 0 800 225" role="img" aria-label="模拟盘累计收益对比">
-            <path d="M62 22V198H774" fill="none" stroke="currentColor" />
-            <text x="54" y="24" text-anchor="end">{{ formatPercent(chart.high) }}</text>
-            <text x="54" y="199" text-anchor="end">{{ formatPercent(chart.low) }}</text>
-            <text v-for="tick in chart.xTicks" :key="tick.x" :x="tick.x" y="218" :text-anchor="tick.anchor">{{ tick.label }}</text>
-            <g v-for="line in chart.lines" :key="line.id">
-              <polyline :points="line.points" :stroke="line.color" fill="none" stroke-width="2.5" />
-              <circle v-for="(dot, index) in line.dots" :key="index" :cx="dot.x" :cy="dot.y" r="3.5" :fill="line.color" />
-            </g>
-          </svg>
+          <div class="simulation-hover-plot">
+            <svg @pointermove="trackCurve" @pointerleave="hoverIndex = null" class="simulation-chart" viewBox="0 0 800 225" role="img" aria-label="模拟盘累计收益对比">
+              <path d="M62 22V198H774" fill="none" stroke="currentColor" />
+              <text x="54" y="24" text-anchor="end">{{ formatPercent(chart.high) }}</text>
+              <text x="54" y="199" text-anchor="end">{{ formatPercent(chart.low) }}</text>
+              <text v-for="tick in chart.xTicks" :key="tick.x" :x="tick.x" y="218" :text-anchor="tick.anchor">{{ tick.label }}</text>
+              <g v-for="line in chart.lines" :key="line.id">
+                <polyline :points="line.points" :stroke="line.color" fill="none" stroke-width="2.5" />
+                <circle v-for="(dot, index) in line.dots" :key="index" :cx="dot.x" :cy="dot.y" r="3.5" :fill="line.color" />
+              </g>
+              <line v-if="curveHover" :x1="curveHover.x" :x2="curveHover.x" y1="22" y2="198" class="curve-hover-guide" />
+            </svg>
+            <div v-if="curveHover" class="curve-hover-card" :class="{ 'curve-hover-left': curveHover.x > 400 }" role="tooltip">
+              <strong>{{ curveHover.date }} · 累计收益</strong>
+              <div v-for="(row, index) in curveHover.rows" :key="index">
+                <span>{{ row.label }}</span><b>{{ row.value === undefined ? '—' : formatPercent(row.value) }}</b>
+              </div>
+            </div>
+          </div>
         </template>
         <p v-else class="simulation-empty">{{ items.length ? '等待下一交易日行情与信号齐备后生成净值。' : '还没有模拟盘，创建后可在这里对比收益。' }}</p>
         <div v-if="items.length" class="table-wrap">
@@ -680,7 +710,7 @@ const detailExtraBenchmarks = computed(() => {
             <button v-for="option in curveRanges" :key="option.key" :aria-pressed="curveRange === option.key" @click="curveRange = option.key">{{ option.label }}</button>
           </div>
         </div>
-        <IndividualResearchBacktestDetail v-if="detailCurve" :backtest="detailCurve" :benchmark-label="detail.benchmark?.label" :extra-benchmarks="detailExtraBenchmarks" hide-metrics hide-trades return-curve />
+        <IndividualResearchBacktestDetail v-if="detailCurve" :backtest="detailCurve" :benchmark-label="detail.benchmark?.label" :extra-benchmarks="detailExtraBenchmarks" hide-metrics hide-trades return-curve hover-returns />
         <p v-else class="simulation-empty">等待下一交易日行情与信号齐备后生成净值。</p>
         <template v-if="detail.metrics">
           <div class="simulation-period-grid">
@@ -947,4 +977,11 @@ td small { display: block; margin-top: 5px; color: var(--warning); white-space: 
 @media (max-width: 640px) {
   .simulation-shell { width: calc(100% - 24px); padding-top: 18px; }
 }
+.simulation-hover-plot { position: relative; }
+.curve-hover-guide { stroke: currentColor; stroke-dasharray: 4 3; opacity: .55; pointer-events: none; }
+.curve-hover-card { position: absolute; z-index: 2; top: 8px; right: 8px; width: min(240px, 48%); padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text); font-size: 12px; pointer-events: none; }
+.curve-hover-card.curve-hover-left { right: auto; left: 8px; }
+.curve-hover-card div { display: flex; justify-content: space-between; gap: 8px; }
+.curve-hover-card span { overflow-wrap: anywhere; }
+.curve-hover-card b { white-space: nowrap; }
 </style>

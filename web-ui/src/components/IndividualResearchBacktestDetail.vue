@@ -1,11 +1,12 @@
 <script setup lang="ts">
+import { curveHoverIndex } from '../utils/chart'
 import { computed, ref, watch } from 'vue'
 import type { IndividualResearchFullBacktest } from '../types'
 import type { ResearchPhase, ResearchWindows } from '../types/strategyPool'
 import { formatNumber, formatPercent, formatSignedPercent } from '../utils/format'
 
 type ExtraBenchmark = { label?: string; dates?: unknown[]; totals?: unknown[] }
-const props = defineProps<{ backtest: IndividualResearchFullBacktest | null; launchDate?: string; baselineDate?: string; researchWindows?: ResearchWindows & { observed_windows?: ResearchWindows }; returnCurve?: boolean; hideMetrics?: boolean; hideTrades?: boolean; benchmarkLabel?: string; extraBenchmarks?: ExtraBenchmark[] | null }>()
+const props = defineProps<{ backtest: IndividualResearchFullBacktest | null; launchDate?: string; baselineDate?: string; researchWindows?: ResearchWindows & { observed_windows?: ResearchWindows }; returnCurve?: boolean; hoverReturns?: boolean; hideMetrics?: boolean; hideTrades?: boolean; benchmarkLabel?: string; extraBenchmarks?: ExtraBenchmark[] | null }>()
 const tradePage = ref(1)
 const tradePageSize = 50
 const tradePages = computed(() => Math.max(1, Math.ceil((props.backtest?.trades.length ?? 0) / tradePageSize)))
@@ -93,7 +94,7 @@ const chart = computed(() => {
     if (parsed.length < 2 || parsed[0]!.value <= 0) return []
     const base = parsed[0]!.value
     const series = parsed.map(p => ({ time: p.time, value: props.returnCurve ? p.value / base - 1 : p.value }))
-    return series.length > 240
+    return !props.hoverReturns && series.length > 240
       ? series.filter((_, i) => i % Math.ceil(series.length / 240) === 0 || i === series.length - 1)
       : series
   }
@@ -172,7 +173,17 @@ const chart = computed(() => {
       return { x: x(time), label: new Date(time).toISOString().slice(0, 10) }
     }).filter((tick, index, all) => index === 0 || tick.label !== all[index - 1]!.label)
     : []
-  return { creation, launchX: Number.isFinite(launch) ? x(launch) : null,
+  return {
+    axisTimes, x,
+    hoverLines: props.hoverReturns ? [
+      { label: '策略', values: new Map(sample.map(p => [Date.parse(p.date), p.value])) },
+      ...(benchmarkSeries.length > 1 ? [{
+        label: props.benchmarkLabel ?? '基准·买入持有',
+        values: new Map(benchmarkSeries.map(p => [p.time, p.value])),
+      }] : []),
+      ...extraSeries.map(item => ({ label: item.label, values: new Map(item.series.map(p => [p.time, p.value])) })),
+    ] : [],
+    creation, launchX: Number.isFinite(launch) ? x(launch) : null,
     benchmark: benchmarkSeries.length > 1 ? { points: toPoints(benchmarkSeries) } : null,
     extras: extraSeries.map(item => ({ key: item.key, label: item.label, color: item.color, points: toPoints(item.series) })),
     xTicks, yTicks, bands,
@@ -182,6 +193,23 @@ const chart = computed(() => {
       return `${horizontal.toFixed(1)},${y(point.value).toFixed(1)}`
     }).join(' ') }
 })
+const hoverIndex = ref<number | null>(null)
+const curveHover = computed(() => {
+  const data = chart.value
+  const time = hoverIndex.value === null ? undefined : data?.axisTimes[hoverIndex.value]
+  if (!data || time === undefined) return null
+  return {
+    date: new Date(time).toISOString().slice(0, 10),
+    x: data.x(time),
+    rows: data.hoverLines.map(line => ({ label: line.label, value: line.values.get(time) })),
+  }
+})
+
+function trackCurve(event: PointerEvent): void {
+  if (!props.hoverReturns) return
+  hoverIndex.value = curveHoverIndex(event, plot.left, plot.right, plot.top, plot.bottom, chart.value?.axisTimes.length ?? 0)
+}
+
 function chartPoints() { return chart.value.points }
 
 const curvePlot = ref<HTMLElement | null>(null)
@@ -200,7 +228,10 @@ function showTradeTooltip(event: Event, text: string): void {
   }
 }
 
-watch(chart, () => { tradeTooltip.value = null })
+watch(chart, () => {
+  tradeTooltip.value = null
+  hoverIndex.value = null
+})
 
 function closedTrades(): number {
   return props.backtest?.closed_trades
@@ -244,7 +275,7 @@ function closedTrades(): number {
         </span>
       </div>
       <div v-if="chartPoints()" ref="curvePlot" class="curve-plot">
-        <svg viewBox="0 0 800 240" role="img" :aria-label="props.returnCurve ? '策略收益曲线，叠加买入持有基准，标记买卖点与上线日期' : '完整区间权益曲线'">
+        <svg viewBox="0 0 800 240" @pointermove="trackCurve" @pointerleave="hoverIndex = null" role="img" :aria-label="props.returnCurve ? '策略收益曲线，叠加买入持有基准，标记买卖点与上线日期' : '完整区间权益曲线'">
           <rect v-if="chart.launchX !== null" :x="chart.launchX" :y="plot.top" :width="plot.right - chart.launchX" :height="plot.bottom - plot.top" fill="var(--accent)" opacity="0.08" />
           <rect v-for="band in chart.bands" :key="band.key" :x="band.left" :y="plot.top"
             :width="band.width" :height="plot.bottom - plot.top" :fill="band.color" opacity="0.16"
@@ -264,6 +295,7 @@ function closedTrades(): number {
           <polyline v-if="chart.benchmark" :points="chart.benchmark.points" fill="none" stroke="#f59e0b" stroke-width="1.6" stroke-dasharray="4 3" />
           <polyline v-for="extra in chart.extras" :key="extra.key" :points="extra.points" fill="none" :stroke="extra.color" stroke-width="1.6" stroke-dasharray="4 3" />
           <polyline :points="chartPoints()" fill="none" stroke="var(--accent)" stroke-width="3" />
+          <line v-if="curveHover && !tradeTooltip" :x1="curveHover.x" :x2="curveHover.x" :y1="plot.top" :y2="plot.bottom" class="curve-hover-guide" />
           <g v-for="marker in chart.markers" :key="marker.date"
             tabindex="0" :aria-label="marker.text"
             @pointerenter="showTradeTooltip($event, marker.text)"
@@ -275,6 +307,12 @@ function closedTrades(): number {
             <circle :cx="marker.x" :cy="marker.y" r="4" :fill="marker.directions.includes('SELL') ? '#f87171' : '#34d399'" stroke="var(--surface)" stroke-width="1.5" />
           </g>
         </svg>
+        <div v-if="curveHover && !tradeTooltip" class="curve-hover-card" :class="{ 'curve-hover-left': curveHover.x > 400 }" role="tooltip">
+            <strong>{{ curveHover.date }} · 累计收益</strong>
+            <div v-for="(row, index) in curveHover.rows" :key="index">
+              <span>{{ row.label }}</span><b>{{ row.value === undefined ? '—' : formatPercent(row.value) }}</b>
+            </div>
+          </div>
         <div v-if="tradeTooltip" class="curve-trade-tooltip" role="tooltip"
           :style="{ left: `clamp(0px, ${tradeTooltip.x}px, 100% - min(260px, 100%))`, top: `${tradeTooltip.y}px` }">{{ tradeTooltip.text }}</div>
       </div>
@@ -337,4 +375,10 @@ function closedTrades(): number {
 .individual-trades table { min-width: 800px; }
 .individual-trades .trade-buy { color: var(--theme-success-text, #34d399); }
 .individual-trades .trade-sell { color: #f87171; }
+.curve-hover-guide { stroke: currentColor; stroke-dasharray: 4 3; opacity: .55; pointer-events: none; }
+.curve-hover-card { position: absolute; z-index: 2; top: 8px; right: 8px; width: min(240px, 48%); padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text); font-size: 12px; pointer-events: none; }
+.curve-hover-card.curve-hover-left { right: auto; left: 8px; }
+.curve-hover-card div { display: flex; justify-content: space-between; gap: 8px; }
+.curve-hover-card span { overflow-wrap: anywhere; }
+.curve-hover-card b { white-space: nowrap; }
 </style>

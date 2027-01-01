@@ -109,3 +109,18 @@ export function formatChartValue(value: number, digits = 2): string {
   if (magnitude >= 10) return value.toFixed(1)
   return value.toFixed(digits)
 }
+
+/** 将指针位置转换成交易日索引，包含 SVG 缩放和留白。 */
+export function curveHoverIndex(
+  event: PointerEvent, left: number, right: number, top: number, bottom: number, count: number,
+): number | null {
+  const svg = event.currentTarget as SVGSVGElement
+  const matrix = svg.getScreenCTM()
+  if (!matrix || count === 0) return null
+  const point = svg.createSVGPoint()
+  point.x = event.clientX
+  point.y = event.clientY
+  const cursor = point.matrixTransform(matrix.inverse())
+  if (cursor.x < left || cursor.x > right || cursor.y < top || cursor.y > bottom) return null
+  return Math.round((cursor.x - left) / (right - left) * (count - 1))
+}
