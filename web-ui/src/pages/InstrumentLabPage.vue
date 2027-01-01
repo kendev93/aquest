@@ -147,18 +147,25 @@ function apiMessage(error: unknown): string {
   return describeError(error, { fallback: '读取失败，请检查本地行情数据后重试。' })
 }
 
+let searchVersion = 0
+let chartVersion = 0
+
 async function searchInstruments(): Promise<void> {
+  const request = ++searchVersion
+  const query = keyword.value.trim()
   try {
-    const payload = await fetchLocalInstruments({ keyword: keyword.value || undefined, page_size: 20 })
+    const payload = await fetchLocalInstruments({ keyword: query || undefined, page_size: 20 })
+    if (request !== searchVersion || query !== keyword.value.trim()) return
     instruments.value = payload.items
     if (!payload.items.length) message.value = '没有匹配的标的，先同步本地行情。'
   } catch (error) {
-    message.value = apiMessage(error)
+    if (request === searchVersion && query === keyword.value.trim()) message.value = apiMessage(error)
   }
 }
 
 async function pickInstrument(item: LocalInstrument): Promise<void> {
   selected.value = item
+  candles.value = []
   values.value = null
   checkReport.value = null
   backtestResult.value = null
@@ -169,21 +176,29 @@ async function pickInstrument(item: LocalInstrument): Promise<void> {
 async function loadChart(): Promise<void> {
   const scope = currentScope()
   if (!scope) return
+  const version = ++chartVersion
+  const period = chartPeriod.value
   loadingChart.value = true
   try {
     const chart = await fetchLocalChart({
       market: scope.market,
       code: scope.code,
-      period: chartPeriod.value,
+      period,
       start_date: scope.start_date ?? undefined,
       end_date: scope.end_date ?? undefined,
     })
-    candles.value = chart.candles
+    if (version === chartVersion && period === chartPeriod.value && scopeMatches(scope)) candles.value = chart.candles
   } catch (error) {
-    message.value = apiMessage(error)
+    if (version === chartVersion && scopeMatches(scope)) message.value = apiMessage(error)
   } finally {
-    loadingChart.value = false
+    if (version === chartVersion) loadingChart.value = false
   }
+}
+
+function scopeMatches(scope: ReturnType<typeof currentScope>): boolean {
+  const current = currentScope()
+  return !!scope && !!current && current.market === scope.market && current.code === scope.code
+    && current.start_date === scope.start_date && current.end_date === scope.end_date
 }
 
 function toggleValue(valueId: string): void {
@@ -200,18 +215,21 @@ function toggleValue(valueId: string): void {
 }
 
 async function readValues(): Promise<void> {
+  if (readingValues.value) return
   const scope = currentScope()
   if (!scope || !pickedValues.value.length) return
   readingValues.value = true
   try {
-    values.value = await fetchInstrumentValues({
+    const completed = await fetchInstrumentValues({
       market: scope.market,
       code: scope.code,
       start_date: scope.start_date,
       end_date: scope.end_date,
       value_ids: pickedValues.value,
     })
+    if (scopeMatches(scope)) values.value = completed
   } catch (error) {
+    if (!scopeMatches(scope)) return
     values.value = null
     message.value = apiMessage(error)
   } finally {
@@ -235,11 +253,12 @@ function toggleCondition(key: string): void {
 }
 
 async function runCheck(): Promise<void> {
+  if (checking.value) return
   const scope = currentScope()
   if (!scope || !pickedConditions.value.length) return
   checking.value = true
   try {
-    checkReport.value = await checkInstrumentConditions({
+    const completed = await checkInstrumentConditions({
       market: scope.market,
       code: scope.code,
       start_date: scope.start_date,
@@ -249,7 +268,9 @@ async function runCheck(): Promise<void> {
         .filter((item) => pickedConditions.value.includes(item.key))
         .map((item) => item.condition),
     })
+    if (scopeMatches(scope)) checkReport.value = completed
   } catch (error) {
+    if (!scopeMatches(scope)) return
     checkReport.value = null
     message.value = apiMessage(error)
   } finally {
@@ -258,6 +279,7 @@ async function runCheck(): Promise<void> {
 }
 
 async function runBacktest(): Promise<void> {
+  if (runningBacktest.value) return
   const scope = currentScope()
   if (!scope) return
   runningBacktest.value = true
@@ -265,7 +287,7 @@ async function runBacktest(): Promise<void> {
     const payload: Record<string, unknown> = {
       market: scope.market,
       code: scope.code,
-      date_mode: dateRange.value.mode === 'custom' ? 'custom' : 'full',
+      date_mode: dateRange.value.mode,
       initial_cash: initialCash.value,
       buy_rule: buyRule.value,
       sell_rule: sellRule.value,
@@ -274,8 +296,10 @@ async function runBacktest(): Promise<void> {
       payload.start_date = scope.start_date
       payload.end_date = scope.end_date
     }
-    backtestResult.value = await runInstrumentBacktest(payload)
+    const completed = await runInstrumentBacktest(payload)
+    if (scopeMatches(scope)) backtestResult.value = completed
   } catch (error) {
+    if (!scopeMatches(scope)) return
     backtestResult.value = null
     message.value = apiMessage(error)
   } finally {
@@ -290,11 +314,13 @@ onMounted(async () => {
   } catch (error) {
     message.value = apiMessage(error)
   }
-  await Promise.all([searchInstruments(), loadLibrary()])
   const params = new URLSearchParams(window.location.search)
   const code = params.get('code')
+  const market = params.get('market')
+  if (code) keyword.value = code
+  await Promise.all([searchInstruments(), loadLibrary()])
   if (code) {
-    const hit = instruments.value.find((item) => item.code === code)
+    const hit = instruments.value.find((item) => item.code === code && (!market || item.market === market))
     if (hit) await pickInstrument(hit)
   }
 })
