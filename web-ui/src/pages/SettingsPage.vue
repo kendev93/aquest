@@ -26,6 +26,10 @@ const itemByKey = computed(() => {
 
 function applyLoaded(loaded: AppSettingSection[]): void {
   sections.value = loaded
+  for (const key of Object.keys(drafts)) {
+    delete drafts[key]
+    delete initial[key]
+  }
   for (const section of loaded) {
     for (const item of section.items) {
       drafts[item.key] = item.value
@@ -35,6 +39,7 @@ function applyLoaded(loaded: AppSettingSection[]): void {
 }
 
 async function load(): Promise<void> {
+  if (saving.value || dirtyCount.value) return
   loading.value = true
   error.value = ''
   try {
@@ -116,7 +121,7 @@ function validateDrafts(keys: string[]): string {
 }
 
 async function submit(): Promise<void> {
-  if (!dirtyCount.value || saving.value) return
+  if (!dirtyCount.value || saving.value || loading.value) return
   const keys = [...dirtyKeys.value]
   const validation = validateDrafts(keys)
   if (validation) {
@@ -127,21 +132,36 @@ async function submit(): Promise<void> {
   saving.value = true
   error.value = ''
   message.value = ''
-  restartKeys.value = []
   try {
     const payload: Record<string, SettingValue> = {}
     for (const key of keys) payload[key] = drafts[key]
     const result = await saveSettings(payload)
-    applyLoaded(await fetchSettings())
-    restartKeys.value = result.restart_required
+    for (const key of result.saved) {
+      if (!Object.prototype.hasOwnProperty.call(payload, key)) continue
+      initial[key] = payload[key]
+      drafts[key] = payload[key]
+      const item = itemByKey.value.get(key)
+      if (item) {
+        item.value = payload[key]
+        item.source = 'saved'
+      }
+    }
+    restartKeys.value = [...new Set([...restartKeys.value, ...result.restart_required])]
     message.value = result.restart_required.length
       ? '设置已保存，以下设置需要重启服务后生效。'
       : '设置已保存并立即生效，正在运行的任务不受影响。'
+    if (result.scheduler_reload_failed) message.value = '设置已保存，但后台调度未能刷新。请重启服务后确认。'
   } catch (cause) {
     error.value = describeError(cause, { fallback: '保存设置失败，请稍后重试。' })
   } finally {
     saving.value = false
   }
+}
+
+function discardDrafts(): void {
+  if (loading.value || saving.value) return
+  Object.assign(drafts, initial)
+  error.value = ''
 }
 
 onMounted(async () => {
@@ -174,11 +194,12 @@ onMounted(async () => {
       <section class="panel settings-toolbar">
         <div>
           <strong>保存设置</strong>
-          <small class="settings-hint">已修改 {{ dirtyCount }} 项。只提交有改动的项；保存失败时不会改动现有配置。</small>
+          <small class="settings-hint">已修改 {{ dirtyCount }} 项。只提交有改动的项；可放弃未保存的改动。</small>
         </div>
         <div class="settings-actions">
           <button class="secondary-button" data-testid="settings-reload" type="button" :disabled="loading || saving || dirtyCount > 0" @click="load">重新读取</button>
-          <button class="primary-button" data-testid="settings-save" type="button" :disabled="saving || dirtyCount === 0" @click="submit">{{ saving ? '保存中…' : '保存设置' }}</button>
+          <button v-if="dirtyCount" class="secondary-button" type="button" :disabled="loading || saving" data-testid="settings-discard" @click="discardDrafts">放弃修改</button>
+          <button class="primary-button" data-testid="settings-save" type="button" :disabled="loading || saving || dirtyCount === 0" @click="submit">{{ saving ? '保存中…' : '保存设置' }}</button>
         </div>
       </section>
 
@@ -213,6 +234,7 @@ onMounted(async () => {
                       :data-testid="`setting-input-${item.key}`"
                       type="checkbox"
                       :checked="boolValue(item.key)"
+                      :disabled="saving || loading"
                       @change="onBoolChange(item.key, $event)"
                     >
                     <span>{{ boolValue(item.key) ? '开启' : '关闭' }}</span>
@@ -225,6 +247,7 @@ onMounted(async () => {
                         :data-testid="`setting-auto-${item.key}`"
                         type="checkbox"
                         :checked="isAuto(item)"
+                        :disabled="saving || loading"
                         @change="onAutoChange(item, $event)"
                       >
                       自动
@@ -237,7 +260,7 @@ onMounted(async () => {
                         :value="isAuto(item) ? '' : drafts[item.key]"
                         :min="item.minimum ?? undefined"
                         :max="item.maximum ?? undefined"
-                        :disabled="isAuto(item)"
+                        :disabled="isAuto(item) || saving || loading"
                         :placeholder="isAuto(item) ? '由系统自动计算' : ''"
                         step="1"
                         @input="onNumberInput(item.key, $event)"
@@ -253,6 +276,7 @@ onMounted(async () => {
                       :data-testid="`setting-input-${item.key}`"
                       type="number"
                       :value="drafts[item.key]"
+                      :disabled="saving || loading"
                       :min="item.minimum ?? undefined"
                       :max="item.maximum ?? undefined"
                       step="1"

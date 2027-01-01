@@ -117,6 +117,31 @@ describe('SettingsPage', () => {
     expect(wrapper.get('[data-testid="settings-message"]').text()).toContain('立即生效')
   })
 
+  it('uses the save acknowledgement without requiring a second read', async () => {
+    vi.mocked(settingsApi.saveSettings).mockResolvedValueOnce({
+      saved: ['auto_sync_enabled'], restart_required: [], scheduler_reload_failed: true,
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+    await wrapper.get('[data-testid="setting-input-auto_sync_enabled"]').setValue(false)
+    await wrapper.get('[data-testid="settings-save"]').trigger('click')
+    await flushPromises()
+
+    expect(settingsApi.fetchSettings).toHaveBeenCalledTimes(1)
+    expect(wrapper.get('[data-testid="setting-source-auto_sync_enabled"]').text()).toBe('页面设置')
+    expect(wrapper.get('[data-testid="settings-message"]').text()).toContain('后台调度未能刷新')
+    expect(wrapper.get<HTMLButtonElement>('[data-testid="settings-save"]').element.disabled).toBe(true)
+  })
+
+  it('discards changes without writing the settings', async () => {
+    const wrapper = mountPage()
+    await flushPromises()
+    await wrapper.get('[data-testid="setting-input-auto_sync_enabled"]').setValue(false)
+    await wrapper.get('[data-testid="settings-discard"]').trigger('click')
+    expect(wrapper.get<HTMLInputElement>('[data-testid="setting-input-auto_sync_enabled"]').element.checked).toBe(true)
+    expect(settingsApi.saveSettings).not.toHaveBeenCalled()
+  })
+
   it('supports auto mode for auto_int settings', async () => {
     const wrapper = mountPage()
     await flushPromises()

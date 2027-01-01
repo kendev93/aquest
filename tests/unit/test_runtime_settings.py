@@ -126,3 +126,31 @@ def test_settings_path_uses_aquest_data_dir(
     monkeypatch.setenv("AQUEST_DATA_DIR", str(configured))
     assert runtime_settings.settings_path() == configured / "settings.json"
     assert os.path.isdir(configured) is False
+
+
+def test_saved_settings_are_reported_when_scheduler_reload_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import asyncio
+
+    from fastapi import FastAPI, Request
+
+    from aquest.web.routers.settings import SettingsUpdateRequest, update_settings
+
+    monkeypatch.setenv("AQUEST_DATA_DIR", str(tmp_path))
+    app = FastAPI()
+
+    async def failing_reload() -> None:
+        raise RuntimeError("scheduler unavailable")
+
+    app.state.reconfigure_background_schedulers = failing_reload
+    response = asyncio.run(
+        update_settings(
+            SettingsUpdateRequest(values={"auto_sync_enabled": False}),
+            Request({"type": "http", "app": app}),
+        )
+    )
+    assert isinstance(response, dict)
+    assert response["data"]["saved"] == ["auto_sync_enabled"]
+    assert response["data"]["scheduler_reload_failed"] is True
+    assert runtime_settings.bool_setting("auto_sync_enabled") is False

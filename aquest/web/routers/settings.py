@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from fastapi import APIRouter, Request, status
@@ -11,6 +12,7 @@ from pydantic import BaseModel, ConfigDict
 from aquest import runtime_settings
 
 router = APIRouter(tags=["settings"])
+logger = logging.getLogger(__name__)
 
 
 class SettingsUpdateRequest(BaseModel):
@@ -42,11 +44,17 @@ async def update_settings(
             content={"error": {"code": "invalid_settings", "message": str(exc)}},
         )
     reconfigure = getattr(request.app.state, "reconfigure_background_schedulers", None)
+    scheduler_reload_failed = False
     if callable(reconfigure):
-        await reconfigure()
+        try:
+            await reconfigure()
+        except Exception:  # noqa: BLE001 - persisted settings and scheduler reload are separate
+            logger.exception("设置已保存，但刷新后台调度失败")
+            scheduler_reload_failed = True
     return {
         "data": {
             "saved": result["saved"],
             "restart_required": result["restart_required"],
+            **({"scheduler_reload_failed": True} if scheduler_reload_failed else {}),
         }
     }

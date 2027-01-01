@@ -26,4 +26,5 @@ export interface AppSettingSection {
 export interface SettingsSaveResult {
   saved: string[]
   restart_required: string[]
+  scheduler_reload_failed?: boolean
 }
