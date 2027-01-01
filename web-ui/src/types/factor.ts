@@ -1,6 +1,6 @@
 /** factor 相关的前端类型。 */
 
-import type { InstrumentBoard, InstrumentType, Universe } from './common'
+import type { DateRangeMode, InstrumentBoard, InstrumentType, JobStatus, Universe } from './common'
 
 
 /** 一个分位档的未来收益表现。第 1 档是信息系数指出该买的那一组。 */
@@ -73,7 +73,9 @@ export interface FactorTestReport {
 
 export interface FactorTestJobState {
   job_id: string
-  status: 'queued' | 'running' | 'completed' | 'failed'
+  status: JobStatus
+  phase?: string | null
+  cancel_requested?: boolean
   progress: number
   error: string | null
   result: FactorTestReport | null
@@ -165,6 +167,7 @@ export interface FactorTestPayload {
   universe?: 'all' | 'sh' | 'sz'
   instrument_types?: InstrumentType[]
   boards?: InstrumentBoard[]
+  date_mode?: DateRangeMode
   start_date?: string | null
   end_date?: string | null
   /** 前瞻天数：标签就是「未来 N 个交易日的收益」。 */

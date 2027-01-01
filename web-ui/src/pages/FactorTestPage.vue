@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import PageIntro from '../components/PageIntro.vue'
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onActivated, onDeactivated, onMounted, onUnmounted, reactive, ref, shallowRef } from 'vue'
 
 import {
+  cancelFactorTest,
   createFactorTest,
   deleteFactorTestHistory,
   fetchFactorTestHistory,
@@ -12,7 +13,7 @@ import {
 } from '../api/factorTest'
 import { fetchMetadata } from '../api/formulaScreen'
 import { adoptActiveJob, useActiveJobResume } from '../composables/useActiveJobResume'
-import { describeError } from '../api/client'
+import { ApiError, describeError } from '../api/client'
 import { savePortfolioBacktestHandoff } from '../utils/portfolioBacktestHandoff'
 import BacktestHistoryPanel from '../components/BacktestHistoryPanel.vue'
 import DateRangeSelector from '../components/DateRangeSelector.vue'
@@ -69,10 +70,21 @@ const errors = ref<Record<string, string>>({})
 const message = ref('')
 const loading = ref(false)
 const job = ref<FactorTestJobState | null>(null)
-const report = ref<FactorTestReport | null>(null)
+const report = shallowRef<FactorTestReport | null>(null)
 const history = ref<BacktestHistorySummary[]>([])
 const historyLoading = ref(false)
 const selectedValueId = ref('')
+
+const lifetime = new AbortController()
+const pageActive = ref(true)
+const historyBusy = ref(false)
+const historyError = ref('')
+const restoringTask = ref(true)
+const trackingLost = ref(false)
+let historyVersion = 0
+onActivated(() => { pageActive.value = true })
+onDeactivated(() => { pageActive.value = false })
+onUnmounted(() => { lifetime.abort() })
 
 const rankableValues = computed<ValueDefinition[]>(() => (
   metadata.value?.indicators
@@ -90,7 +102,7 @@ const dateRange = computed<DateRangeSelection>({
     form.endDate = value.endDate
   },
 })
-const canSubmit = computed(() => !loading.value && metadata.value !== null)
+const canSubmit = computed(() => !loading.value && !historyBusy.value && !restoringTask.value && !trackingLost.value && metadata.value !== null)
 const selectedFactor = computed<FactorEvidence | null>(() => (
   report.value?.factors.find((item) => item.value_id === selectedValueId.value)
     ?? report.value?.factors[0]
@@ -143,8 +155,9 @@ function validate(): Record<string, string> {
 function buildPayload(): FactorTestPayload {
   return {
     universe: form.universe,
-    start_date: form.startDate || null,
-    end_date: form.endDate || null,
+    date_mode: form.dateMode,
+    start_date: form.dateMode === 'custom' ? form.startDate || null : null,
+    end_date: form.dateMode === 'custom' ? form.endDate || null : null,
     horizon: form.horizon,
     value_ids: [...form.valueIds],
     include_custom: form.includeCustom,
@@ -162,13 +175,15 @@ function apiMessage(error: unknown): string {
 }
 
 async function submit(): Promise<void> {
+  if (!canSubmit.value) return
   errors.value = validate()
   message.value = ''
   if (Object.values(errors.value).some(Boolean)) return
   loading.value = true
-  report.value = null
   try {
     const created = await createFactorTest(buildPayload())
+    if (lifetime.signal.aborted) return
+    report.value = null
     job.value = { job_id: created.job_id, status: 'queued', progress: 0, error: null, result: null }
     await poll(created.job_id)
   } catch (error) {
@@ -179,6 +194,7 @@ async function submit(): Promise<void> {
 }
 
 async function poll(jobId: string): Promise<void> {
+  trackingLost.value = false
   let state: FactorTestJobState
   try {
     state = await pollUntil(
@@ -188,26 +204,33 @@ async function poll(jobId: string): Promise<void> {
         return current
       },
       {
-        intervalMs: 220,
+        intervalMs: 1000,
+        signal: lifetime.signal,
+        shouldContinue: () => pageActive.value,
         timeoutMs: INTERACTIVE_JOB_TIMEOUT_MS,
         until: (current) => {
           if (current.status === 'failed') {
             message.value = current.error ?? '因子检验任务失败，请检查配置和服务状态后重试。'
             return true
           }
-          return current.status === 'completed'
+          if (current.status === 'cancelled') message.value = '因子检验已取消。'
+          return current.status === 'completed' || current.status === 'cancelled'
         },
       },
     )
   } catch (error) {
+    if (lifetime.signal.aborted) return
+    trackingLost.value = !(error instanceof ApiError && error.status === 404)
     if (error instanceof PollTimeoutError) {
-      message.value = '因子检验已等待超过 15 分钟，页面停止等待；任务仍在后台运行，稍后可刷新查看结果。'
+      message.value = '因子检验已等待超过 15 分钟，页面停止等待；任务仍在后台运行，可重新连接任务或在完成后查看历史。'
       return
     }
     throw error
   }
   if (state.status === 'completed') {
-    report.value = await getFactorTestResults(jobId)
+    const completed = await getFactorTestResults(jobId)
+    if (lifetime.signal.aborted) return
+    report.value = completed
     selectedValueId.value = report.value.factors[0]?.value_id ?? ''
     message.value = report.value.reason
       ?? `因子检验完成：${report.value.value_count} 个指标，其中 ${report.value.significant_count} 个通过多重检验校正。`
@@ -225,14 +248,44 @@ const { resumeActiveJob: resumeActive } = useActiveJobResume({
   reportError: (error) => { message.value = apiMessage(error) },
 })
 
-async function loadHistory(): Promise<void> {
-  historyLoading.value = true
+async function reconnect(): Promise<void> {
+  if (!job.value || loading.value) return
+  loading.value = true
   try {
-    history.value = await fetchFactorTestHistory()
+    await poll(job.value.job_id)
   } catch (error) {
-    message.value = apiMessage(error)
+    if (!lifetime.signal.aborted) message.value = apiMessage(error)
   } finally {
-    historyLoading.value = false
+    loading.value = false
+  }
+}
+
+async function cancel(): Promise<void> {
+  const active = job.value
+  if (!active || active.cancel_requested || active.phase === 'saving'
+    || !['queued', 'running'].includes(active.status)) return
+  try {
+    const response = await cancelFactorTest(active.job_id)
+    if (response.cancelled && job.value?.job_id === active.job_id
+      && ['queued', 'running'].includes(job.value.status)) {
+      job.value = { ...job.value, cancel_requested: true }
+    }
+  } catch (error) {
+    if (!lifetime.signal.aborted) message.value = apiMessage(error)
+  }
+}
+
+async function loadHistory(): Promise<void> {
+  const version = ++historyVersion
+  historyLoading.value = true
+  historyError.value = ''
+  try {
+    const items = await fetchFactorTestHistory()
+    if (version === historyVersion && !lifetime.signal.aborted) history.value = items
+  } catch (error) {
+    if (version === historyVersion) historyError.value = apiMessage(error)
+  } finally {
+    if (version === historyVersion) historyLoading.value = false
   }
 }
 
@@ -246,8 +299,7 @@ function finiteNumber(value: unknown, fallback: number): number {
  * 这不是"重跑"：历史记录存的是当时那份输入，加载后页面上的结果仍然是旧的那一版，
  * 必须重新运行才会更新 —— 提示语要照实说，不然用户会把加载当成又跑了一次。
  *
- * `date_mode` 不在 FactorTestRequest 里（后端只存绝对日期），所以有起止日期就切成
- * 自定义区间、没有就保持默认的「最近五年」；推断不出第三种可能，也别猜。
+ * 有实际起止日期时按原区间恢复，兼容缺少日期的早期记录。
  */
 function applyStoredRequest(raw: unknown): void {
   if (!raw || typeof raw !== 'object') return
@@ -274,28 +326,43 @@ function applyStoredRequest(raw: unknown): void {
     form.dateMode = 'custom'
     form.startDate = start
     form.endDate = end
+  } else {
+    form.dateMode = request.date_mode === 'full' ? 'full' : 'recent5'
+    form.startDate = ''
+    form.endDate = ''
   }
 }
 
 async function loadHistoryDetail(historyId: string): Promise<void> {
+  if (loading.value || restoringTask.value || historyBusy.value) return
+  historyBusy.value = true
   try {
     const loaded = await getFactorTestHistory(historyId)
+    if (lifetime.signal.aborted) return
     report.value = loaded.result
+    job.value = null
+    trackingLost.value = false
     selectedValueId.value = report.value.factors[0]?.value_id ?? ''
     applyStoredRequest(loaded.request)
     message.value = `已还原历史因子检验 ${historyId} 的输入配置，请确认后重新运行。`
   } catch (error) {
     message.value = apiMessage(error)
+  } finally {
+    historyBusy.value = false
   }
 }
 
 async function removeHistory(historyId: string): Promise<void> {
+  if (loading.value || restoringTask.value || historyBusy.value) return
+  historyBusy.value = true
   try {
-    await deleteFactorTestHistory(historyId)
+    const response = await deleteFactorTestHistory(historyId)
     await loadHistory()
-    message.value = '历史因子检验已删除。'
+    message.value = response.deleted ? '历史因子检验已删除。' : '该历史记录已不存在。'
   } catch (error) {
     message.value = apiMessage(error)
+  } finally {
+    historyBusy.value = false
   }
 }
 
@@ -388,11 +455,11 @@ function downloadResult(): void {
 }
 
 onMounted(async () => {
+  void loadHistory()
+  void resumeActive().finally(() => { restoringTask.value = false })
   try {
     metadata.value = await fetchMetadata()
     selectAllTechnical()
-    await loadHistory()
-    await resumeActive()
   } catch (error) {
     message.value = apiMessage(error)
   }
@@ -640,15 +707,19 @@ onMounted(async () => {
       </div>
 
       <div v-if="loading && job" class="task-progress task-progress-panel" data-testid="factor-progress">
-        <div class="task-progress-heading"><span>因子检验进度</span><strong>{{ Math.round(job.progress * 100) }}%</strong></div>
+        <div class="task-progress-heading"><span>{{ job.cancel_requested ? '取消中' : job.phase === 'saving' ? '正在保存报告' : '因子检验进度' }}</span><strong>{{ Math.round(job.progress * 100) }}%</strong></div>
         <div class="progress-track"><span :style="{ width: `${Math.round(job.progress * 100)}%` }"></span></div>
+        <button type="button" class="text-button" :disabled="job.cancel_requested || job.phase === 'saving'" @click="cancel">取消检验</button>
       </div>
 
       <p v-if="strongest" class="scope-helper">最强的一条是 {{ strongest.display_name }}：{{ strongest.note }}</p>
 
+      <button v-if="trackingLost && !loading" type="button" class="text-button" @click="reconnect">重新连接任务</button>
+      <p v-if="historyError" class="field-error">{{ historyError }}</p>
       <BacktestHistoryPanel
         :items="history"
         :loading="historyLoading"
+        :actions-disabled="loading || historyBusy || restoringTask"
         testid="factor-history"
         title="历史因子检验"
         empty-text="暂无历史因子检验。"

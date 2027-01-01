@@ -88,8 +88,12 @@ def test_a_run_reports_every_selected_value() -> None:
         min_cross_section=10,
     ).normalized()
 
-    payload = service.run(config)
+    updates: list[int] = []
+    payload = service.run(config, lambda current, _total: updates.append(current))
 
+    assert updates == sorted(updates)
+    assert updates[0] == 0
+    assert updates[-1] == 99
     assert payload["scanned_stocks"] == 24
     assert payload["value_count"] == 2
     # Reported strongest first, not in the order they were requested.

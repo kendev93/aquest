@@ -167,11 +167,13 @@ describe('FactorTestPage', () => {
     expect(wrapper.find('[data-testid="factor-value-technical.ma20"]').exists()).toBe(false)
 
     await wrapper.get('[data-testid="factor-horizon"]').setValue(10)
+    await wrapper.get('[data-testid="factor-date-mode"]').setValue('full')
     await wrapper.get('[data-testid="factor-config"]').trigger('submit')
     await flushPromises()
 
     expect(factorApi.createFactorTest).toHaveBeenCalledWith(expect.objectContaining({
       horizon: 10,
+      date_mode: 'full',
       value_ids: ['technical.rsi14', 'technical.bias20'],
       permutations: 200,
       quantile_count: 5,
@@ -295,7 +297,8 @@ describe('FactorTestPage', () => {
     await vi.advanceTimersByTimeAsync(INTERACTIVE_JOB_TIMEOUT_MS + 1_000)
 
     expect(wrapper.get('[data-testid="factor-message"]').text()).toContain('任务仍在后台运行')
-    expect(wrapper.get('[data-testid="start-factor-test"]').attributes('disabled')).toBeUndefined()
+    expect(wrapper.get('[data-testid="start-factor-test"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.text()).toContain('重新连接任务')
     vi.useRealTimers()
   })
 })

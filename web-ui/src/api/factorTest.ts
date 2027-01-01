@@ -32,6 +32,13 @@ export async function getFactorTest(jobId: string): Promise<FactorTestJobState> 
   return response.data
 }
 
+export async function cancelFactorTest(jobId: string): Promise<{ cancelled: boolean }> {
+  const response = await request<{ data: { cancelled: boolean } }>(
+    `${API_BASE}/${encodeURIComponent(jobId)}/cancel`, { method: 'POST' },
+  )
+  return response.data
+}
+
 export async function getFactorTestResults(jobId: string): Promise<FactorTestReport> {
   const response = await request<{ data: FactorTestReport }>(
     `${API_BASE}/${encodeURIComponent(jobId)}/results`,

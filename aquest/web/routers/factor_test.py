@@ -17,6 +17,7 @@ router, _submit_research = build_research_router(
     label="因子检验",
     history_type="factor_test",
     service_attr="factor_test_service",
+    allow_cancel=True,
     prepare_payload=lambda payload, request: _resolve_payload_dates(payload, request),
 )
 
@@ -33,7 +34,7 @@ def _resolve_payload_dates(payload: FactorTestRequest, request: Request) -> Fact
         return payload
     status_snapshot = resolve_market_status(request)
     start_date, end_date = resolve_date_range(
-        mode="recent5",
+        mode=payload.date_mode,
         requested_start=payload.start_date,
         requested_end=payload.end_date,
         available_start=status_snapshot.data_start,

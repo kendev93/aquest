@@ -38,6 +38,7 @@ class FactorTestRequest(BaseModel):
     universe: Literal["all", "sh", "sz"] = "all"
     instrument_types: list[InstrumentType] | None = Field(default=None, max_length=1)
     boards: list[InstrumentBoard] | None = Field(default=None, max_length=7)
+    date_mode: Literal["recent5", "full", "custom"] = "recent5"
     start_date: date | None = None
     end_date: date | None = None
     horizon: int = Field(default=DEFAULT_HORIZON, ge=1, le=250)

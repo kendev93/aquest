@@ -48,11 +48,14 @@ class FactorTestService:
         refs = self._list_refs(resolved)
         catalog = default_indicator_catalog()
 
-        def report(current: int, total: int) -> None:
+        def report(offset: int, span: int, current: int, total: int) -> None:
             if progress_callback is not None:
-                progress_callback(current, total)
+                progress_callback(offset + (span * current // max(total, 1)), 100)
 
-        dates, rows = scan_calendar(self._adapter, refs, resolved, report)
+        report(0, 15, 0, 1)
+        dates, rows = scan_calendar(
+            self._adapter, refs, resolved, lambda current, total: report(0, 15, current, total)
+        )
         baseline = {
             "universe": resolved.universe,
             "stock_count": len(refs),
@@ -76,17 +79,29 @@ class FactorTestService:
             return baseline
 
         check_panel_budget(estimate_panel_bytes(len(rows), int(dates.size), len(value_ids)))
-        panel, filled = build_panel(self._adapter, refs, resolved, value_ids, dates, rows, report)
-        evidence: list[FactorEvidence] = [
-            evaluate_factor(
-                np.asarray(panel.values[index], dtype=float),
-                panel.labels,
-                value_id=value_id,
-                display_name=display_name_for(value_id, catalog),
-                config=resolved,
+        report(15, 55, 0, 1)
+        panel, filled = build_panel(
+            self._adapter,
+            refs,
+            resolved,
+            value_ids,
+            dates,
+            rows,
+            lambda current, total: report(15, 55, current, total),
+        )
+        evidence: list[FactorEvidence] = []
+        for index, value_id in enumerate(value_ids):
+            report(70, 29, index, len(value_ids))
+            evidence.append(
+                evaluate_factor(
+                    np.asarray(panel.values[index], dtype=float),
+                    panel.labels,
+                    value_id=value_id,
+                    display_name=display_name_for(value_id, catalog),
+                    config=resolved,
+                )
             )
-            for index, value_id in enumerate(value_ids)
-        ]
+        report(99, 0, 0, 1)
         evidence = annotate_significance(evidence, alpha=resolved.alpha)
         # Ordered by strength, but strength alone never decides: the note says
         # how many days it rests on and whether the halves agree.
@@ -150,7 +165,7 @@ def _resolve_value_ids(config: FactorTestConfig) -> tuple[str, ...]:
                 "只支持技术、主力吸筹、突破信号公式中可排序的无量纲输出，"
                 "以及三个自定义公式里已核实的连续输出"
             )
-        return tuple(item for item in requested if item in available)
+        return tuple(dict.fromkeys(item for item in requested if item in available))
     ordered = tuple(
         f"{formula_id}.{name}"
         for formula_id in _FACTOR_FORMULA_IDS

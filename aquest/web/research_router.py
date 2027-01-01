@@ -16,7 +16,12 @@ from fastapi.responses import JSONResponse
 
 from aquest.concurrency import HEAVY_RESEARCH_EXCLUSIVE_GROUP
 from aquest.market_data.models import BacktestHistoryType
-from aquest.screening.jobs import ActiveJobConflictError, JobState, TaskUserError
+from aquest.screening.jobs import (
+    ActiveJobConflictError,
+    JobState,
+    TaskCancelledError,
+    TaskUserError,
+)
 from aquest.web.app_errors import TaskFailedError
 
 from .backtest_history import save_completed_backtest_history, utc_now
@@ -50,10 +55,19 @@ def _research_task(
 
     def run(progress: Callable[[int, int], None]) -> dict[str, object]:
         started_at = utc_now()
+
+        def checked_progress(current: int, total: int) -> None:
+            if _runner(request).is_cancel_requested(job_id):
+                raise TaskCancelledError("研究任务已取消")
+            progress(current, total)
+
         try:
-            result = job_service.run(config, progress)
+            checked_progress(0, 100)
+            result = job_service.run(config, checked_progress)
         except ValueError as exc:
             raise TaskUserError(str(exc)) from exc
+        if not _runner(request).begin_result_save(job_id):
+            raise TaskCancelledError("研究任务已取消")
         finished_at = utc_now()
         save_completed_backtest_history(
             _store(request),
@@ -125,6 +139,7 @@ def build_research_router(
     service_attr: str,
     prepare_payload: Callable[[Any, Request], Any] | None = None,
     source_types: tuple[str, ...] | None = None,
+    allow_cancel: bool = False,
 ) -> tuple[APIRouter, Callable[[Request, Any], JSONResponse]]:
     router = APIRouter(prefix=prefix, tags=[tag])
 
@@ -172,10 +187,9 @@ def build_research_router(
     @router.delete("/history/{history_id}", name=f"{tag}_history_delete")
     def delete_history(history_id: str, request: Request) -> dict[str, object]:
         with store_guard(f"{label}历史暂不可用", include_runtime=True):
-            record = _store(request).read_backtest_history(history_id)
-            if record is None or record.get("backtest_type") != history_type:
-                return {"data": {"deleted": False}}
-            deleted = _store(request).delete_backtest_history(history_id)
+            deleted = _store(request).delete_backtest_history(
+                history_id, backtest_type=history_type
+            )
         return {"data": {"deleted": deleted}}
 
     @router.get("/{job_id}", name=f"{tag}_status")
@@ -184,6 +198,13 @@ def build_research_router(
         snapshot = state.snapshot()
         snapshot["result"] = None
         return {"data": snapshot}
+
+    if allow_cancel:
+
+        @router.post("/{job_id}/cancel", name=f"{tag}_cancel")
+        def cancel(job_id: str, request: Request) -> dict[str, object]:
+            state_or_404(job_id, request)
+            return {"data": {"cancelled": _runner(request).request_cancel(job_id)}}
 
     @router.get("/{job_id}/results", name=f"{tag}_results")
     def job_results(job_id: str, request: Request) -> dict[str, object]:
