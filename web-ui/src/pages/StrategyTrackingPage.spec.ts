@@ -533,6 +533,27 @@ describe('StrategyTrackingPage', () => {
       })
     })
 
+    it('ignores a trade page returned for a previous filter', async () => {
+      vi.mocked(strategiesApi.fetchStrategyTracking).mockResolvedValue([online])
+      vi.mocked(strategiesApi.getStrategyTracking).mockResolvedValue(online)
+      const empty = { rows: [], total: 0, limit: 50, offset: 0 }
+      let release: (value: TrackingTradePage) => void = () => {}
+      vi.mocked(strategiesApi.getStrategyTrackingTrades)
+        .mockResolvedValue(empty)
+        .mockImplementationOnce(() => new Promise((resolve) => { release = resolve }))
+      const wrapper = mount(StrategyTrackingPage)
+      await flushPromises()
+      await wrapper.get('[data-testid="tracking-toggle-strategy-1"]').trigger('click')
+      await flushPromises()
+      const section = wrapper.get('[data-testid="tracking-trades-strategy-1"]')
+      await section.get('select').setValue('post')
+      await flushPromises()
+      release({ ...empty, total: 99 })
+      await flushPromises()
+      expect(section.text()).not.toContain('99 笔')
+      expect(section.text()).toContain('筛选范围内没有实际成交')
+    })
+
     it('fetches trades only after a strategy is expanded', async () => {
       vi.mocked(strategiesApi.fetchStrategyTracking).mockResolvedValue([online])
       vi.mocked(strategiesApi.getStrategyTracking).mockResolvedValue(online)

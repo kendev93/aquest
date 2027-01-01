@@ -167,7 +167,7 @@ def list_strategy_tracking(request: Request) -> dict[str, object]:
         service = _tracking_service(request)
         rows: list[dict[str, object]] = []
         for record in _store(request).list_strategies():
-            snapshot = service.snapshot(str(record["strategy_id"])).to_dict()
+            snapshot = service.summary_snapshot(record).to_dict()
             # 成交明细几百笔起步，乘上策略数会把列表接口撑大；它只在展开某一个
             # 策略时才需要，走 /tracking/{id} 单独取。明日计划很小且列表页就要
             # 用（一眼看到今天哪些策略要调仓），所以留着。
@@ -192,12 +192,16 @@ def tracking_job_state(job_id: str, request: Request) -> dict[str, object]:
 
 
 @router.get("/tracking/{strategy_id}")
-def read_strategy_tracking(strategy_id: str, request: Request) -> dict[str, object]:
+def read_strategy_tracking(
+    strategy_id: str, request: Request, include_trades: bool = True
+) -> dict[str, object]:
     """One strategy's full tracking snapshot, including the observation curve."""
 
     try:
         with store_guard("策略追踪暂不可用", include_runtime=False):
-            snapshot = _tracking_service(request).snapshot(strategy_id)
+            snapshot = _tracking_service(request).snapshot(
+                strategy_id, include_trades=include_trades
+            )
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     return {"data": snapshot.to_dict()}

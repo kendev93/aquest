@@ -260,7 +260,7 @@ export interface SavedStrategyDetail extends SavedStrategySummary {
 /** 追踪任务的状态。重跑是分钟级的全历史，所以永远走后台任务。 */
 export interface StrategyTrackingJobState {
   job_id: string
-  status: 'queued' | 'running' | 'completed' | 'failed'
+  status: JobStatus
   progress: number
   total_candidates: number
   total_scanned: number

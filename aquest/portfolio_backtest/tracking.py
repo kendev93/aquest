@@ -699,10 +699,30 @@ class StrategyTrackingService:
             raise
         return self.snapshot(strategy_id)
 
-    def snapshot(self, strategy_id: str) -> TrackingSnapshot:
+    def snapshot(self, strategy_id: str, *, include_trades: bool = True) -> TrackingSnapshot:
         """Read the last computed state without spending any CPU."""
 
-        record = self._read(strategy_id)
+        return self._snapshot_from_record(
+            strategy_id,
+            self._read(strategy_id),
+            include_trades=include_trades,
+            include_details=True,
+        )
+
+    def summary_snapshot(self, record: Mapping[str, object]) -> TrackingSnapshot:
+        """Reuse the listed strategy metadata and skip details served by separate endpoints."""
+        return self._snapshot_from_record(
+            str(record["strategy_id"]), record, include_trades=False, include_details=False
+        )
+
+    def _snapshot_from_record(
+        self,
+        strategy_id: str,
+        record: Mapping[str, object],
+        *,
+        include_trades: bool,
+        include_details: bool,
+    ) -> TrackingSnapshot:
         launched_at = _read_launched_at(record)
         flat_account = _uses_flat_tracking_account(record)
         rows = (
@@ -729,7 +749,9 @@ class StrategyTrackingService:
         research = _research_from_summary(record.get("summary"))
         observation = self._observation_segment(observations)
         benchmark = self._benchmark_performance(observations)
-        stored_trades = self._store.list_tracking_trades(strategy_id) if launched_at else []
+        stored_trades = (
+            self._store.list_tracking_trades(strategy_id) if launched_at and include_trades else []
+        )
         if launched_at and flat_account:
             stored_trades = _classify_trades_from_launch(stored_trades, launched_at)
         return TrackingSnapshot(
@@ -749,8 +771,12 @@ class StrategyTrackingService:
             # 上线日是账户初始资金基点，不是收益观察日，所以阈值要 +1。
             observation_is_short=len(observations) < MIN_OBSERVATION_BARS + 1,
             min_track_record_length=_min_track_record_length(observations),
-            current_state=_stored_tracking_state(record, "current_state"),
-            today_candidates=_stored_tracking_state(record, "today_candidates"),
+            current_state=_stored_tracking_state(record, "current_state")
+            if include_details
+            else None,
+            today_candidates=_stored_tracking_state(record, "today_candidates")
+            if include_details
+            else None,
         )
 
     # ------------------------------------------------------------------

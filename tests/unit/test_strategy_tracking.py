@@ -450,6 +450,27 @@ def test_refresh_appends_every_day_since_launch(tmp_path) -> None:
     assert snapshot.decay["annual_return"] is None
 
 
+def test_summary_snapshot_keeps_observations_without_loading_trade_history() -> None:
+    record = {"strategy_id": "strategy-1", "tracking_status": "active", "launched_at": 20260301}
+    store = SimpleNamespace(
+        list_tracking_points=lambda strategy_id, since: [
+            {
+                "trade_date": 20260301,
+                "equity": 100_000,
+                "cash": 100_000,
+                "positions_count": 0,
+                "benchmark_value": None,
+                "drawdown": None,
+            }
+        ],
+        read_tracking_plan=lambda strategy_id: None,
+    )
+    service = StrategyTrackingService(store=store, runner=None)  # type: ignore[arg-type]
+    summary = service.summary_snapshot(record)
+    assert summary.observations[0].trade_date == 20260301
+    assert summary.current_state is None
+
+
 def test_refresh_is_idempotent(tmp_path) -> None:
     """同一天跑几次都一样。这是调度的前提——重复触发不能越跑越多。"""
 

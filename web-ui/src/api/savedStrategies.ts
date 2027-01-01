@@ -77,7 +77,7 @@ export async function getStrategyTracking(
   strategyId: string,
 ): Promise<StrategyTrackingSnapshot> {
   const response = await request<{ data: StrategyTrackingSnapshot }>(
-    `${API_BASE}/tracking/${encodeURIComponent(strategyId)}`,
+    `${API_BASE}/tracking/${encodeURIComponent(strategyId)}?include_trades=false`,
   )
   return response.data
 }

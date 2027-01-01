@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import PageIntro from '../components/PageIntro.vue'
-import { computed, onMounted, ref } from 'vue'
+import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, shallowRef } from 'vue'
 
+import { ApiError } from '../api/client'
 import TermHint from '../components/TermHint.vue'
 import { fetchMetadata } from '../api/formulaScreen'
 import { PollTimeoutError, pollUntil } from '../composables/usePolling'
@@ -32,7 +33,7 @@ import { formatNumber, formatPercent } from '../utils/format'
 
 type PerformanceKey = keyof SavedStrategyPerformance
 
-const snapshots = ref<StrategyTrackingSnapshot[]>([])
+const snapshots = shallowRef<StrategyTrackingSnapshot[]>([])
 const metadata = ref<FormulaScreenMetadata | null>(null)
 const indicatorNames = computed(() => buildIndicatorNameMap(metadata.value))
 const loading = ref(false)
@@ -53,6 +54,24 @@ const detailLoadingId = ref('')
 const detailError = ref('')
 const tradeLoadingId = ref('')
 const tradeError = ref('')
+
+const lifetime = new AbortController()
+const pageActive = ref(true)
+let listVersion = 0
+let detailVersion = 0
+let tradeVersion = 0
+const observationPage = ref(1)
+const pendingTracking = ref<{ jobId: string; strategyId: string } | null>(null)
+onActivated(() => { pageActive.value = true })
+onDeactivated(() => { pageActive.value = false })
+onUnmounted(() => { lifetime.abort() })
+
+const expandedSnapshot = computed(() => snapshots.value.find((item) => item.strategy_id === expandedId.value))
+const observationPages = computed(() => Math.max(1, Math.ceil((expandedSnapshot.value?.observations.length ?? 0) / 50)))
+const visibleObservations = computed(() => expandedSnapshot.value?.observations.slice(
+  (observationPage.value - 1) * 50, observationPage.value * 50,
+) ?? [])
+const expandedChart = computed(() => expandedSnapshot.value ? chartGeometry(expandedSnapshot.value) : null)
 
 const online = computed(() =>
   snapshots.value.filter((item) => item.tracking_status === 'active'),
@@ -104,42 +123,62 @@ function showMessage(text: string, isError = false): void {
 }
 
 async function load(): Promise<void> {
+  const version = ++listVersion
   loading.value = true
   try {
-    snapshots.value = await fetchStrategyTracking()
+    const items = await fetchStrategyTracking()
+    if (version !== listVersion || lifetime.signal.aborted) return
+    snapshots.value = items
+    detailVersion += 1
+    tradeVersion += 1
+    observationPage.value = 1
     // 重跑之后明细会变，缓存必须一起作废，否则展开看到的是上一次的结果。
     details.value = {}
     tradePages.value = {}
     // 作废之后要立刻把当前展开的那一行补回来：它本来就开着，空缓存会让它显示
     // 「0 笔」，看起来像是重跑把成交记录弄丢了，而实际上只是没人再去取。
+    if (expandedId.value && !items.some((item) => item.strategy_id === expandedId.value)) toggle(expandedId.value)
     if (expandedId.value) {
       tradeFilterFor(expandedId.value).offset = 0
       await loadDetail(expandedId.value)
     }
   } catch (error) {
-    showMessage(error instanceof Error ? error.message : '策略追踪加载失败。', true)
+    if (version === listVersion && !lifetime.signal.aborted) showMessage(error instanceof Error ? error.message : '策略追踪加载失败。', true)
   } finally {
-    loading.value = false
+    if (version === listVersion) loading.value = false
   }
 }
 
 async function loadDetail(strategyId: string): Promise<void> {
+  const version = ++detailVersion
+  const isCurrent = () => version === detailVersion && expandedId.value === strategyId && !lifetime.signal.aborted
   detailLoadingId.value = strategyId
   detailError.value = ''
+  const initialTradeVersion = tradeVersion
   try {
-    details.value[strategyId] = await getStrategyTracking(strategyId)
-    await loadTrades(strategyId)
+    const detail = await getStrategyTracking(strategyId)
+    if (!isCurrent()) return
+    details.value[strategyId] = detail
+    if (tradeVersion === initialTradeVersion) await loadTrades(strategyId)
   } catch (error) {
-    detailError.value = error instanceof Error ? error.message : '交易明细读取失败。'
+    if (isCurrent()) detailError.value = error instanceof Error ? error.message : '交易明细读取失败。'
   } finally {
-    detailLoadingId.value = ''
+    if (isCurrent()) detailLoadingId.value = ''
   }
 }
 
 function toggle(strategyId: string): void {
   const next = expandedId.value === strategyId ? '' : strategyId
   expandedId.value = next
+  observationPage.value = 1
+  detailVersion += 1
+  tradeVersion += 1
+  detailLoadingId.value = ''
+  tradeLoadingId.value = ''
+  detailError.value = ''
+  tradeError.value = ''
   if (next && !details.value[next]) void loadDetail(next)
+  else if (next && !tradePages.value[next]) void loadTrades(next)
 }
 
 function tradesOf(strategyId: string) {
@@ -162,22 +201,31 @@ function tradeFilterFor(strategyId: string) {
 }
 
 async function loadTrades(strategyId: string, resetOffset = false): Promise<void> {
+  const version = ++tradeVersion
+  const isCurrent = () => version === tradeVersion && expandedId.value === strategyId && !lifetime.signal.aborted
   const filters = tradeFilterFor(strategyId)
   if (resetOffset) filters.offset = 0
   tradeLoadingId.value = strategyId
   tradeError.value = ''
+  if (resetOffset) delete tradePages.value[strategyId]
+  if (filters.dateFrom && filters.dateTo && filters.dateFrom > filters.dateTo) {
+    tradeLoadingId.value = ''
+    tradeError.value = '成交开始日期不能晚于结束日期。'
+    return
+  }
   try {
-    tradePages.value[strategyId] = await getStrategyTrackingTrades(strategyId, {
+    const page = await getStrategyTrackingTrades(strategyId, {
       phase: filters.phase === 'all' ? '' : filters.phase,
       date_from: filters.dateFrom,
       date_to: filters.dateTo,
       limit: 50,
       offset: filters.offset,
     })
+    if (isCurrent()) tradePages.value[strategyId] = page
   } catch (error) {
-    tradeError.value = error instanceof Error ? error.message : '成交明细读取失败。'
+    if (isCurrent()) tradeError.value = error instanceof Error ? error.message : '成交明细读取失败。'
   } finally {
-    tradeLoadingId.value = ''
+    if (isCurrent()) tradeLoadingId.value = ''
   }
 }
 
@@ -234,21 +282,26 @@ function signalSummary(signals: Array<{ id: string; matched: boolean }>): string
 /** 重跑要重算全历史，是分钟级任务，所以提交完只能轮询。30 分钟内没跑完就放弃。 */
 async function waitForJob(jobId: string, strategyId: string): Promise<void> {
   busyId.value = strategyId
+  pendingTracking.value = { jobId, strategyId }
   try {
     const state = await pollUntil(
       () => getTrackingJob(jobId),
       {
         intervalMs: 2000,
+        signal: lifetime.signal,
+        shouldContinue: () => pageActive.value,
         timeoutMs: 30 * 60 * 1000,
         until: (current) => {
           if (current.status === 'failed') {
             showMessage(current.error || '追踪任务失败，已保留上一次成功的结果。', true)
             return true
           }
-          return current.status === 'completed'
+          if (current.status === 'cancelled') showMessage('追踪任务已取消。')
+          return current.status === 'completed' || current.status === 'cancelled'
         },
       },
     )
+    pendingTracking.value = null
     if (state.status === 'completed') {
       await load()
       showMessage('追踪已更新。')
@@ -257,8 +310,10 @@ async function waitForJob(jobId: string, strategyId: string): Promise<void> {
       await load()
     }
   } catch (error) {
+    if (lifetime.signal.aborted) return
+    if (error instanceof ApiError && error.status === 404) pendingTracking.value = null
     if (error instanceof PollTimeoutError) {
-      showMessage('追踪任务超时，请稍后手动重算。', true)
+      showMessage('页面已停止等待，可重新连接正在执行的追踪任务。', true)
     } else {
       showMessage(error instanceof Error ? error.message : '追踪任务状态读取失败。', true)
     }
@@ -268,6 +323,8 @@ async function waitForJob(jobId: string, strategyId: string): Promise<void> {
 }
 
 async function launch(strategyId: string): Promise<void> {
+  if (busyId.value || pendingTracking.value) return
+  busyId.value = strategyId
   showMessage('')
   try {
     const accepted = await launchStrategyTracking(strategyId)
@@ -279,6 +336,8 @@ async function launch(strategyId: string): Promise<void> {
 }
 
 async function rerun(strategyId: string): Promise<void> {
+  if (busyId.value || pendingTracking.value) return
+  busyId.value = strategyId
   showMessage('')
   try {
     const accepted = await rerunStrategyTracking(strategyId)
@@ -290,8 +349,9 @@ async function rerun(strategyId: string): Promise<void> {
 }
 
 async function stop(strategyId: string): Promise<void> {
-  showMessage('')
+  if (busyId.value || pendingTracking.value) return
   busyId.value = strategyId
+  showMessage('')
   try {
     await stopStrategyTracking(strategyId)
     await load()
@@ -389,9 +449,6 @@ function chartGeometry(item: StrategyTrackingSnapshot) {
   }
 }
 
-function chartFor(item: StrategyTrackingSnapshot) {
-  return chartGeometry(item)
-}
 </script>
 
 <template>
@@ -414,6 +471,7 @@ function chartFor(item: StrategyTrackingSnapshot) {
 
       <p v-if="message" class="notice" :class="{ error: messageIsError }" role="alert" data-testid="tracking-message">{{ message }}</p>
 
+      <button v-if="pendingTracking && !busyId" type="button" class="secondary-button" @click="waitForJob(pendingTracking.jobId, pendingTracking.strategyId)">重新连接追踪任务</button>
       <section class="panel" data-testid="tracking-overview" aria-labelledby="tracking-overview-title">
         <div class="panel-heading">
           <div><span class="section-kicker">OVERVIEW</span><h2 id="tracking-overview-title">追踪总览</h2></div>
@@ -476,12 +534,12 @@ function chartFor(item: StrategyTrackingSnapshot) {
                     class="secondary-button"
                     type="button"
                     :data-testid="`tracking-launch-${item.strategy_id}`"
-                    :disabled="busyId === item.strategy_id"
+                    :disabled="!!busyId || !!pendingTracking"
                     @click="launch(item.strategy_id)"
                   >开始追踪</button>
                   <template v-else>
-                    <button class="secondary-button" type="button" :data-testid="`tracking-rerun-${item.strategy_id}`" :disabled="busyId === item.strategy_id" @click="rerun(item.strategy_id)">立即重算</button>
-                    <button class="text-button" type="button" :data-testid="`tracking-stop-${item.strategy_id}`" :disabled="busyId === item.strategy_id" @click="stop(item.strategy_id)">停止</button>
+                    <button class="secondary-button" type="button" :data-testid="`tracking-rerun-${item.strategy_id}`" :disabled="!!busyId || !!pendingTracking" @click="rerun(item.strategy_id)">立即重算</button>
+                    <button class="text-button" type="button" :data-testid="`tracking-stop-${item.strategy_id}`" :disabled="!!busyId || !!pendingTracking" @click="stop(item.strategy_id)">停止</button>
                   </template>
                 </td>
               </tr>
@@ -688,17 +746,17 @@ function chartFor(item: StrategyTrackingSnapshot) {
           </div>
         </div>
 
-        <section v-if="chartFor(item)" class="chart-card">
+        <section v-if="expandedChart" class="chart-card">
           <div class="chart-heading">
             <div><span class="section-kicker">OBSERVATION CURVE</span><h4>观察段净值</h4></div>
             <span class="chart-legend">
               <i aria-hidden="true"></i>策略
-              <template v-if="chartFor(item)?.hasBenchmark"><i class="legend-benchmark" aria-hidden="true"></i>基准</template>
+              <template v-if="expandedChart?.hasBenchmark"><i class="legend-benchmark" aria-hidden="true"></i>基准</template>
             </span>
           </div>
           <svg class="equity-chart" viewBox="0 0 800 200" role="img" :aria-label="`观察段净值曲线，共 ${observationDays(item)} 个交易日`" :data-testid="`tracking-chart-${item.strategy_id}`">
-            <polyline v-if="chartFor(item)?.benchmark" :points="chartFor(item)?.benchmark" fill="none" stroke="var(--muted)" stroke-width="2" stroke-dasharray="6 4" stroke-linecap="round" stroke-linejoin="round" />
-            <polyline :points="chartFor(item)?.strategy" fill="none" stroke="var(--accent)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+            <polyline v-if="expandedChart?.benchmark" :points="expandedChart?.benchmark" fill="none" stroke="var(--muted)" stroke-width="2" stroke-dasharray="6 4" stroke-linecap="round" stroke-linejoin="round" />
+            <polyline :points="expandedChart?.strategy" fill="none" stroke="var(--accent)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
           </svg>
           <p class="chart-summary">策略以初始资金、空仓起步；基准按上线日归一化为同等资产，之后按同一批标的等权买入不动。</p>
         </section>
@@ -716,7 +774,7 @@ function chartFor(item: StrategyTrackingSnapshot) {
                 <tr><th>日期</th><th>总资产</th><th>现金</th><th>持仓数</th><th>基准</th><th>回撤</th></tr>
               </thead>
               <tbody>
-                <tr v-for="row in item.observations" :key="row.trade_date">
+                <tr v-for="row in visibleObservations" :key="row.trade_date">
                   <td class="muted-code">{{ formatDate(row.trade_date) }}</td>
                   <td><strong>{{ formatMoney(row.equity) }}</strong></td>
                   <td>{{ formatMoney(row.cash) }}</td>
@@ -726,6 +784,11 @@ function chartFor(item: StrategyTrackingSnapshot) {
                 </tr>
               </tbody>
             </table>
+            <nav v-if="observationPages > 1" class="pagination" aria-label="观察记录分页">
+              <button type="button" :disabled="observationPage <= 1" @click="observationPage -= 1">上一页</button>
+              <span>{{ observationPage }} / {{ observationPages }}</span>
+              <button type="button" :disabled="observationPage >= observationPages" @click="observationPage += 1">下一页</button>
+            </nav>
           </div>
         </section>
 
