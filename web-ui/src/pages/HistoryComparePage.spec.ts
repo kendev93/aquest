@@ -204,6 +204,19 @@ describe('HistoryComparePage', () => {
     expect(wrapper.text()).toContain('-6.00%')
   })
 
+  it('ignores a comparison response after the selection is cleared', async () => {
+    let release: (value: ReturnType<typeof portfolioReport>) => void = () => {}
+    vi.mocked(historyCompareApi.compareHistory).mockImplementationOnce(() => new Promise((resolve) => { release = resolve }))
+    const wrapper = await mountPage()
+    await wrapper.get('[data-testid="compare-pick-p1"]').setValue(true)
+    await wrapper.get('[data-testid="compare-pick-p2"]').setValue(true)
+    await wrapper.get('[data-testid="compare-run"]').trigger('click')
+    await wrapper.get('[data-testid="compare-clear"]').trigger('click')
+    release(portfolioReport())
+    await flushPromises()
+    expect(wrapper.find('[data-testid="compare-results"]').exists()).toBe(false)
+  })
+
   it('shows the comparability warnings when kinds and types are mixed', async () => {
     vi.mocked(historyCompareApi.compareHistory).mockResolvedValue(mixedReport())
     const wrapper = await mountPage()

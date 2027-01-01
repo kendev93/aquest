@@ -101,10 +101,10 @@ export function axisNote(xAxis: 'date' | 'index'): string {
 }
 
 export function normalizeNote(normalize: string, kind: string | null): string {
-  if (!kind) return ''
+  if (!isEquityCurve(kind)) return ''
   return normalize === 'first'
     ? '归一化：除以首值（起点强制为 0%）'
-    : '归一化：除以本金（起点为 0%）'
+    : '归一化：净值除以本金后换算收益率'
 }
 
 export function seriesLabel(item: HistoryCompareItem): string {

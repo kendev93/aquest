@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import PageIntro from '../components/PageIntro.vue'
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 
 import {
   compareHistory,
@@ -35,11 +35,16 @@ const CHART_HEIGHT = 240
 
 const candidates = ref<HistoryCompareCandidate[]>([])
 const selected = ref<string[]>([])
-const report = ref<HistoryCompareReport | null>(null)
+const report = shallowRef<HistoryCompareReport | null>(null)
 const loading = ref(false)
 const listing = ref(false)
 const message = ref('')
 const typeFilter = ref('all')
+const query = ref('')
+const page = ref(1)
+let compareVersion = 0
+let listVersion = 0
+onUnmounted(() => { compareVersion += 1; listVersion += 1 })
 const normalize = ref<'capital' | 'first'>('capital')
 const xAxis = ref<'date' | 'index'>('date')
 
@@ -51,11 +56,20 @@ const types = computed(() => {
   }
   return [...seen.entries()].map(([backtest_type, type_label]) => ({ backtest_type, type_label }))
 })
-const visibleCandidates = computed(() =>
-  typeFilter.value === 'all'
-    ? candidates.value
-    : candidates.value.filter((item) => item.backtest_type === typeFilter.value),
-)
+const filteredCandidates = computed(() => {
+  const keyword = query.value.trim().toLowerCase()
+  return candidates.value.filter((item) =>
+    (typeFilter.value === 'all' || item.backtest_type === typeFilter.value)
+    && (!keyword || `${item.label} ${item.subtitle} ${item.history_id}`.toLowerCase().includes(keyword)))
+})
+const pageCount = computed(() => Math.max(1, Math.ceil(filteredCandidates.value.length / 20)))
+const visibleCandidates = computed(() => filteredCandidates.value.slice((page.value - 1) * 20, page.value * 20))
+watch([query, typeFilter, candidates], () => { page.value = 1 })
+watch([() => selected.value.join(','), normalize], () => {
+  compareVersion += 1
+  loading.value = false
+  report.value = null
+}, { flush: 'sync' })
 const canCompare = computed(
   () => selected.value.length >= 2 && selected.value.length <= maxItems.value && !loading.value,
 )
@@ -69,7 +83,7 @@ const plottedItems = computed(() => {
   return selectedItems.value.filter((item) => group.history_ids.includes(item.history_id))
 })
 
-const dateAxis = computed(() => buildDateAxis(selectedItems.value))
+const dateAxis = computed(() => buildDateAxis(plottedItems.value))
 
 const geometry = computed(() =>
   buildChartGeometry(
@@ -103,9 +117,11 @@ function clearSelection(): void {
 }
 
 async function loadCandidates(): Promise<void> {
+  const version = ++listVersion
   listing.value = true
   try {
     const payload = await fetchHistoryCompareCandidates()
+    if (version !== listVersion) return
     candidates.value = payload.items
     maxItems.value = payload.max_items
     const known = new Set(payload.items.map((item) => item.history_id))
@@ -113,25 +129,26 @@ async function loadCandidates(): Promise<void> {
   } catch (error) {
     message.value = apiMessage(error)
   } finally {
-    listing.value = false
+    if (version === listVersion) listing.value = false
   }
 }
 
 async function run(): Promise<void> {
   if (!canCompare.value) return
+  const version = ++compareVersion
   loading.value = true
   message.value = ''
   try {
-    report.value = await compareHistory({
-      history_ids: selected.value,
+    const completed = await compareHistory({
+      history_ids: [...selected.value],
       normalize: normalize.value,
       x_axis: xAxis.value,
     })
+    if (version === compareVersion) report.value = completed
   } catch (error) {
-    report.value = null
-    message.value = apiMessage(error)
+    if (version === compareVersion) message.value = apiMessage(error)
   } finally {
-    loading.value = false
+    if (version === compareVersion) loading.value = false
   }
 }
 
@@ -145,7 +162,7 @@ onMounted(async () => {
     .split(',')
     .map((value) => value.trim())
     .filter(Boolean)
-  if (ids.length) selected.value = ids.slice(0, maxItems.value)
+  if (ids.length) selected.value = [...new Set(ids)].slice(0, maxItems.value)
   await loadCandidates()
   if (selected.value.length >= 2) await run()
 })
@@ -205,9 +222,10 @@ onMounted(async () => {
           </div>
         </div>
 
+        <label>搜索历史 <input v-model="query" type="search" placeholder="名称、代码或记录 ID"></label>
         <p class="helper">已选 {{ selected.length }} / {{ maxItems }} 条。同类型的多次实验才是可比的；跨类型只能比规模与显著性。</p>
 
-        <div v-if="!visibleCandidates.length" class="inline-empty" data-testid="compare-empty-candidates">还没有任何历史记录，先去做一次回测或研究。</div>
+        <div v-if="!visibleCandidates.length" class="inline-empty" data-testid="compare-empty-candidates">{{ listing ? '正在读取历史记录…' : candidates.length ? '没有匹配的历史记录。' : '暂无历史记录。' }}</div>
         <div v-else class="table-wrap">
           <table>
             <caption class="sr-only">可选的历史记录</caption>
@@ -223,6 +241,7 @@ onMounted(async () => {
               </tr>
             </tbody>
           </table>
+          <nav v-if="pageCount > 1" class="pagination" aria-label="可选历史分页"><button type="button" :disabled="page <= 1" @click="page -= 1">上一页</button><span>{{ page }} / {{ pageCount }}</span><button type="button" :disabled="page >= pageCount" @click="page += 1">下一页</button></nav>
         </div>
       </section>
 
@@ -257,10 +276,10 @@ onMounted(async () => {
           <div class="compare-legend">
             <span v-for="item in plottedItems" :key="`legend-${item.history_id}`" class="compare-legend-item">
               <i :style="{ background: colorFor(plottedItems, item.history_id) }" aria-hidden="true"></i>
-              {{ seriesLabel(item) }}
+              {{ seriesLabel(item) }}<small v-if="item.curve?.note">{{ item.curve.note }}</small>
               <strong :class="lastValueTone(item, isEquity)">{{ formatLastValue(item, isEquity) }}</strong>
             </span>
-            <small class="compare-axis-note">{{ axisNote(xAxis) }} · {{ normalizeNote(normalize, report?.curve_group.kind ?? null) }}</small>
+            <small class="compare-axis-note">{{ axisNote(xAxis) }}<template v-if="isEquity"> · {{ normalizeNote(report.normalize, report.curve_group.kind) }}</template></small>
           </div>
         </figure>
 

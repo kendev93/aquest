@@ -146,13 +146,14 @@ def _equity_curve(
     rows = _rows(result.get("equity_curve"))
     if len(rows) < 2:
         return None, "该记录没有资金曲线（可用点数少于 2）"
-    points: list[tuple[str, float]] = []
+    by_date: dict[str, float] = {}
     for row in rows:
         date = _text(row.get("date"))
         value = _number(row.get("total"))
         if date is None or value is None:
             continue
-        points.append((date, value))
+        by_date[date] = value
+    points = sorted(by_date.items())
     if len(points) < 2:
         return None, "资金曲线里没有可用的净值点"
     base, used, note = _equity_base(result, points[0][1], normalize=normalize)

@@ -112,6 +112,19 @@ def test_equity_curve_defaults_to_capital_normalization() -> None:
     assert [point["value"] for point in curve.points] == [1.0, 1.1, 0.9]
 
 
+def test_equity_curve_orders_dates_and_keeps_last_value_for_duplicate_days() -> None:
+    result = _portfolio_result()
+    result["equity_curve"] = [
+        {"date": "2025-01-03", "total": 110},
+        {"date": "2025-01-02", "total": 100},
+        {"date": "2025-01-03", "total": 120},
+    ]
+    curve, reason = extract_curve("portfolio", result, normalize="first")
+    assert reason is None and curve is not None
+    assert [point["date"] for point in curve.points] == ["2025-01-02", "2025-01-03"]
+    assert [point["value"] for point in curve.points] == [1.0, 1.2]
+
+
 def test_equity_curve_falls_back_to_first_value_and_says_so() -> None:
     curve, reason = extract_curve(
         "portfolio", _portfolio_result(start_cash=None), normalize="capital"
