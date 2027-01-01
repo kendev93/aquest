@@ -325,8 +325,8 @@ class CandidateHistoryMixin:
         with self._store.history_write_connection() as connection:
             deleted = connection.execute(
                 f"DELETE FROM {CANDIDATE_LIBRARY_TABLE} WHERE candidate_id = ? "
-                "RETURNING candidate_id",
-                [normalized_id],
+                "AND status <> ? RETURNING candidate_id",
+                [normalized_id, CANDIDATE_STATUS_PUBLISHED],
             ).fetchone()
         return deleted is not None
 

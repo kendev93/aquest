@@ -168,21 +168,27 @@ def _rule_with_condition(
         "combine_mode": str(rule.get("combine_mode") or "all"),
         "minimum_matches": rule.get("minimum_matches"),
     }
-    if any(
-        _condition_key(item) == _condition_key(condition)
-        for item in conditions
-        if isinstance(item, Mapping)
-    ):
+    if any(_condition_key(item) == _condition_key(condition) for item in (*conditions, *required)):
         notes.append(f"这条条件已经在{label}规则里了，不再重复添加。")
         return merged, notes
-    conditions.append(dict(condition))
-    if side == SIDE_SELL and merged["combine_mode"] != "any":
-        notes.append(
-            "卖出规则的组合方式改为「任一满足」：多一个离场触发，而不是要求与原条件同时成立。"
-        )
+    mode = merged["combine_mode"]
+    if side == SIDE_SELL:
+        if required or (
+            len(signals) + len(conditions) > 1
+            and mode != "any"
+            and not (mode == "at_least" and merged["minimum_matches"] == 1)
+        ):
+            raise ValueError("来源卖出规则包含组合条件，无法原样追加独立卖出触发。")
+        conditions.append(dict(condition))
         merged["combine_mode"] = "any"
-    else:
+        merged["minimum_matches"] = None
+        notes.append("合并后的卖出规则为「任一满足」，新增一条独立离场触发。")
+    elif mode == "all":
+        conditions.append(dict(condition))
         notes.append(f"这条条件已追加到{label}规则（保持原有组合方式）。")
+    else:
+        required.append(dict(condition))
+        notes.append("候选作为必须满足的买入条件，保留原有买入规则的组合方式。")
     return merged, notes
 
 
@@ -211,13 +217,17 @@ def build_publish_plan(
     notes: list[str] = []
     rule_field = "buy_rule" if side == SIDE_BUY else "sell_rule"
     source_rule = source.get(rule_field)
-    merged, merge_notes = _rule_with_condition(
-        source_rule if isinstance(source_rule, Mapping) else None,
-        condition,
-        side=side,
-    )
-    base[rule_field] = merged
-    notes.extend(merge_notes)
+    blockers: list[str] = []
+    try:
+        merged, merge_notes = _rule_with_condition(
+            source_rule if isinstance(source_rule, Mapping) else None,
+            condition,
+            side=side,
+        )
+        base[rule_field] = merged
+        notes.extend(merge_notes)
+    except ValueError as error:
+        blockers.append(str(error))
 
     for field in OVERRIDE_FIELDS:
         if field in given and given[field] is not None:
@@ -230,7 +240,6 @@ def build_publish_plan(
         notes.append(f"回测区间沿用来源研究的 {start_date} ~ {end_date}（已固化成绝对日期）。")
     notes.append(f"初始资金沿用来源研究的 {source.get('initial_cash', '默认')}。")
 
-    blockers: list[str] = []
     if not base.get("ranking_value"):
         blockers.append(
             "这次研究没有指定排序规则，发布必须指定一个：组合回测靠它决定命中多只时买哪几只。"

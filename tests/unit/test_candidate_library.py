@@ -447,6 +447,33 @@ def test_publish_merges_sell_candidates_with_or_semantics() -> None:
     assert any("任一满足" in note for note in outcome["notes"])
 
 
+def test_publish_preserves_buy_or_and_blocks_flattening_compound_sell() -> None:
+    rule = {
+        "signals": [],
+        "conditions": [dict(_OTHER_CONDITION), {**_OTHER_CONDITION, "right_constant": 8}],
+        "combine_mode": "any",
+        "minimum_matches": None,
+    }
+    condition = _candidate("c1")["condition"]
+    buy = build_publish_plan(
+        research_request={**_RESEARCH_REQUEST, "buy_rule": rule},
+        condition=condition,
+        side="buy",
+        overrides={"stop_loss_pct": 0.1},
+    )
+    assert not buy.blocked, buy.blockers
+    assert buy.request["buy_rule"]["combine_mode"] == "any"
+    assert buy.request["buy_rule"]["required_conditions"] == [{**condition, "right_value": None}]
+
+    sell = build_publish_plan(
+        research_request={**_RESEARCH_REQUEST, "sell_rule": {**rule, "combine_mode": "all"}},
+        condition=condition,
+        side="sell",
+    )
+    assert sell.blocked
+    assert any("无法原样追加" in blocker for blocker in sell.blockers)
+
+
 def test_publish_replaces_an_absent_rule_instead_of_dropping_the_condition() -> None:
     """来源研究当初是「持有到期末/持续满仓」时，那条条件只能直接成为规则。"""
 
@@ -524,14 +551,14 @@ def test_publish_refuses_an_empty_name() -> None:
         service.publish(str(candidate["candidate_id"]), name="  ")
 
 
-def test_publish_refuses_when_the_source_study_is_gone() -> None:
+def test_publish_uses_snapshot_when_the_source_study_is_gone() -> None:
     store = FakeStore([_history()])
     service, candidate = _imported(store)
     service.set_status(str(candidate["candidate_id"]), status=STATUS_ADOPTED)
     store.histories.clear()
 
-    with pytest.raises(CandidateLibraryError, match="不在历史列表"):
-        _publish(service, str(candidate["candidate_id"]))
+    outcome = _publish(service, str(candidate["candidate_id"]))
+    assert outcome["online"] is False
 
 
 def test_published_strategy_summary_has_no_performance() -> None:
@@ -769,14 +796,12 @@ def test_publish_refuses_candidate_changed_after_plan_was_prepared() -> None:
     class RacingStore(FakeStore):
         race = False
 
-        def read_backtest_history(self, history_id: str) -> dict[str, Any] | None:
-            record = super().read_backtest_history(history_id)
+        def publish_candidate_strategy(self, candidate_id: str, **kwargs: Any):
             if self.race:
-                self.race = False
-                candidate = next(iter(self.candidates.values()))
+                candidate = self.candidates[candidate_id]
                 candidate["status"] = STATUS_PENDING
                 candidate["updated_at"] = "changed-during-plan"
-            return record
+            return super().publish_candidate_strategy(candidate_id, **kwargs)
 
     store = RacingStore([_history()])
     service, candidate = _imported(store)

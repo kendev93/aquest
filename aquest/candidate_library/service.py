@@ -82,7 +82,9 @@ class CandidateLibraryService:
         最早那批候选的证据就没了。
         """
 
-        wanted = [str(item).strip() for item in candidate_ids if str(item).strip()]
+        wanted = list(
+            dict.fromkeys(str(item).strip() for item in candidate_ids if str(item).strip())
+        )
         if not wanted:
             raise CandidateLibraryError("请先选择要入库的候选条件")
         if len(wanted) > MAX_IMPORT_PER_REQUEST:
@@ -99,15 +101,16 @@ class CandidateLibraryService:
         result = as_mapping(record.get("result"))
         raw_candidates = result.get("candidates")
         candidate_rows = raw_candidates if isinstance(raw_candidates, (list, tuple)) else ()
-        rows = [item for item in candidate_rows if isinstance(item, Mapping)]
+        rows = {
+            str(item.get("candidate_id")): item
+            for item in candidate_rows
+            if isinstance(item, Mapping)
+        }
         created_at = str(record.get("created_at") or "")
         added: list[dict[str, object]] = []
         skipped: list[dict[str, object]] = []
         for candidate_id in wanted:
-            item = next(
-                (row for row in rows if str(row.get("candidate_id")) == candidate_id),
-                None,
-            )
+            item = rows.get(candidate_id)
             if item is None:
                 skipped.append({"candidate_id": candidate_id, "reason": "这次研究里没有这条候选"})
                 continue
@@ -128,12 +131,12 @@ class CandidateLibraryService:
                     side=str(item.get("side") or ""),
                     label=build_label(condition),
                     condition=condition,
-                    evidence=build_evidence(
-                        item,
-                        request=request,
-                        result=result,
-                        created_at=created_at,
-                    ),
+                    evidence={
+                        **build_evidence(
+                            item, request=request, result=result, created_at=created_at
+                        ),
+                        "source_request": dict(request),
+                    },
                     status=STATUS_PENDING,
                     note=note.strip()[:NOTE_MAX_LENGTH],
                 )
@@ -292,14 +295,17 @@ class CandidateLibraryService:
         overrides: Mapping[str, object] | None = None,
     ) -> PublishPlan:
         history_id = str(candidate.get("source_history_id") or "").strip()
-        record: dict[str, object] | None = self._store.read_backtest_history(history_id)
-        if record is None:
-            raise CandidateLibraryError(
-                "这条候选的来源研究已不在历史列表里（只保留最近 20 条），"
-                "无法还原它的配置，也就无法发布。"
-            )
+        source_request = as_mapping(as_mapping(candidate.get("evidence")).get("source_request"))
+        if not source_request:
+            record = self._store.read_backtest_history(history_id)
+            if record is None:
+                raise CandidateLibraryError(
+                    "这条候选的来源研究已不在历史列表里（只保留最近 20 条），"
+                    "无法还原它的配置，也就无法发布。"
+                )
+            source_request = as_mapping(record.get("request"))
         return build_publish_plan(
-            research_request=as_mapping(record.get("request")),
+            research_request=source_request,
             condition=as_mapping(candidate.get("condition")),
             side=str(candidate.get("side") or ""),
             overrides={

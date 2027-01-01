@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import PageIntro from '../components/PageIntro.vue'
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 
 import { getConditionResearchHistory } from '../api/conditionResearch'
 import {
@@ -65,6 +65,18 @@ const publishing = ref(false)
 const publishResult = ref('')
 const restoringId = ref('')
 
+const mutationBusy = ref(false)
+const query = ref('')
+const page = ref(1)
+const filteredItems = computed(() => {
+  const keyword = query.value.trim().toLowerCase()
+  return items.value.filter((item) => !keyword
+    || `${item.label} ${item.note} ${item.source_history_id}`.toLowerCase().includes(keyword))
+})
+const pageCount = computed(() => Math.max(1, Math.ceil(filteredItems.value.length / 20)))
+const visibleItems = computed(() => filteredItems.value.slice((page.value - 1) * 20, page.value * 20))
+watch([items, query], () => { page.value = 1 })
+
 const rankableValues = computed(() => (
   metadata.value?.indicators.flatMap((indicator) => indicator.values ?? [])
     .filter((value) => value.rankable === true) ?? []
@@ -113,10 +125,11 @@ async function applyFilter(key: '' | CandidateStatus): Promise<void> {
  * 会让人以为功能坏了。这种情况明确提示，绝不静默。
  */
 async function restoreResearch(item: CandidateLibraryItem): Promise<void> {
+  if (restoringId.value) return
   restoringId.value = item.candidate_id
   try {
-    const record = await getConditionResearchHistory(item.source_history_id)
-    sessionStorage.setItem(RESTORE_KEY, JSON.stringify(record.request))
+    const request = item.evidence.source_request ?? (await getConditionResearchHistory(item.source_history_id)).request
+    sessionStorage.setItem(RESTORE_KEY, JSON.stringify(request))
     window.location.href = '/condition-research'
   } catch (error) {
     const gone = error instanceof ApiError && error.status === 404
@@ -131,6 +144,8 @@ async function restoreResearch(item: CandidateLibraryItem): Promise<void> {
 }
 
 async function changeStatus(item: CandidateLibraryItem, status: CandidateStatus): Promise<void> {
+  if (mutationBusy.value || publishing.value) return
+  mutationBusy.value = true
   try {
     await updateCandidateStatus(item.candidate_id, { status })
     const withdrawn = item.status === 'published' && status === 'adopted'
@@ -144,16 +159,22 @@ async function changeStatus(item: CandidateLibraryItem, status: CandidateStatus)
     await load()
   } catch (error) {
     showMessage(apiMessage(error), true)
+  } finally {
+    mutationBusy.value = false
   }
 }
 
 async function remove(item: CandidateLibraryItem): Promise<void> {
+  if (mutationBusy.value || publishing.value) return
+  mutationBusy.value = true
   try {
-    await deleteCandidate(item.candidate_id)
-    showMessage('已删除这条候选。')
+    const deleted = await deleteCandidate(item.candidate_id)
+    showMessage(deleted.deleted ? '已删除这条候选。' : '候选已变化或不存在。')
     await load()
   } catch (error) {
     showMessage(apiMessage(error), true)
+  } finally {
+    mutationBusy.value = false
   }
 }
 
@@ -191,14 +212,19 @@ function blockedReason(item: CandidateLibraryItem): string {
     item,
     expandedId.value === item.candidate_id ? preview.value : null,
   )
-  if (!reason) return ''
-  // 缺的东西能由本次输入补齐的，就不算拦着：按钮只在"现在点也发不出去"时变灰。
-  if (needsRanking.value && rankingValue.value) return ''
-  if (needsExit.value && stopLossPct.value !== null && stopLossPct.value > 0) return ''
-  return reason
+  if (!reason) return preview.value ? '' : '请先读取发布预览。'
+  if (item.status !== 'adopted' || !preview.value) return reason
+  return preview.value.blockers.find((blocker) => {
+    if (needsRanking.value && rankingValue.value && /排序/.test(blocker)) return false
+    if (needsExit.value && stopLossPct.value !== null && stopLossPct.value > 0
+      && stopLossPct.value < 100 && /离场|卖出规则/.test(blocker)) return false
+    return true
+  }) ?? ''
 }
 
 async function confirmPublish(item: CandidateLibraryItem): Promise<void> {
+  if (publishing.value || mutationBusy.value || expandedId.value !== item.candidate_id
+    || previewLoading.value || blockedReason(item) || !publishName.value.trim()) return
   publishing.value = true
   try {
     const outcome = await publishCandidate(item.candidate_id, {
@@ -271,14 +297,16 @@ onMounted(async () => {
         <p v-if="message" :class="messageIsError ? 'field-error' : 'scope-helper'" data-testid="candidate-message">
           {{ message }}
         </p>
+        <label>搜索候选 <input v-model="query" type="search" placeholder="条件、备注或研究 ID"></label>
         <p v-if="loading" class="helper">载入中…</p>
         <div v-else-if="!items.length" class="inline-empty" data-testid="candidate-empty">
           还没有候选。到<a href="/condition-research">买卖条件研究</a>跑一次，勾选候选后点「加入候选库」。
         </div>
 
+        <p v-else-if="!visibleItems.length" class="inline-empty">没有符合搜索条件的候选。</p>
         <div v-else class="candidate-list">
           <article
-            v-for="item in items"
+            v-for="item in visibleItems"
             :key="item.candidate_id"
             class="candidate-card"
             :data-testid="'candidate-card-' + item.candidate_id"
@@ -327,7 +355,7 @@ onMounted(async () => {
                 class="text-button"
                 type="button"
                 :data-testid="'candidate-action-' + action + '-' + item.candidate_id"
-                @click="changeStatus(item, action)"
+                :disabled="mutationBusy || publishing" @click="changeStatus(item, action)"
               >{{ action === 'adopted' ? (item.status === 'published' ? '撤回发布' : '采纳') : action === 'rejected' ? '否决' : '恢复为待定' }}</button>
               <button
                 class="secondary-button"
@@ -346,7 +374,7 @@ onMounted(async () => {
                 class="text-button"
                 type="button"
                 :data-testid="'candidate-delete-' + item.candidate_id"
-                @click="remove(item)"
+                :disabled="mutationBusy || publishing" @click="remove(item)"
               >删除</button>
             </footer>
 
@@ -398,7 +426,7 @@ onMounted(async () => {
                 <button
                   class="primary-button"
                   type="button"
-                  :disabled="publishing || blockedReason(item) !== ''"
+                  :disabled="publishing || mutationBusy || previewLoading || !publishName.trim() || blockedReason(item) !== ''"
                   :data-testid="'candidate-publish-confirm-' + item.candidate_id"
                   @click="confirmPublish(item)"
                 >{{ publishing ? '发布中…' : '确认发布（不会上线）' }}</button>
@@ -410,6 +438,7 @@ onMounted(async () => {
           </article>
         </div>
 
+        <nav v-if="pageCount > 1" class="pagination" aria-label="候选分页"><button type="button" :disabled="page <= 1" @click="page -= 1">上一页</button><span>{{ page }} / {{ pageCount }}</span><button type="button" :disabled="page >= pageCount" @click="page += 1">下一页</button></nav>
         <p v-if="publishResult" class="scope-helper" data-testid="publish-result">{{ publishResult }}</p>
       </section>
     </main>

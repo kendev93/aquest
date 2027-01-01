@@ -33,6 +33,7 @@ export interface CandidateConsistency {
 
 /** 入库那一刻的证据快照。它不回指历史记录——历史只留最近 20 条。 */
 export interface CandidateEvidence {
+  source_request?: Record<string, unknown>
   lift: number | null
   support_count: number | null
   instrument_count: number | null
