@@ -215,7 +215,15 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--windows-version", help="生成随 Windows ZIP 发布的手册")
     parser.add_argument("--output", type=Path, help="指定生成文件路径")
+    parser.add_argument("--check", action="store_true", help="检查默认手册是否与数据源一致")
     args = parser.parse_args()
+    if args.check:
+        if args.windows_version or args.output:
+            parser.error("--check 仅检查默认手册")
+        if not TARGET.is_file() or TARGET.read_text(encoding="utf-8") != render():
+            parser.exit(1, "使用手册与数据源不同步，请重新生成。\n")
+        print("使用手册与数据源一致")
+        return
     if args.windows_version is not None:
         if args.output is None:
             parser.error("--windows-version 需要同时提供 --output")

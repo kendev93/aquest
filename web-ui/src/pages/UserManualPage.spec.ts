@@ -14,6 +14,7 @@ function search(wrapper: ReturnType<typeof mount>, keyword: string) {
 describe('UserManualPage', () => {
   beforeEach(() => {
     localStorage.clear()
+    window.history.replaceState({}, '', '/user-manual')
   })
 
   it('目录列出全部页面，正文每个页面一节', () => {
@@ -22,6 +23,15 @@ describe('UserManualPage', () => {
     expect(wrapper.findAll('[data-testid="manual-toc"] a').length).toBe(PAGE_COUNT)
     expect(wrapper.findAll('[data-testid="manual-article"]').length).toBe(PAGE_COUNT)
     expect(wrapper.get('[data-testid="manual-count"]').text()).toContain(`共 ${PAGE_COUNT} 个页面`)
+  })
+
+  it('restores search from a shared URL and removes it when cleared', async () => {
+    window.history.replaceState({}, '', '/user-manual?q=' + encodeURIComponent('衰减比'))
+    const wrapper = mount(UserManualPage)
+    expect(wrapper.findAll('[data-testid="manual-article"]')).toHaveLength(1)
+    await wrapper.get('[data-testid="manual-search-clear"]').trigger('click')
+    expect(new URLSearchParams(window.location.search).has('q')).toBe(false)
+    expect(wrapper.findAll('[data-testid="manual-article"]')).toHaveLength(PAGE_COUNT)
   })
 
   it('搜索时仍可下载完整文本手册', async () => {

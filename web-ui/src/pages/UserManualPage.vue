@@ -1,12 +1,26 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 
 import HighlightText from '../components/HighlightText.vue'
 import PageIntro from '../components/PageIntro.vue'
 import { manualAnchor, renderManualText, searchManual } from '../utils/manual'
 import AppTopbar from '../components/AppTopbar.vue'
 
-const query = ref('')
+const query = ref(new URLSearchParams(window.location.search).get('q') ?? '')
+watch(query, (value) => {
+  const url = new URL(window.location.href)
+  if (url.pathname !== '/user-manual') return
+  if (value.trim()) url.searchParams.set('q', value.trim())
+  else url.searchParams.delete('q')
+  window.history.replaceState(window.history.state, '', url)
+})
+
+onMounted(async () => {
+  const anchor = window.location.hash.slice(1)
+  if (!anchor || !/^manual-[a-z0-9-]+$/.test(anchor)) return
+  await nextTick()
+  document.getElementById(anchor)?.scrollIntoView?.()
+})
 
 const result = computed(() => searchManual(query.value))
 
@@ -59,6 +73,7 @@ function downloadManual(): void {
               data-testid="manual-search"
               aria-label="搜索使用手册"
               placeholder="搜索，例如：口径 / 佣金 / MinTRL"
+              @keydown.esc="query = ''"
             >
             <button
               v-if="query"
