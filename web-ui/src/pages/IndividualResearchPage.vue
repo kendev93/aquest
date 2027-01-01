@@ -35,6 +35,7 @@ import type { SignalDefinition } from '../types'
 import { formatTradingRule, formatRiskControls } from '../utils/strategyRules'
 import { buildIndicatorNameMap, indicatorDisplayName } from '../utils/indicatorNames'
 import AppTopbar from '../components/AppTopbar.vue'
+import ResultDisclaimer from '../components/ResultDisclaimer.vue'
 import { BOARD_OPTIONS } from '../utils/instrumentOptions'
 import { formatDuration, formatNumber, formatPercent, formatSignedPercent } from '../utils/format'
 
@@ -798,6 +799,7 @@ onMounted(async () => {
           </tr>
         </tbody></table></div>
       </section>
+      <ResultDisclaimer />
     </main>
   </div>
 </template>

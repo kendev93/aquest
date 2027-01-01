@@ -29,6 +29,7 @@ import type {
 } from '../types'
 import { buildIndicatorNameMap, indicatorDisplayName } from '../utils/indicatorNames'
 import AppTopbar from '../components/AppTopbar.vue'
+import ResultDisclaimer from '../components/ResultDisclaimer.vue'
 import { formatNumber, formatPercent } from '../utils/format'
 
 type PerformanceKey = keyof SavedStrategyPerformance
@@ -843,6 +844,7 @@ function chartGeometry(item: StrategyTrackingSnapshot) {
           </div>
         </section>
       </section>
+      <ResultDisclaimer />
     </main>
   </div>
 </template>

@@ -36,6 +36,7 @@ import {
 } from '../utils/conditionResearch'
 import type { ResearchHistorySummary } from '../utils/conditionResearch'
 import AppTopbar from '../components/AppTopbar.vue'
+import ResultDisclaimer from '../components/ResultDisclaimer.vue'
 import { emptyRule, useConditionResearchForm } from '../composables/useConditionResearchForm'
 import { useConditionResearchRestore } from '../composables/useConditionResearchRestore'
 
@@ -880,6 +881,7 @@ onActivated(() => {
         @load="loadHistoryDetail"
         @remove="removeHistory"
       />
+      <ResultDisclaimer />
     </main>
   </div>
 </template>

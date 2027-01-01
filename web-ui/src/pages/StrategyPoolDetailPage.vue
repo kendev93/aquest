@@ -9,6 +9,7 @@ import { holdingRiskSummary } from '../utils/strategyPoolStatus'
 import { formatRiskControls, formatTradingRule } from '../utils/strategyRules'
 import type { HoldingRiskDisplay, IndividualResearchFullBacktest, StrategyPoolCandidate, StrategyPoolObjective } from '../types'
 import AppTopbar from '../components/AppTopbar.vue'
+import ResultDisclaimer from '../components/ResultDisclaimer.vue'
 
 interface Version {
   version_id: string; created_at: string; stopped_at?: string; source: string; status: string; last_error?: string;
@@ -332,6 +333,7 @@ const scopeLabel = computed(
         </template>
       </IndividualResearchBacktestDetail>
     </section>
+    <ResultDisclaimer />
   </main>
 </template>
 <style scoped>

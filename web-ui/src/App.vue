@@ -51,5 +51,11 @@ onMounted(() => {
     <KeepAlive>
       <component :is="currentRoute.component" :key="currentRouteKey" />
     </KeepAlive>
+    <footer class="app-disclaimer" data-testid="app-disclaimer">
+      <p>
+        AQuest 是本地研究工具：所有回测、信号、榜单与模拟盘结果均为历史模拟，不代表未来收益，也不构成投资建议。
+        <a href="/user-manual">使用手册 · 免责声明</a>
+      </p>
+    </footer>
   </div>
 </template>

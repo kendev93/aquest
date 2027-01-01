@@ -30,6 +30,7 @@ import type {
   ValueDefinition,
 } from '../types'
 import AppTopbar from '../components/AppTopbar.vue'
+import ResultDisclaimer from '../components/ResultDisclaimer.vue'
 import { INTERACTIVE_JOB_TIMEOUT_MS, PollTimeoutError, pollUntil } from '../composables/usePolling'
 import { formatNumber3, formatNumber, formatPercent } from '../utils/format'
 
@@ -727,6 +728,7 @@ onMounted(async () => {
         @load="loadHistoryDetail"
         @remove="removeHistory"
       />
+      <ResultDisclaimer />
     </main>
   </div>
 </template>

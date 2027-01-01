@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onActivated, onDeactivated, ref, watch } from 'vue'
 import AppTopbar from '../components/AppTopbar.vue'
+import ResultDisclaimer from '../components/ResultDisclaimer.vue'
 import IndividualResearchBacktestDetail from '../components/IndividualResearchBacktestDetail.vue'
 import PageGuide from '../components/PageGuide.vue'
 import TermHint from '../components/TermHint.vue'
@@ -883,6 +884,7 @@ const detailExtraBenchmarks = computed(() => {
           <button class="button-secondary" type="button" :disabled="offset + pageSize >= (detail.trades_total ?? 0)" @click="select(detail.id, offset + pageSize)">下一页</button>
         </nav>
       </section>
+      <ResultDisclaimer />
     </main>
   </div>
 </template>

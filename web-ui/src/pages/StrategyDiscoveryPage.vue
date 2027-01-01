@@ -44,6 +44,7 @@ import type {
   ValueDefinition,
 } from '../types'
 import AppTopbar from '../components/AppTopbar.vue'
+import ResultDisclaimer from '../components/ResultDisclaimer.vue'
 import { pollUntil } from '../composables/usePolling'
 import { BOARD_OPTIONS, INSTRUMENT_TYPE_OPTIONS } from '../utils/instrumentOptions'
 import { formatDuration as formatSecondsDuration, formatNumber, formatPercent } from '../utils/format'
@@ -987,6 +988,7 @@ onMounted(async () => {
         <p v-if="historyError" class="field-error" role="status">{{ historyError }}</p><div v-if="!history.length && !historyError" class="inline-empty">{{ historyLoading ? '正在读取历史实验…' : '暂无历史实验。' }}</div>
         <div v-if="history.length" class="table-wrap"><table><thead><tr><th>实验 ID</th><th>类型</th><th>开始时间</th><th>结束时间</th><th>请求/唯一/重复</th><th>耗时</th><th>最佳夏普</th><th>最佳收益</th><th>操作</th></tr></thead><tbody><tr v-for="item in history" :key="String(item.history_id)"><td>{{ item.history_id }}</td><td>{{ historyMode(item) }}</td><td class="muted-code">{{ formatHistoryTimestamp(item.started_at) }}</td><td class="muted-code">{{ formatHistoryTimestamp(item.finished_at) }}</td><td>{{ historyTrialSummary(item) }}</td><td>{{ formatHistoryDuration(item.duration_seconds) }}</td><td>{{ item.best_sharpe ? '可查看' : '—' }}</td><td>{{ item.best_return ? '可查看' : '—' }}</td><td><button class="table-link" type="button" :disabled="actionsBlocked" @click="loadHistoryDetail(String(item.history_id))">加载</button><button class="table-link danger-link" type="button" :disabled="actionsBlocked" @click="removeHistory(String(item.history_id))">删除</button></td></tr></tbody></table></div>
       </section>
+      <ResultDisclaimer />
     </main>
   </div>
 </template>

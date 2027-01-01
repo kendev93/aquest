@@ -6,6 +6,7 @@ import { renderManualText } from '../utils/manual'
 import UserManualPage from './UserManualPage.vue'
 
 const PAGE_COUNT = guides.guides.length
+const SECTION_COUNT = PAGE_COUNT + 1
 
 function search(wrapper: ReturnType<typeof mount>, keyword: string) {
   return wrapper.get('[data-testid="manual-search"]').setValue(keyword)
@@ -20,9 +21,9 @@ describe('UserManualPage', () => {
   it('目录列出全部页面，正文每个页面一节', () => {
     const wrapper = mount(UserManualPage)
 
-    expect(wrapper.findAll('[data-testid="manual-toc"] a').length).toBe(PAGE_COUNT)
-    expect(wrapper.findAll('[data-testid="manual-article"]').length).toBe(PAGE_COUNT)
-    expect(wrapper.get('[data-testid="manual-count"]').text()).toContain(`共 ${PAGE_COUNT} 个页面`)
+    expect(wrapper.findAll('[data-testid="manual-toc"] a').length).toBe(SECTION_COUNT)
+    expect(wrapper.findAll('[data-testid="manual-article"]').length).toBe(SECTION_COUNT)
+    expect(wrapper.get('[data-testid="manual-count"]').text()).toContain(`共 ${SECTION_COUNT} 个章节`)
   })
 
   it('restores search from a shared URL and removes it when cleared', async () => {
@@ -31,7 +32,7 @@ describe('UserManualPage', () => {
     expect(wrapper.findAll('[data-testid="manual-article"]')).toHaveLength(1)
     await wrapper.get('[data-testid="manual-search-clear"]').trigger('click')
     expect(new URLSearchParams(window.location.search).has('q')).toBe(false)
-    expect(wrapper.findAll('[data-testid="manual-article"]')).toHaveLength(PAGE_COUNT)
+    expect(wrapper.findAll('[data-testid="manual-article"]')).toHaveLength(SECTION_COUNT)
   })
 
   it('搜索时仍可下载完整文本手册', async () => {
@@ -58,7 +59,19 @@ describe('UserManualPage', () => {
     const wrapper = mount(UserManualPage)
 
     const hrefs = wrapper.findAll('.manual-open').map((link) => link.attributes('href'))
-    expect(hrefs).toEqual(guides.guides.map((guide) => guide.path))
+    expect(hrefs).toEqual(['/user-manual', ...guides.guides.map((guide) => guide.path)])
+  })
+
+  it('展示并搜索免责声明章节', async () => {
+    const wrapper = mount(UserManualPage)
+    const first = wrapper.get('[data-testid="manual-article"]')
+    expect(first.text()).toContain('免责声明')
+    expect(first.text()).toContain('不构成任何投资建议')
+
+    await search(wrapper, '投资建议')
+    expect(wrapper.findAll('[data-testid="manual-article"]')).toHaveLength(1)
+    expect(wrapper.get('[data-testid="manual-article"]').text()).toContain('免责声明')
+    expect(wrapper.findAll('[data-testid="manual-hit"]').map((node) => node.text())).toContain('投资建议')
   })
 
   it('搜索把目录收窄到命中的页面，并高亮命中的字', async () => {
@@ -100,6 +113,6 @@ describe('UserManualPage', () => {
     expect(wrapper.findAll('[data-testid="manual-article"]').length).toBe(1)
 
     await wrapper.get('[data-testid="manual-search-clear"]').trigger('click')
-    expect(wrapper.findAll('[data-testid="manual-article"]').length).toBe(PAGE_COUNT)
+    expect(wrapper.findAll('[data-testid="manual-article"]').length).toBe(SECTION_COUNT)
   })
 })

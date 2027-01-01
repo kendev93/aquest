@@ -45,6 +45,7 @@ import {
   summaryText,
 } from '../utils/instrumentLab'
 import AppTopbar from '../components/AppTopbar.vue'
+import ResultDisclaimer from '../components/ResultDisclaimer.vue'
 
 const CHART_WIDTH = 820
 const CHART_HEIGHT = 220
@@ -569,6 +570,7 @@ onMounted(async () => {
           <p class="helper">{{ checkReport.items.map(summaryText).join('；') }}</p>
         </template>
       </section>
+      <ResultDisclaimer />
     </main>
   </div>
 </template>

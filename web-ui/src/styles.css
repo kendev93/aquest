@@ -77,6 +77,10 @@ button, a { transition: color 180ms ease, border-color 180ms ease, background 18
 button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 
 .screen-page { min-height: 100vh; background: radial-gradient(circle at 72% -10%, rgba(34, 197, 94, 0.06), transparent 34rem), var(--background); }
+.app-disclaimer { padding: 14px 42px; border-top: 1px solid var(--border); background: var(--background); color: var(--subtle); font-size: 11px; line-height: 1.6; text-align: center; }
+.app-disclaimer p { margin: 0; }
+.app-disclaimer a { margin-left: 8px; color: var(--muted); text-decoration: underline; }
+.app-disclaimer a:hover { color: var(--accent); }
 .topbar { display: flex; align-items: center; gap: 40px; height: 70px; padding: 0 42px; border-bottom: 1px solid rgba(59, 80, 110, 0.42); background: var(--theme-glass, rgba(2, 6, 23, 0.88)); position: sticky; top: 0; z-index: 10; backdrop-filter: blur(16px); }
 .brand { display: inline-flex; align-items: center; gap: 11px; color: var(--text); text-decoration: none; letter-spacing: -0.02em; }
 .brand-mark { display: block; width: 34px; height: 34px; padding: 2px; object-fit: contain; border: 1px solid rgba(34, 197, 94, 0.4); border-radius: 9px; background: #effcf9; }

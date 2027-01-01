@@ -109,6 +109,18 @@ def render(*, include_source_note: bool = True) -> str:
         "它不连接券商、不产生下单。这一点决定了下面所有功能的边界——每个页面都明确写出了",
         "「它能回答什么」和「它不能回答什么」，读的时候请特别留意后者。",
         "",
+    ]
+    disclaimer = payload.get("disclaimer")
+    if isinstance(disclaimer, dict):
+        parts += [
+            f"## {disclaimer['title']}",
+            "",
+            str(disclaimer["summary"]),
+            "",
+            bullet_lines(str(item) for item in disclaimer.get("items", [])),
+            "",
+        ]
+    parts += [
         "## 这些页面怎么串起来",
         "",
         "| 阶段 | 页面 | 在这一步做的事 |",

@@ -41,6 +41,7 @@ import type {
 import { numericRuleForSignal, valueOptionLabel } from '../utils/formulaScreen'
 import { formatChinaTimestamp } from '../utils/time'
 import AppTopbar from '../components/AppTopbar.vue'
+import ResultDisclaimer from '../components/ResultDisclaimer.vue'
 import { formatDuration, formatNumber, formatPercent } from '../utils/format'
 import {
   CONDITION_RESEARCH_APPLY_KEY as RESEARCH_APPLY_KEY,
@@ -1054,6 +1055,7 @@ watch(() => form.formulaText, (value) => {
         @load="loadHistoryDetail"
         @remove="removeHistory"
       />
+      <ResultDisclaimer />
     </main>
   </div>
 </template>

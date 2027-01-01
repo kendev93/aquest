@@ -34,6 +34,13 @@ describe('manual 搜索', () => {
     expect(result.total).toBeGreaterThan(10)
   })
 
+  it('免责声明排在最前且可被搜索命中', () => {
+    expect(searchManual('').sections[0].key).toBe('disclaimer')
+
+    const result = searchManual('投资建议')
+    expect(result.sections.map((section) => section.key)).toEqual(['disclaimer'])
+  })
+
   it('只有要点命中时，只留命中的那一组', () => {
     const result = searchManual('手续费')
     expect(result.sections.map((section) => section.key)).toEqual(['user-manual'])

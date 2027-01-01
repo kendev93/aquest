@@ -38,6 +38,7 @@ import type {
 } from '../types'
 import { numericRuleForSignal, parseStoredRuleGroup, valueOptionLabel } from '../utils/formulaScreen'
 import AppTopbar from '../components/AppTopbar.vue'
+import ResultDisclaimer from '../components/ResultDisclaimer.vue'
 import { pollUntil } from '../composables/usePolling'
 import { BOARD_OPTIONS, INSTRUMENT_TYPE_OPTIONS } from '../utils/instrumentOptions'
 import { formatNumber, formatPercent } from '../utils/format'
@@ -692,6 +693,7 @@ watch(() => form.formulaText, (value) => {
         @load="loadHistoryDetail"
         @remove="removeHistory"
       />
+      <ResultDisclaimer />
     </main>
   </div>
 </template>

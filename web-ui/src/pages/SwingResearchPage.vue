@@ -24,6 +24,7 @@ import { saveSwingPlan } from '../utils/swingHandoff'
 import { savePortfolioBacktestHandoff } from '../utils/portfolioBacktestHandoff'
 import { describeError } from '../api/client'
 import AppTopbar from '../components/AppTopbar.vue'
+import ResultDisclaimer from '../components/ResultDisclaimer.vue'
 import { formatNumber } from '../utils/format'
 
 
@@ -914,6 +915,7 @@ async function copyPlan(): Promise<void> {
           </div>
         </template>
       </section>
+      <ResultDisclaimer />
     </main>
   </div>
 </template>

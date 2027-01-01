@@ -36,6 +36,7 @@ import type {
   StrategyPoolObjective,
 } from '../types'
 import AppTopbar from '../components/AppTopbar.vue'
+import ResultDisclaimer from '../components/ResultDisclaimer.vue'
 import { formatNumber, formatPercent } from '../utils/format'
 import {
   activeReplayableCandidate,
@@ -1036,6 +1037,7 @@ onUnmounted(() => {
         </section>
 
       </template>
+      <ResultDisclaimer />
     </main>
   </div>
 </template>

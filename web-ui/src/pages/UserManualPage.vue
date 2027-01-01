@@ -26,7 +26,7 @@ const result = computed(() => searchManual(query.value))
 
 const countText = computed(() => {
   const { querying, sections, total, hitLines } = result.value
-  if (!querying) return `共 ${total} 个页面`
+  if (!querying) return `共 ${total} 个章节`
   return `匹配到 ${sections.length} / ${total} 个页面，${hitLines} 条内容`
 })
 function downloadManual(): void {

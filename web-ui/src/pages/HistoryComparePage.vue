@@ -29,6 +29,7 @@ import {
 } from '../utils/historyCompare'
 import { formatChinaTimestamp } from '../utils/time'
 import AppTopbar from '../components/AppTopbar.vue'
+import ResultDisclaimer from '../components/ResultDisclaimer.vue'
 
 const CHART_WIDTH = 820
 const CHART_HEIGHT = 240
@@ -319,6 +320,7 @@ onMounted(async () => {
           </article>
         </div>
       </section>
+      <ResultDisclaimer />
     </main>
   </div>
 </template>

@@ -43,6 +43,13 @@ export interface ManualSearchResult {
   hitLines: number
 }
 
+/** pageGuides.json 顶层的全局免责声明，手册页、TXT 下载与 docs/user-manual.md 共用。 */
+export interface ManualDisclaimerEntry {
+  title: string
+  summary: string
+  items: string[]
+}
+
 /** pageGuides.json 里一条说明的原始形态（只取手册页用得到的中文字段）。 */
 export interface PageGuideEntry {
   key: string

@@ -93,4 +93,13 @@ describe('App navigation', () => {
 
     expect(wrapper.text()).toContain('全市场策略池')
   })
+
+  it('shows the global research disclaimer on every page', async () => {
+    const wrapper = mount(App)
+    await flushPromises()
+
+    const footer = wrapper.get('[data-testid="app-disclaimer"]')
+    expect(footer.text()).toContain('不构成投资建议')
+    expect(footer.get('a[href="/user-manual"]').text()).toContain('免责声明')
+  })
 })

@@ -4,6 +4,7 @@
 
 import guidesData from '../data/pageGuides.json'
 import type {
+  ManualDisclaimerEntry,
   ManualGroup,
   ManualLine,
   ManualSection,
@@ -13,7 +14,12 @@ import type {
   PageGuideEntry,
 } from '../types'
 
-const guides = (guidesData as unknown as { guides: PageGuideEntry[] }).guides
+const data = guidesData as unknown as {
+  guides: PageGuideEntry[]
+  disclaimer?: ManualDisclaimerEntry
+}
+const guides = data.guides
+const disclaimer = data.disclaimer
 
 interface GroupSpec {
   label: string
@@ -47,9 +53,13 @@ export function renderManualText(): string {
     if (next.length) groups.push(['下一步', ...next].join('\n'))
     return [`${index + 1}. ${guide.title}（${guide.path}）`, guide.summary, ...groups].join('\n\n')
   })
+  const disclaimerText = disclaimer
+    ? [disclaimer.title, disclaimer.summary, ...disclaimer.items.map((item) => `- ${item}`)].join('\n\n')
+    : null
   return [
     'AQuest 平台使用手册（详尽版）',
     '可把本文件上传给 AI，附上页面名称和你想完成的操作，按手册查询步骤和结果口径。',
+    ...(disclaimerText ? [disclaimerText] : []),
     ...sections,
     '',
   ].join('\n\n')
@@ -110,11 +120,44 @@ export function manualAnchor(key: string): string {
   return `manual-${key}`
 }
 
+function disclaimerSection(terms: string[], querying: boolean): ManualSection | null {
+  if (!disclaimer) return null
+  const titleHit = querying && matches(disclaimer.title, terms)
+  const summaryHit = querying && matches(disclaimer.summary, terms)
+  const keepWhole = !querying || titleHit || summaryHit
+  const matched = disclaimer.items.filter((item) => matches(item, terms))
+  const kept = keepWhole ? disclaimer.items : matched
+  if (querying && !titleHit && !summaryHit && !kept.length) return null
+  const hits = (titleHit ? 1 : 0) + (summaryHit ? 1 : 0) + matched.length
+  return {
+    key: 'disclaimer',
+    path: '/user-manual',
+    title: disclaimer.title,
+    titleSegments: highlightSegments(disclaimer.title, terms),
+    summarySegments: highlightSegments(disclaimer.summary, terms),
+    groups: kept.length
+      ? [{
+          label: '重要提示',
+          ordered: false,
+          tone: 'limits',
+          lines: kept.map((text) => ({ text, segments: highlightSegments(text, terms) })),
+        }]
+      : [],
+    hits,
+    next: [],
+  }
+}
+
 export function searchManual(query: string): ManualSearchResult {
   const terms = parseQuery(query)
   const querying = terms.length > 0
   const sections: ManualSection[] = []
   let hitLines = 0
+  const statement = disclaimerSection(terms, querying)
+  if (statement) {
+    sections.push(statement)
+    hitLines += statement.hits
+  }
 
   for (const guide of guides) {
     const titleHit = querying && matches(guide.title, terms)
@@ -151,5 +194,5 @@ export function searchManual(query: string): ManualSearchResult {
     })
   }
 
-  return { querying, sections, total: guides.length, hitLines }
+  return { querying, sections, total: guides.length + (disclaimer ? 1 : 0), hitLines }
 }
