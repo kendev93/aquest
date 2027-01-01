@@ -81,18 +81,25 @@ function apiMessage(error: unknown): string {
   return describeError(error, { fallback: '候选库请求失败，请稍后重试。' })
 }
 
+let listVersion = 0
+let previewVersion = 0
+
 async function load(): Promise<void> {
+  const version = ++listVersion
   loading.value = true
   try {
-    items.value = await fetchCandidates(filter.value || undefined)
+    const completed = await fetchCandidates(filter.value || undefined)
+    if (version === listVersion) items.value = completed
   } catch (error) {
-    showMessage(apiMessage(error), true)
+    if (version === listVersion) showMessage(apiMessage(error), true)
   } finally {
-    loading.value = false
+    if (version === listVersion) loading.value = false
   }
 }
 
 async function applyFilter(key: '' | CandidateStatus): Promise<void> {
+  previewVersion += 1
+  previewLoading.value = false
   filter.value = key
   expandedId.value = ''
   preview.value = null
@@ -152,6 +159,8 @@ async function remove(item: CandidateLibraryItem): Promise<void> {
 
 /** 展开发布区时先把"将要写什么"取回来——确认是看见了才确认，不是点了就算。 */
 async function openPublish(item: CandidateLibraryItem): Promise<void> {
+  const version = ++previewVersion
+  previewLoading.value = false
   if (expandedId.value === item.candidate_id) {
     expandedId.value = ''
     preview.value = null
@@ -165,13 +174,15 @@ async function openPublish(item: CandidateLibraryItem): Promise<void> {
   preview.value = null
   previewLoading.value = true
   try {
-    preview.value = await fetchPublishPreview(item.candidate_id)
+    const completed = await fetchPublishPreview(item.candidate_id)
+    if (version !== previewVersion || expandedId.value !== item.candidate_id) return
+    preview.value = completed
     // 缺离场规则时给个常见的起点，但必须让人看见并可以改——不是替他决定。
     if (previewNeedsExit(preview.value)) stopLossPct.value = 10
   } catch (error) {
-    showMessage(apiMessage(error), true)
+    if (version === previewVersion) showMessage(apiMessage(error), true)
   } finally {
-    previewLoading.value = false
+    if (version === previewVersion) previewLoading.value = false
   }
 }
 
