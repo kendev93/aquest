@@ -145,7 +145,7 @@ export interface FactorAttributionReport {
 
 export interface FactorAttributionJobState {
   job_id: string
-  status: 'queued' | 'running' | 'completed' | 'failed'
+  status: JobStatus
   progress: number
   error: string | null
   result: FactorAttributionReport | null

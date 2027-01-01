@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import PageIntro from '../components/PageIntro.vue'
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onActivated, onDeactivated, onMounted, onUnmounted, reactive, ref, shallowRef } from 'vue'
 
 import {
   createFactorAttribution,
@@ -59,7 +59,7 @@ const errors = ref<Record<string, string>>({})
 const message = ref('')
 const loading = ref(false)
 const job = ref<FactorAttributionJobState | null>(null)
-const report = ref<FactorAttributionReport | null>(null)
+const report = shallowRef<FactorAttributionReport | null>(null)
 const history = ref<BacktestHistorySummary[]>([])
 const historyLoading = ref(false)
 
@@ -71,7 +71,16 @@ const rankableValues = computed<ValueDefinition[]>(() => (
 const technicalValues = computed<ValueDefinition[]>(() => (
   rankableValues.value.filter((value) => value.id.startsWith('technical.'))
 ))
-const canSubmit = computed(() => !loading.value && metadata.value !== null)
+const lifetime = new AbortController()
+const pageActive = ref(true)
+const historyBusy = ref(false)
+const restoringTask = ref(true)
+const historyError = ref('')
+onActivated(() => { pageActive.value = true })
+onDeactivated(() => { pageActive.value = false })
+onUnmounted(() => { lifetime.abort() })
+
+const canSubmit = computed(() => !loading.value && !historyBusy.value && !restoringTask.value && metadata.value !== null)
 const strongest = computed<AttributionFactor | null>(() => report.value?.factors[0] ?? null)
 
 function sourceLabel(item: BacktestHistorySummary): string {
@@ -126,13 +135,15 @@ function apiMessage(error: unknown): string {
 }
 
 async function submit(): Promise<void> {
+  if (!canSubmit.value) return
   errors.value = validate()
   message.value = ''
   if (Object.values(errors.value).some(Boolean)) return
   loading.value = true
-  report.value = null
   try {
     const created = await createFactorAttribution(buildPayload())
+    if (lifetime.signal.aborted) return
+    report.value = null
     job.value = { job_id: created.job_id, status: 'queued', progress: 0, error: null, result: null }
     await poll(created.job_id)
   } catch (error) {
@@ -152,18 +163,21 @@ async function poll(jobId: string): Promise<void> {
         return current
       },
       {
-        intervalMs: 220,
+        intervalMs: 1000,
+        signal: lifetime.signal,
+        shouldContinue: () => pageActive.value,
         timeoutMs: INTERACTIVE_JOB_TIMEOUT_MS,
         until: (current) => {
           if (current.status === 'failed') {
             message.value = current.error ?? '因子归因任务失败，请检查配置和服务状态后重试。'
             return true
           }
-          return current.status === 'completed'
+          return current.status === 'completed' || current.status === 'cancelled'
         },
       },
     )
   } catch (error) {
+    if (lifetime.signal.aborted) return
     if (error instanceof PollTimeoutError) {
       message.value = '因子归因已等待超过 15 分钟，页面停止等待；任务仍在后台运行，稍后可刷新查看结果。'
       return
@@ -171,7 +185,9 @@ async function poll(jobId: string): Promise<void> {
     throw error
   }
   if (state.status === 'completed') {
-    report.value = await getFactorAttributionResults(jobId)
+    const completed = await getFactorAttributionResults(jobId)
+    if (lifetime.signal.aborted) return
+    report.value = completed
     message.value = report.value.reason
       ?? `因子归因完成：${report.value.value_count} 个指标，其中 ${report.value.significant_count} 个通过多重检验校正。`
     await loadHistory()
@@ -197,11 +213,13 @@ async function loadSources(): Promise<void> {
 }
 
 async function loadHistory(): Promise<void> {
+  if (historyLoading.value) return
   historyLoading.value = true
+  historyError.value = ''
   try {
     history.value = await fetchFactorAttributionHistory()
   } catch (error) {
-    message.value = apiMessage(error)
+    historyError.value = apiMessage(error)
   } finally {
     historyLoading.value = false
   }
@@ -237,23 +255,33 @@ function applyStoredRequest(raw: unknown): void {
 }
 
 async function loadHistoryDetail(historyId: string): Promise<void> {
+  if (loading.value || restoringTask.value || historyBusy.value) return
+  historyBusy.value = true
   try {
     const loaded = await getFactorAttributionHistory(historyId)
+    if (lifetime.signal.aborted) return
     report.value = loaded.result
+    job.value = null
     applyStoredRequest(loaded.request)
     message.value = `已还原历史因子归因 ${historyId} 的输入配置，请确认后重新运行。`
   } catch (error) {
     message.value = apiMessage(error)
+  } finally {
+    historyBusy.value = false
   }
 }
 
 async function removeHistory(historyId: string): Promise<void> {
+  if (loading.value || restoringTask.value || historyBusy.value) return
+  historyBusy.value = true
   try {
-    await deleteFactorAttributionHistory(historyId)
+    const response = await deleteFactorAttributionHistory(historyId)
     await loadHistory()
-    message.value = '历史因子归因已删除。'
+    message.value = response.deleted ? '历史因子归因已删除。' : '该历史已不存在。'
   } catch (error) {
     message.value = apiMessage(error)
+  } finally {
+    historyBusy.value = false
   }
 }
 
@@ -302,12 +330,12 @@ function downloadResult(): void {
 }
 
 onMounted(async () => {
+  void loadSources()
+  void loadHistory()
+  void resumeActive().finally(() => { restoringTask.value = false })
   try {
     metadata.value = await fetchMetadata()
     selectAllTechnical()
-    await loadSources()
-    await loadHistory()
-    await resumeActive()
   } catch (error) {
     message.value = apiMessage(error)
   }
@@ -498,9 +526,11 @@ onMounted(async () => {
 
       <p v-if="strongest" class="scope-helper">区分最强的一条是 {{ strongest.display_name }}：{{ verdictText(strongest) }}。</p>
 
+      <p v-if="historyError" class="field-error">{{ historyError }}</p>
       <BacktestHistoryPanel
         :items="history"
         :loading="historyLoading"
+        :actions-disabled="loading || restoringTask || historyBusy"
         testid="attribution-history"
         title="历史因子归因"
         empty-text="暂无历史因子归因。"
