@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import PageIntro from '../components/PageIntro.vue'
-import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { computed, onActivated, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 
 import {
   compareHistory,
@@ -157,15 +157,27 @@ function apiMessage(error: unknown): string {
   return describeError(error, { fallback: '读取历史记录失败，请检查本地 PostgreSQL 数据后重试。' })
 }
 
-onMounted(async () => {
+async function loadLinkedHistory(): Promise<void> {
   const params = new URLSearchParams(window.location.search)
   const ids = (params.get('ids') ?? '')
     .split(',')
     .map((value) => value.trim())
     .filter(Boolean)
-  if (ids.length) selected.value = [...new Set(ids)].slice(0, maxItems.value)
+  if (ids.length) {
+    compareVersion += 1
+    loading.value = false
+    report.value = null
+    selected.value = [...new Set(ids)].slice(0, maxItems.value)
+  }
   await loadCandidates()
   if (selected.value.length >= 2) await run()
+}
+
+let activated = false
+onMounted(loadLinkedHistory)
+onActivated(() => {
+  if (activated) void loadLinkedHistory()
+  activated = true
 })
 </script>
 

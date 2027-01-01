@@ -972,6 +972,7 @@ function instrumentLabel(type: LocalInstrument['instrument_type']): string {
         <section class="panel market-chart-panel" data-testid="market-chart-panel">
           <div class="panel-heading"><div><span class="section-kicker">03 / CHART</span><h2>{{ selectedTitle }}</h2></div><span v-if="chart" class="required-hint">{{ chart.data_start }} → {{ chart.data_end }}</span></div>
           <template v-if="selected">
+            <a class="table-link" :href="`/instrument-lab?market=${selected.market}&code=${encodeURIComponent(selected.code)}`">在标的检验台打开</a>
             <div class="chart-toolbar">
               <div class="period-switch" role="group" aria-label="K线周期"><button v-for="item in [{ key: 'daily', label: '日线' }, { key: 'monthly', label: '月线' }, { key: 'yearly', label: '年线' }]" :key="item.key" :class="{ active: period === item.key }" :data-testid="`chart-period-${item.key}`" type="button" @click="setPeriod(item.key as MarketChartPeriod)">{{ item.label }}</button></div>
               <div class="chart-date-range"><label for="market-chart-start">开始</label><input id="market-chart-start" v-model="form.startDate" data-testid="market-chart-start" type="date"><label for="market-chart-end">结束</label><input id="market-chart-end" v-model="form.endDate" data-testid="market-chart-end" type="date"><button class="secondary-button" data-testid="market-chart-refresh" type="button" :disabled="chartLoading" @click="loadChart()">刷新</button></div>

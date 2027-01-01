@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import PageIntro from '../components/PageIntro.vue'
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onActivated, onMounted, ref, watch } from 'vue'
 
 import { fetchMetadata } from '../api/formulaScreen'
 import { describeError } from '../api/client'
@@ -339,15 +339,29 @@ onMounted(async () => {
   } catch (error) {
     message.value = apiMessage(error)
   }
+  await loadLibrary()
+})
+
+async function loadLinkedInstrument(): Promise<void> {
   const params = new URLSearchParams(window.location.search)
   const code = params.get('code')
   const market = params.get('market')
-  if (code) keyword.value = code
-  await Promise.all([searchInstruments(), loadLibrary()])
-  if (code) {
-    const hit = instruments.value.find((item) => item.code === code && (!market || item.market === market))
-    if (hit) await pickInstrument(hit)
+  if (!code) {
+    if (!selected.value && !instruments.value.length) await searchInstruments()
+    return
   }
+  if (selected.value?.code === code && (!market || selected.value.market === market)) return
+  keyword.value = code
+  await searchInstruments()
+  const hit = instruments.value.find((item) => item.code === code && (!market || item.market === market))
+  if (hit && keyword.value.trim() === code) await pickInstrument(hit)
+}
+
+let activated = false
+onMounted(loadLinkedInstrument)
+onActivated(() => {
+  if (activated) void loadLinkedInstrument()
+  activated = true
 })
 </script>
 

@@ -47,11 +47,8 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { path: '/individual-research', label: '个股研究' },
   { path: '/strategy-pool', label: '全市场策略池' },
   { path: '/strategy-fitness', label: '策略适配性' },
-  { path: '/swing-research', label: '波段研究' },
   { path: '/strategy-tracking', label: '策略追踪' },
   { path: '/factor-test', label: '因子检验' },
-  { path: '/history-compare', label: '历史对比' },
-  { path: '/instrument-lab', label: '标的检验台' },
   { path: '/candidate-library', label: '候选库' },
   { path: '/factor-attribution', label: '因子归因' },
   { path: '/settings', label: '设置' },
@@ -135,7 +132,8 @@ export const currentRouteKey = computed(() =>
  * 「全市场策略池」而不是什么都不亮。
  */
 export function activeNavPath(pathname: string): string | undefined {
-  if (pathname === '/') return HOME_PATH
+  if (pathname === '/' || pathname === '/instrument-lab') return HOME_PATH
+  if (pathname === '/swing-research') return '/condition-research'
   const matched = NAV_ITEMS.filter(
     (item) => pathname === item.path || pathname.startsWith(`${item.path}/`),
   )

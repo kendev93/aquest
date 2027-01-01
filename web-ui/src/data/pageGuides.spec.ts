@@ -91,11 +91,11 @@ describe('pageGuides', () => {
     }
   })
 
-  it('导航项收录了每个功能页，页面统一交给 AppTopbar 渲染', () => {
+  it('上下文工具移出一级导航，页面统一交给 AppTopbar 渲染', () => {
+    const contextualTools = new Set(['/swing-research', '/instrument-lab', '/history-compare'])
     for (const guide of guides.guides) {
-      expect(routerLiteralSource, `导航缺少 ${guide.path}`).toContain(
-        `{ path: '${guide.path}', label:`,
-      )
+      const navEntry = `{ path: '${guide.path}', label:`
+      expect(routerLiteralSource.includes(navEntry), guide.path).toBe(!contextualTools.has(guide.path))
     }
     // 以前每个页面都手抄一遍 16 项导航，加页面要全改；现在只认这一个组件。
     for (const file of pageFiles()) {

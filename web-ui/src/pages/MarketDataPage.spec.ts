@@ -65,6 +65,9 @@ describe('MarketDataPage', () => {
 
     expect(wrapper.get('[data-testid="market-chart-summary"]').text()).toContain('280 根')
 
+    expect(wrapper.get('a[href^="/instrument-lab"]').attributes('href'))
+      .toBe('/instrument-lab?market=SZ&code=000001')
+
     // 迟到的旧响应必须被丢弃，而不是把图表改回上一只票。
     releaseStale?.(shChart)
     await flushPromises()

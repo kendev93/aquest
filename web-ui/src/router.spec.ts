@@ -16,6 +16,9 @@ import PortfolioBacktestPage from './pages/PortfolioBacktestPage.vue'
 import StrategyDiscoveryPage from './pages/StrategyDiscoveryPage.vue'
 import StrategyPoolDetailPage from './pages/StrategyPoolDetailPage.vue'
 import StrategyPoolPage from './pages/StrategyPoolPage.vue'
+import HistoryComparePage from './pages/HistoryComparePage.vue'
+import InstrumentLabPage from './pages/InstrumentLabPage.vue'
+import SwingResearchPage from './pages/SwingResearchPage.vue'
 import UserManualPage from './pages/UserManualPage.vue'
 
 describe('router', () => {
@@ -33,6 +36,20 @@ describe('router', () => {
     for (const [path, page] of expected) {
       currentPath.value = path
       expect(currentRoute.value.component, `${path} 路由不对`).toBe(page)
+    }
+  })
+
+  it('keeps contextual tools routable outside the main navigation', () => {
+    const tools = [
+      ['/swing-research', SwingResearchPage, '/condition-research'],
+      ['/instrument-lab', InstrumentLabPage, '/market-data'],
+      ['/history-compare', HistoryComparePage, undefined],
+    ] as const
+    for (const [path, page, parentNav] of tools) {
+      currentPath.value = path
+      expect(currentRoute.value.component).toBe(page)
+      expect(NAV_ITEMS.some((item) => item.path === path)).toBe(false)
+      expect(activeNavPath(path)).toBe(parentNav)
     }
   })
 

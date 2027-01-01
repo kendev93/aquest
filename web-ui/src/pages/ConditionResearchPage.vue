@@ -362,6 +362,7 @@ onActivated(() => {
       >
         <strong>逐股独立 · 不做组合</strong>
         <small>基础规则固定，候选条件按时间留出验证</small>
+        <a class="table-link" href="/swing-research">波段研究</a>
       </PageIntro>
 
       <div v-if="message" class="notice" :class="{ error: message.includes('失败') || message.includes('错误') }" role="alert" data-testid="condition-research-message">
