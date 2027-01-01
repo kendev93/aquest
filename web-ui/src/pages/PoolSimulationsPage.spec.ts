@@ -410,6 +410,8 @@ it('shows the detail return curve with range shortcuts and buy/sell markers', as
     all_trades: [
       { date: '2026-06-30', signal_date: '2026-06-27', symbol: 'SH600000', direction: 'BUY', price: 10, size: 100, reason: '成立建仓' },
       { date: '2026-11-27', signal_date: '2026-11-26', symbol: 'SH600000', direction: 'SELL', price: 11, size: 100, reason: '卖出条件', pnl: 90 },
+      { date: '2026-06-30', signal_date: '2026-11-26', symbol: 'SH600000', direction: 'SELL', price: 9, size: 100, reason: '减仓', pnl: -20 },
+      { date: '2026-06-30', signal_date: '2026-11-26', symbol: 'SZ000001', direction: 'SELL', price: 9, size: 100, reason: '卖出条件', pnl: -30 },
     ],
   }
   const api = vi.fn(async (url: string) => {
@@ -431,7 +433,14 @@ it('shows the detail return curve with range shortcuts and buy/sell markers', as
     expect(wrapper.text()).toContain('较上日 -0.30%')
     await wrapper.get('.simulation-name').trigger('click')
     await flushPromises()
-    expect(wrapper.text()).toContain('2026-06-30 → 2026-11-27 · 3 个交易日 · 2 笔交易')
+    const pnl = wrapper.get('[data-testid="simulation-pnl-by-symbol"]')
+    expect(pnl.findAll('tbody tr').map(row => row.findAll('td').map(cell => cell.text()))).toEqual([
+      ['SH600000', '2', '90.00', '-20.00', '70.00'],
+      ['SZ000001', '1', '0.00', '-30.00', '-30.00'],
+    ])
+    await pnl.get('button').trigger('click')
+    expect(pnl.get('tbody tr').text()).toContain('SZ000001')
+    expect(wrapper.text()).toContain('2026-06-30 → 2026-11-27 · 3 个交易日 · 4 笔交易')
     expect(wrapper.findAll('.segmented-tabs button').map(button => button.text()))
       .toEqual(['近 1 月', '近 3 月', '近半年', '近 1 年', '今年以来', '成立以来'])
     expect(wrapper.text()).toContain('沪深300ETF 510300 · 前复权')
