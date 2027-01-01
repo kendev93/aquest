@@ -33,6 +33,13 @@ export async function getFactorAttribution(jobId: string): Promise<FactorAttribu
   return response.data
 }
 
+export async function cancelFactorAttribution(jobId: string): Promise<{ cancelled: boolean }> {
+  const response = await request<{ data: { cancelled: boolean } }>(
+    `${API_BASE}/${encodeURIComponent(jobId)}/cancel`, { method: 'POST' },
+  )
+  return response.data
+}
+
 export async function getFactorAttributionResults(
   jobId: string,
 ): Promise<FactorAttributionReport> {

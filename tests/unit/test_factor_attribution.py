@@ -108,6 +108,18 @@ def test_rejected_and_unusable_rows_are_skipped() -> None:
     assert sample.unparsable == 1
 
 
+def test_mixed_market_case_pairs_and_missing_signal_is_not_guessed() -> None:
+    buy = _buy(market="sh")
+    paired = pair_round_trips([buy, _sell()])
+    assert paired.total == 1
+    assert paired.trips[0].market == "SH"
+
+    for signal_date in ("", "2024-02-01"):
+        unsupported = pair_round_trips([{**buy, "signal_date": signal_date}, _sell()])
+        assert unsupported.total == 0
+        assert unsupported.unparsable == 1
+
+
 def test_a_breakeven_trade_counts_as_a_loss() -> None:
     sample = pair_round_trips([_buy(offset=10), _sell(offset=20, pnl=0.0)])
     assert sample.total == 1

@@ -146,6 +146,8 @@ export interface FactorAttributionReport {
 export interface FactorAttributionJobState {
   job_id: string
   status: JobStatus
+  phase?: string | null
+  cancel_requested?: boolean
   progress: number
   error: string | null
   result: FactorAttributionReport | null

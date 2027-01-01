@@ -18,6 +18,7 @@ router, _submit_research = build_research_router(
     history_type="factor_attribution",
     service_attr="factor_attribution_service",
     source_types=TRADABLE_TYPES,
+    allow_cancel=True,
 )
 
 

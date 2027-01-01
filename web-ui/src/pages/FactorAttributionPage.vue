@@ -3,6 +3,7 @@ import PageIntro from '../components/PageIntro.vue'
 import { computed, onActivated, onDeactivated, onMounted, onUnmounted, reactive, ref, shallowRef } from 'vue'
 
 import {
+  cancelFactorAttribution,
   createFactorAttribution,
   deleteFactorAttributionHistory,
   fetchAttributionSources,
@@ -13,7 +14,7 @@ import {
 } from '../api/factorAttribution'
 import { fetchMetadata } from '../api/formulaScreen'
 import { adoptActiveJob, useActiveJobResume } from '../composables/useActiveJobResume'
-import { describeError } from '../api/client'
+import { ApiError, describeError } from '../api/client'
 import { savePortfolioBacktestHandoff } from '../utils/portfolioBacktestHandoff'
 import BacktestHistoryPanel from '../components/BacktestHistoryPanel.vue'
 import TermHint from '../components/TermHint.vue'
@@ -76,16 +77,22 @@ const pageActive = ref(true)
 const historyBusy = ref(false)
 const restoringTask = ref(true)
 const historyError = ref('')
+const trackingLost = ref(false)
+const significantOnly = ref(false)
+const visibleFactors = computed(() => (report.value?.factors ?? []).filter((factor) => !significantOnly.value || factor.significant))
 onActivated(() => { pageActive.value = true })
 onDeactivated(() => { pageActive.value = false })
 onUnmounted(() => { lifetime.abort() })
 
-const canSubmit = computed(() => !loading.value && !historyBusy.value && !restoringTask.value && metadata.value !== null)
+const canSubmit = computed(() => !loading.value && !historyBusy.value && !restoringTask.value && !trackingLost.value && metadata.value !== null)
 const strongest = computed<AttributionFactor | null>(() => report.value?.factors[0] ?? null)
 
 function sourceLabel(item: BacktestHistorySummary): string {
   const when = typeof item.finished_at === 'string' ? formatChinaTimestamp(item.finished_at) : '—'
-  return `${item.backtest_type} · ${when} · ${item.history_id.slice(0, 8)}`
+  const label = ({ portfolio: '组合回测', single_stock: '单股回测', condition_research: '买卖条件研究' } as Record<string, string>)[item.backtest_type] ?? item.backtest_type
+  const detail = [item.summary?.name ?? item.summary?.code, item.summary?.start_date, item.summary?.end_date]
+    .filter((value): value is string => typeof value === 'string' && !!value)
+  return [label, ...detail, when, item.history_id.slice(0, 8)].join(' · ')
 }
 
 function toggleValue(valueId: string): void {
@@ -154,6 +161,7 @@ async function submit(): Promise<void> {
 }
 
 async function poll(jobId: string): Promise<void> {
+  trackingLost.value = false
   let state: FactorAttributionJobState
   try {
     state = await pollUntil(
@@ -172,14 +180,16 @@ async function poll(jobId: string): Promise<void> {
             message.value = current.error ?? '因子归因任务失败，请检查配置和服务状态后重试。'
             return true
           }
+          if (current.status === 'cancelled') message.value = '因子归因已取消。'
           return current.status === 'completed' || current.status === 'cancelled'
         },
       },
     )
   } catch (error) {
     if (lifetime.signal.aborted) return
+    trackingLost.value = !(error instanceof ApiError && error.status === 404)
     if (error instanceof PollTimeoutError) {
-      message.value = '因子归因已等待超过 15 分钟，页面停止等待；任务仍在后台运行，稍后可刷新查看结果。'
+      message.value = '因子归因已等待超过 15 分钟，页面停止等待；任务仍在后台运行，可重新连接任务或在完成后查看历史。'
       return
     }
     throw error
@@ -187,6 +197,7 @@ async function poll(jobId: string): Promise<void> {
   if (state.status === 'completed') {
     const completed = await getFactorAttributionResults(jobId)
     if (lifetime.signal.aborted) return
+    significantOnly.value = false
     report.value = completed
     message.value = report.value.reason
       ?? `因子归因完成：${report.value.value_count} 个指标，其中 ${report.value.significant_count} 个通过多重检验校正。`
@@ -203,6 +214,33 @@ const { resumeActiveJob: resumeActive } = useActiveJobResume({
   }],
   reportError: (error) => { message.value = apiMessage(error) },
 })
+
+async function reconnect(): Promise<void> {
+  if (!job.value || loading.value) return
+  loading.value = true
+  try {
+    await poll(job.value.job_id)
+  } catch (error) {
+    if (!lifetime.signal.aborted) message.value = apiMessage(error)
+  } finally {
+    loading.value = false
+  }
+}
+
+async function cancel(): Promise<void> {
+  const current = job.value
+  if (!current || current.cancel_requested || current.phase === 'saving'
+    || !['queued', 'running'].includes(current.status)) return
+  try {
+    const response = await cancelFactorAttribution(current.job_id)
+    if (response.cancelled && job.value?.job_id === current.job_id
+      && ['queued', 'running'].includes(job.value.status)) {
+      job.value = { ...job.value, cancel_requested: true }
+    }
+  } catch (error) {
+    if (!lifetime.signal.aborted) message.value = apiMessage(error)
+  }
+}
 
 async function loadSources(): Promise<void> {
   try {
@@ -260,6 +298,8 @@ async function loadHistoryDetail(historyId: string): Promise<void> {
   try {
     const loaded = await getFactorAttributionHistory(historyId)
     if (lifetime.signal.aborted) return
+    significantOnly.value = false
+    trackingLost.value = false
     report.value = loaded.result
     job.value = null
     applyStoredRequest(loaded.request)
@@ -467,6 +507,9 @@ onMounted(async () => {
               <li v-for="line in report.boundaries" :key="line">{{ line }}</li>
             </ul>
 
+            <p class="helper">来源记录 {{ report.source.history_id ?? '—' }} · {{ report.source.date_range.start ?? '—' }} → {{ report.source.date_range.end ?? '—' }}</p>
+            <label v-if="report.factors.length"><input v-model="significantOnly" type="checkbox"> 仅显示通过多重检验校正的因子</label>
+            <p v-if="significantOnly && !visibleFactors.length" class="inline-empty">没有通过校正的因子。</p>
             <div v-if="!report.factors.length" class="inline-empty">没有指标形成可用样本。</div>
             <div v-else class="table-wrap">
               <table>
@@ -487,7 +530,7 @@ onMounted(async () => {
                   </tr>
                 </thead>
                 <tbody>
-                  <tr v-for="factor in report.factors" :key="factor.value_id" :data-testid="`attribution-row-${factor.value_id}`">
+                  <tr v-for="factor in visibleFactors" :key="factor.value_id" :data-testid="`attribution-row-${factor.value_id}`">
                     <td class="attribution-name">
                       {{ factor.display_name }}
                       <span v-if="factor.significant" class="attribution-badge" data-testid="attribution-significant-badge">通过</span>
@@ -522,11 +565,13 @@ onMounted(async () => {
       <div v-if="loading && job" class="task-progress task-progress-panel" data-testid="attribution-progress">
         <div class="task-progress-heading"><span>因子归因进度</span><strong>{{ Math.round(job.progress * 100) }}%</strong></div>
         <div class="progress-track"><span :style="{ width: `${Math.round(job.progress * 100)}%` }"></span></div>
+        <button class="text-button" type="button" :disabled="job.cancel_requested || job.phase === 'saving'" @click="cancel">{{ job.cancel_requested ? '取消中…' : '取消归因' }}</button>
       </div>
 
       <p v-if="strongest" class="scope-helper">区分最强的一条是 {{ strongest.display_name }}：{{ verdictText(strongest) }}。</p>
 
       <p v-if="historyError" class="field-error">{{ historyError }}</p>
+      <button v-if="trackingLost && !loading" class="text-button" type="button" @click="reconnect">重新连接归因任务</button>
       <BacktestHistoryPanel
         :items="history"
         :loading="historyLoading"

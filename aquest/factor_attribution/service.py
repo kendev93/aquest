@@ -66,7 +66,7 @@ def _attribution_report_base(
         "block_size_trades": None,
         "alpha": resolved.alpha,
         "factors": [],
-        "notes": [],
+        "notes": _notes(sample, ()),
         "boundaries": list(BOUNDARIES),
         "reason": None,
     }
@@ -78,21 +78,27 @@ def _evaluate_attribution_factors(
     wins: np.ndarray,
     orders: Sequence[np.ndarray],
     resolved: FactorAttributionConfig,
+    progress: ProgressCallback = None,
 ) -> list[AttributionFactor]:
     """评估全部指标并做 FDR 校正与排序。"""
 
     catalog = default_indicator_catalog()
-    factors = [
-        evaluate_factor(
-            np.asarray(signal.values[:, index], dtype=float),
-            wins,
-            value_id=value_id,
-            display_name=display_name_for(value_id, catalog),
-            orders=orders,
-            min_group_trades=resolved.min_group_trades,
+    factors: list[AttributionFactor] = []
+    for index, value_id in enumerate(value_ids):
+        if progress is not None:
+            progress(75 + 24 * index // max(1, len(value_ids)), 100)
+        factors.append(
+            evaluate_factor(
+                np.asarray(signal.values[:, index], dtype=float),
+                wins,
+                value_id=value_id,
+                display_name=display_name_for(value_id, catalog),
+                orders=orders,
+                min_group_trades=resolved.min_group_trades,
+            )
         )
-        for index, value_id in enumerate(value_ids)
-    ]
+    if progress is not None:
+        progress(99, 100)
     factors = apply_fdr(factors, alpha=resolved.alpha)
     # Verdict first, then strength - and strength is the standardized
     # difference, never the raw p-value: with thirty indicators the smallest
@@ -152,6 +158,8 @@ class FactorAttributionService:
         record = self._store.read_backtest_history(resolved.source_history_id)
         if record is None:
             raise ValueError("找不到这条回测记录；每种类型只保留最近 20 条，更早的会被自动淘汰")
+        if str(record.get("backtest_type")) not in TRADABLE_TYPES:
+            raise ValueError("该记录类型不支持成交归因")
         trades = _extract_trades(record)
         sample = pair_round_trips(trades)
         value_ids = _resolve_value_ids(resolved)
@@ -170,8 +178,9 @@ class FactorAttributionService:
 
         def report_progress(current: int, total: int) -> None:
             if progress_callback is not None:
-                progress_callback(current, total)
+                progress_callback(5 + 70 * current // max(total, 1), 100)
 
+        report_progress(0, 1)
         refs = self._resolve_refs(sample.trips)
         signal = collect_signal_values(
             self._adapter,
@@ -199,17 +208,22 @@ class FactorAttributionService:
         )
         report["block_size_trades"] = block_trades
 
-        factors = _evaluate_attribution_factors(value_ids, signal, wins, orders, resolved)
+        factors = _evaluate_attribution_factors(
+            value_ids, signal, wins, orders, resolved, progress_callback
+        )
         return _finalize_attribution_report(
             report, sample, trips, signal, factors, resolved, signal_days
         )
 
     def _resolve_refs(self, trips: Sequence[RoundTrip]) -> list[StockRef]:
-        wanted = {(trip.market.lower(), trip.code) for trip in trips}
+        wanted = {(trip.market.upper(), trip.code) for trip in trips}
+        batch_reader = getattr(self._adapter, "stock_refs_by_keys", None)
+        if callable(batch_reader):
+            return list(batch_reader("", sorted(wanted)).values())
         return [
             ref
             for ref in self._adapter.list_stock_refs("", "all")
-            if (str(ref.market).lower(), ref.code) in wanted
+            if (str(ref.market).upper(), ref.code) in wanted
         ]
 
 
@@ -242,7 +256,7 @@ def _resolve_value_ids(config: FactorAttributionConfig) -> tuple[str, ...]:
                 "只支持 technical 公式中可排序的无量纲指标，"
                 "以及三个自定义公式里已核实的连续输出"
             )
-        return tuple(item for item in requested if item in available)
+        return tuple(dict.fromkeys(item for item in requested if item in available))
     ordered = tuple(
         f"technical.{name}" for name in technical.value_names if f"technical.{name}" in available
     )
@@ -334,6 +348,8 @@ def _notes(sample: TradeSample, missing_stocks: Sequence[str]) -> list[str]:
         notes.append(f"期末还有 {sample.open_positions} 笔未平仓，没有已实现收益，不计入胜负")
     if sample.orphan_sells:
         notes.append(f"{sample.orphan_sells} 笔卖出找不到对应的买入，已丢弃")
+    if sample.unparsable:
+        notes.append(f"{sample.unparsable} 条记录缺少有效成交信息或入场信号日，未计入")
     if sample.rejected:
         # Only counts trades the archived result already flagged as unfillable.
         # Do not guess a reason here: no engine in the codebase decides on limit

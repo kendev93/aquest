@@ -116,7 +116,6 @@ def collect_signal_values(
                     trips,
                     indices,
                     groups,
-                    len(value_ids),
                     values,
                     holding_days,
                 )
@@ -132,7 +131,6 @@ def _write_stock(
     trips: Sequence[RoundTrip],
     indices: Sequence[int],
     groups: dict[str, list[tuple[int, str]]],
-    column_count: int,
     values: np.ndarray,
     holding_days: np.ndarray,
 ) -> None:
@@ -140,24 +138,24 @@ def _write_stock(
 
     if len(group) == 0:
         return
-    computed = np.full((len(group), column_count), np.nan, dtype=float)
-    for formula_id, items in groups.items():
-        result = FORMULA_REGISTRY.formula(formula_id).calculate(group)
-        for column, name in items:
-            array = np.asarray(result.values.get(name), dtype=float)
-            if array.shape == (len(group),):
-                computed[:, column] = array
-
     stamps = pd.DatetimeIndex(pd.to_datetime(group["date"])).to_numpy()
     stock_trips = [trips[index] for index in indices]
     signal_positions = _positions(stamps, [trip.signal_date for trip in stock_trips])
     entry_positions = _positions(stamps, [trip.entry_date for trip in stock_trips])
     exit_positions = _positions(stamps, [trip.exit_date for trip in stock_trips])
 
+    valid_signal = signal_positions >= 0
+    if valid_signal.any():
+        target_rows = np.asarray(indices)[valid_signal]
+        source_rows = signal_positions[valid_signal]
+        for formula_id, items in groups.items():
+            result = FORMULA_REGISTRY.formula(formula_id).calculate(group)
+            for column, name in items:
+                array = np.asarray(result.values.get(name), dtype=float)
+                if array.shape == (len(group),):
+                    values[target_rows, column] = array[source_rows]
+
     for slot, index in enumerate(indices):
-        signal = int(signal_positions[slot])
-        if signal >= 0:
-            values[index, :] = computed[signal, :]
         entry = int(entry_positions[slot])
         exit_ = int(exit_positions[slot])
         if entry >= 0 and exit_ >= 0 and exit_ >= entry:

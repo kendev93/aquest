@@ -104,9 +104,14 @@ def pair_round_trips(trades: Iterable[Mapping[str, object]]) -> TradeSample:
             continue
         direction = str(trade.get("direction", "")).strip().upper()
         day = parse_iso_date(trade.get("date"))
-        market = str(trade.get("market", "")).strip()
+        market = str(trade.get("market", "")).strip().upper()
         code = str(trade.get("code", "")).strip()
-        if direction not in ("BUY", "SELL") or day is None or not code:
+        if (
+            direction not in ("BUY", "SELL")
+            or day is None
+            or market not in {"SH", "SZ"}
+            or not code
+        ):
             unparsable += 1
             continue
         grouped[f"{market}{code}"].append(((day, index), trade))
@@ -117,7 +122,7 @@ def pair_round_trips(trades: Iterable[Mapping[str, object]]) -> TradeSample:
     for key, items in grouped.items():
         items.sort(key=lambda item: item[0])
         pending: deque[tuple[date, Mapping[str, object]]] = deque()
-        market = str(items[0][1].get("market", "")).strip()
+        market = str(items[0][1].get("market", "")).strip().upper()
         code = str(items[0][1].get("code", "")).strip()
         name = str(items[0][1].get("name", "")).strip()
         for (day, _index), trade in items:
@@ -133,7 +138,10 @@ def pair_round_trips(trades: Iterable[Mapping[str, object]]) -> TradeSample:
             if pnl is None or cost_basis is None or cost_basis <= 0:
                 unparsable += 1
                 continue
-            signal = parse_iso_date(entry.get("signal_date")) or entry_day
+            signal = parse_iso_date(entry.get("signal_date"))
+            if signal is None or signal > entry_day:
+                unparsable += 1
+                continue
             trips.append(
                 RoundTrip(
                     key=key,
