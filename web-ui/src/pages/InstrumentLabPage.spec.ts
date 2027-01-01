@@ -193,7 +193,7 @@ describe('InstrumentLabPage', () => {
       code: '600000',
       bars: 240,
       performance: { total_return: 0.08, max_drawdown: 0.12 },
-      trades: [{ datetime: '2024-01-02 00:00:00', direction: 'buy', price: 10.2, size: 100, pnl: 0 }],
+      trades: [{ datetime: '2024-01-02 00:00:00', direction: 'BUY', price: 10.2, size: 100, pnl: 0 }],
       equity_curve: [],
     })
     window.history.replaceState({}, '', '/instrument-lab')

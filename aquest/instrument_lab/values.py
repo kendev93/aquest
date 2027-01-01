@@ -75,8 +75,7 @@ def build_instrument_values(
         percentile = (
             float(np.mean(raw[finite] <= last_value) * 100.0) if last_value is not None else None
         )
-        full_values = _series(raw)
-        thinned_values = full_values if not thinned else [full_values[i] for i in keep]
+        thinned_values = _series(raw if not thinned else raw[np.asarray(keep)])
         series.append(
             ValueTimeline(
                 value_id=value_id,
@@ -85,7 +84,13 @@ def build_instrument_values(
                 values=tuple(thinned_values),
                 last_value=last_value,
                 percentile=percentile,
-                note=None if last_value is not None else "该区间内没有有效取值",
+                note=(
+                    "该区间内没有有效取值"
+                    if last_value is None
+                    else None
+                    if finite[-1]
+                    else f"最近有效读数来自 {window_days[int(np.flatnonzero(finite)[-1])]}"
+                ),
             )
         )
     return InstrumentValues(

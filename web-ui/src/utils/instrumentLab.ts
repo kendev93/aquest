@@ -93,7 +93,7 @@ export function buildTradeMarkers(trades: readonly Record<string, unknown>[]): T
   const markers: TradeMarker[] = []
   for (const trade of trades) {
     const date = trade.datetime ?? trade.date
-    const direction = trade.direction
+    const direction = typeof trade.direction === 'string' ? trade.direction.toLowerCase() : ''
     if (typeof date !== 'string' || !date) continue
     const day = date.slice(0, 10)
     if (direction === 'buy' || direction === 'sell') {

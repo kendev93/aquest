@@ -364,6 +364,19 @@ def test_check_rejects_empty_window() -> None:
         )
 
 
+def test_check_does_not_use_returns_after_the_requested_end_date() -> None:
+    prepared = _prepared({"rsi14": _rising_half()})
+    condition = ScreenCondition(left_value="technical.rsi14", operator="gte", right_constant=0.5)
+    report = check_conditions(
+        prepared,
+        [_input(condition)],
+        horizon=5,
+        start_date=date(2024, 1, 11),
+        end_date=date(2024, 2, 9),
+    )
+    assert report.sample_days == 25
+
+
 def test_build_instrument_values_uses_requested_window() -> None:
     prepared = _prepared({"rsi14": _rising_half()})
     values = build_instrument_values(

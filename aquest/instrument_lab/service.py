@@ -114,8 +114,12 @@ class InstrumentLabService:
             raise ValueError("显著性门槛必须在 0 到 0.5 之间")
         inputs: list[ConditionCheckInput] = []
         feature_ids: list[str] = []
+        seen: set[object] = set()
         for payload in conditions:
             condition = condition_from_mapping(payload)
+            if condition in seen:
+                continue
+            seen.add(condition)
             inputs.append(
                 ConditionCheckInput(
                     key=condition_key(condition),

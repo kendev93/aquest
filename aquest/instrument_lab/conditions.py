@@ -92,7 +92,7 @@ def condition_key(condition: ScreenCondition) -> str:
             condition.left_value,
             str(condition.operator),
             condition.right_value or "",
-            "" if condition.right_constant is None else f"{condition.right_constant:g}",
+            "" if condition.right_constant is None else format(condition.right_constant, ".17g"),
         )
     )
 
@@ -381,7 +381,10 @@ def check_conditions(
     close = frame["close"].to_numpy(dtype=float)
     forward = _forward_returns(close, horizon)
     window_forward = forward[indices]
-    base_positions = np.flatnonzero(np.isfinite(window_forward))
+    # 入样的信号日和前瞻收益终点都必须落在检验窗口内。
+    base_positions = np.flatnonzero(
+        np.isfinite(window_forward) & (indices + horizon <= indices[-1])
+    )
     if len(base_positions) == 0:
         raise ValueError("区间内没有可用的前瞻收益，请延长日期范围")
     base_forward = window_forward[base_positions]
@@ -409,7 +412,7 @@ def check_conditions(
         for check in checks
     ]
     final = _finalize_checks(items, alpha)
-    notes: list[str] = []
+    notes = ["前瞻收益终点必须落在检验区间内，区间末尾缺少完整前瞻收益的交易日不计入样本。"]
     if not orders:
         notes.append(SHORT_SERIES_NOTE)
     if len(final) > 1:

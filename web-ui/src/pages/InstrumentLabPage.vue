@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import PageIntro from '../components/PageIntro.vue'
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 
 import { fetchMetadata } from '../api/formulaScreen'
 import { describeError } from '../api/client'
@@ -123,22 +123,46 @@ const backtestTrades = computed(() => {
   return Array.isArray(raw) ? (raw as Record<string, unknown>[]) : []
 })
 
+const tradePage = ref(1)
+const tradePages = computed(() => Math.max(1, Math.ceil(backtestTrades.value.length / 50)))
+const visibleTrades = computed(() => backtestTrades.value.slice((tradePage.value - 1) * 50, tradePage.value * 50))
+watch(backtestResult, () => { tradePage.value = 1 })
+
+const dateError = computed(() => {
+  const { mode, startDate, endDate } = dateRange.value
+  if (mode === 'custom' && (!startDate || !endDate)) return '请填写完整的开始和结束日期。'
+  if (mode === 'custom' && startDate > endDate) return '开始日期不能晚于结束日期。'
+  if (mode === 'recent5' && selected.value && !selected.value.data_end) return '该标的缺少最近完成日线日期。'
+  return ''
+})
+
+watch(dateRange, () => {
+  values.value = null
+  checkReport.value = null
+  backtestResult.value = null
+  candles.value = []
+  if (!dateError.value && selected.value) void loadChart()
+})
+
 function windowDates(): { start_date: string | null; end_date: string | null } {
   if (dateRange.value.mode === 'custom') {
     return { start_date: dateRange.value.startDate || null, end_date: dateRange.value.endDate || null }
   }
   if (dateRange.value.mode === 'recent5') {
-    const end = new Date()
-    const start = new Date()
-    start.setFullYear(start.getFullYear() - 5)
-    return { start_date: start.toISOString().slice(0, 10), end_date: end.toISOString().slice(0, 10) }
+    const end = selected.value?.data_end
+    if (!end) return { start_date: null, end_date: null }
+    const [year, month, day] = end.split('-').map(Number)
+    const targetYear = year - 5
+    const lastDay = new Date(Date.UTC(targetYear, month, 0)).getUTCDate()
+    const start = new Date(Date.UTC(targetYear, month - 1, Math.min(day, lastDay)))
+    return { start_date: start.toISOString().slice(0, 10), end_date: end }
   }
   return { start_date: null, end_date: null }
 }
 
 function currentScope() {
   const item = selected.value
-  if (!item) return null
+  if (!item || dateError.value) return null
   const { start_date, end_date } = windowDates()
   return { market: item.market, code: item.code, start_date, end_date }
 }
@@ -369,7 +393,8 @@ onMounted(async () => {
             </tbody>
           </table>
         </div>
-        <DateRangeSelector v-model="dateRange" prefix="lab" testid="lab-date-range" title="检验区间" helper="全历史看得更全，自定义区间只看一段。" />
+        <DateRangeSelector v-model="dateRange" default-mode="full" prefix="lab" testid="lab-date-range" title="检验区间" helper="最近五年以所选标的最后一根本地日线为终点。" />
+        <p v-if="dateError" class="field-error">{{ dateError }}</p>
       </section>
 
       <section v-if="selected" class="panel" data-testid="lab-chart">
@@ -389,7 +414,7 @@ onMounted(async () => {
       <section v-if="selected" class="panel" data-testid="lab-values">
         <div class="panel-heading">
           <div><span class="section-kicker">03 / READINGS</span><h2>指标读数</h2></div>
-          <button class="primary-button" type="button" :disabled="!pickedValues.length || readingValues" data-testid="lab-read-values" @click="readValues">
+          <button class="primary-button" type="button" :disabled="!!dateError || !pickedValues.length || readingValues" data-testid="lab-read-values" @click="readValues">
             <span v-if="readingValues" class="spinner" aria-hidden="true"></span>{{ readingValues ? '读取中…' : `看这 ${pickedValues.length} 个指标` }}
           </button>
         </div>
@@ -448,7 +473,7 @@ onMounted(async () => {
       <section v-if="selected" class="panel" data-testid="lab-backtest">
         <div class="panel-heading">
           <div><span class="section-kicker">04 / RULES</span><h2>把规则放到这只票上</h2></div>
-          <button class="primary-button" type="button" :disabled="runningBacktest" data-testid="lab-run-backtest" @click="runBacktest">
+          <button class="primary-button" type="button" :disabled="!!dateError || runningBacktest" data-testid="lab-run-backtest" @click="runBacktest">
             <span v-if="runningBacktest" class="spinner" aria-hidden="true"></span>{{ runningBacktest ? '回测中…' : '跑一遍' }}
           </button>
         </div>
@@ -470,15 +495,20 @@ onMounted(async () => {
               <caption class="sr-only">成交明细</caption>
               <thead><tr><th>日期</th><th>方向</th><th>价格</th><th>数量</th><th>盈亏</th></tr></thead>
               <tbody>
-                <tr v-for="(trade, index) in backtestTrades.slice(0, 50)" :key="`trade-${index}`">
-                  <td class="muted-code">{{ String(trade.datetime ?? '').slice(0, 10) }}</td>
-                  <td>{{ trade.direction === 'buy' ? '买入' : '卖出' }}</td>
+                <tr v-for="(trade, index) in visibleTrades" :key="`trade-${index}`">
+                  <td class="muted-code">{{ String(trade.datetime ?? trade.date ?? '').slice(0, 10) }}</td>
+                  <td>{{ String(trade.direction).toLowerCase() === 'buy' ? '买入' : String(trade.direction).toLowerCase() === 'sell' ? '卖出' : '—' }}</td>
                   <td class="code">{{ Number(trade.price ?? 0).toFixed(2) }}</td>
                   <td class="code">{{ trade.size }}</td>
                   <td class="code">{{ trade.pnl === 0 || trade.pnl ? Number(trade.pnl).toFixed(2) : '—' }}</td>
                 </tr>
               </tbody>
             </table>
+            <nav v-if="tradePages > 1" class="pagination" aria-label="标的成交分页">
+              <button type="button" :disabled="tradePage <= 1" @click="tradePage -= 1">上一页</button>
+              <span>{{ tradePage }} / {{ tradePages }}</span>
+              <button type="button" :disabled="tradePage >= tradePages" @click="tradePage += 1">下一页</button>
+            </nav>
           </div>
         </template>
       </section>
@@ -486,7 +516,7 @@ onMounted(async () => {
       <section v-if="selected" class="panel" data-testid="lab-conditions">
         <div class="panel-heading">
           <div><span class="section-kicker">05 / CONDITIONS</span><h2>已验证条件在这只票上还成立吗</h2></div>
-          <button class="primary-button" type="button" :disabled="!pickedConditions.length || checking" data-testid="lab-run-check" @click="runCheck">
+          <button class="primary-button" type="button" :disabled="!!dateError || !pickedConditions.length || checking" data-testid="lab-run-check" @click="runCheck">
             <span v-if="checking" class="spinner" aria-hidden="true"></span>{{ checking ? '检验中…' : `检验这 ${pickedConditions.length} 条` }}
           </button>
         </div>
