@@ -4,11 +4,13 @@ import { computed, onActivated, onDeactivated, ref, watch } from 'vue'
 import AppTopbar from '../components/AppTopbar.vue'
 import ResultDisclaimer from '../components/ResultDisclaimer.vue'
 import IndividualResearchBacktestDetail from '../components/IndividualResearchBacktestDetail.vue'
+import SimulationCompareDialog from '../components/SimulationCompareDialog.vue'
 import PageGuide from '../components/PageGuide.vue'
 import TermHint from '../components/TermHint.vue'
 import { createRequestClient, ApiError } from '../api/client'
 import { formatNumber, formatPercent, formatSignedPercent } from '../utils/format'
 import { extent } from '../utils/numeric'
+import { SIMULATION_COLORS, SIMULATION_COMPARE_LIMIT, SIMULATION_RANK_LABELS as rankLabels } from '../utils/simulationCompare'
 import type { IndividualResearchFullBacktest } from '../types'
 
 const endpoint = '/api/v1/strategy-pool/simulations'
@@ -84,12 +86,6 @@ type Simulation = {
   metrics?: SimulationMetrics
 }
 
-const rankLabels = {
-  default: '默认顺序（关注置顶）', win_rate: '全区间胜率', payoff_ratio: '全区间盈亏比',
-  annual_return: '全区间年化收益', sharpe: '全区间夏普', composite: '全区间综合',
-  postLaunchReturn: '上线后收益', benchmark: '同期买入持有', excess: '超额',
-  holdingReturn: '当前持仓收益', createdReturn: '创建至今收益',
-} as const
 const signalRanks = ['default', 'win_rate', 'payoff_ratio', 'annual_return', 'sharpe', 'composite'] as const
 type Rank = keyof typeof rankLabels
 function signalRank(value: string | null): Rank {
@@ -117,6 +113,9 @@ const busy = ref(false)
 const error = ref('')
 const items = ref<Simulation[]>([])
 const detail = ref<Simulation | null>(null)
+const selectedIds = ref<string[]>([])
+const compareOpen = ref(false)
+const compareHint = ref('')
 // 净值对比表：默认按累计收益从高到低；点列头在从高到低与从低到高之间切换。
 type SimulationSortColumn = 'total_return' | 'day_return' | 'max_drawdown'
 const sortColumn = ref<SimulationSortColumn>('total_return')
@@ -141,7 +140,7 @@ const dailyRows = computed(() => {
   const start = visibleDailyPage.value * dailyPageSize.value
   return dailyReturns.value.slice(start, start + dailyPageSize.value)
 })
-const colors = ['#34d399', '#60a5fa', '#fbbf24', '#f472b6', '#a78bfa', '#fb923c']
+const colors = SIMULATION_COLORS
 let interval: number | undefined
 let previousSearch = window.location.search
 let daysRequest = 0
@@ -174,7 +173,28 @@ async function refresh(): Promise<void> {
     const response = await request<{ data: Simulation[] }>(endpoint)
     if (token !== listRequest) return
     items.value = response.data
+    // 已删掉的模拟盘不再参与对比；选中的盘不足 2 个时关掉对比弹窗。
+    const known = new Set(response.data.map(item => item.id))
+    selectedIds.value = selectedIds.value.filter(id => known.has(id))
+    if (compareOpen.value && selectedIds.value.length < 2) compareOpen.value = false
   } catch (exc) { if (token === listRequest) showError(exc) }
+}
+
+/** 勾选 / 取消勾选参与对比的模拟盘；一次最多对比 6 个，与曲线配色一致。 */
+function toggleSelection(id: string, event: Event): void {
+  const index = selectedIds.value.indexOf(id)
+  if (index >= 0) {
+    selectedIds.value.splice(index, 1)
+    compareHint.value = ''
+    return
+  }
+  if (selectedIds.value.length >= SIMULATION_COMPARE_LIMIT) {
+    if (event.currentTarget instanceof HTMLInputElement) event.currentTarget.checked = false
+    compareHint.value = `一次最多对比 ${SIMULATION_COMPARE_LIMIT} 个模拟盘`
+    return
+  }
+  compareHint.value = ''
+  selectedIds.value.push(id)
 }
 
 async function select(id: string, pageOffset = 0): Promise<void> {
@@ -309,7 +329,10 @@ onActivated(() => {
     void refreshDetail()
   }, 30_000)
 })
-onDeactivated(() => window.clearInterval(interval))
+onDeactivated(() => {
+  window.clearInterval(interval)
+  compareOpen.value = false
+})
 
 /**
  * 读取模拟盘在某一列上的排序值。
@@ -625,7 +648,15 @@ const detailExtraBenchmarks = computed(() => {
       <section class="panel-card">
         <div class="simulation-section-heading">
           <h2>净值对比</h2>
-          <small>{{ items.length }} 个模拟盘</small>
+          <div class="simulation-compare-bar">
+            <small v-if="compareHint" role="status" data-testid="simulation-compare-hint">{{ compareHint }}</small>
+            <small v-else>{{ items.length }} 个模拟盘</small>
+            <button
+              class="button-secondary" type="button" data-testid="simulation-compare-open"
+              :disabled="selectedIds.length < 2" :title="`勾选 2–${SIMULATION_COMPARE_LIMIT} 个模拟盘后对比`"
+              @click="compareOpen = true"
+            >对比{{ selectedIds.length ? `这 ${selectedIds.length} 个` : '' }}</button>
+          </div>
         </div>
         <template v-if="chart">
           <div class="simulation-legend"><span v-for="line in chart.lines" :key="line.id" :style="{ color: line.color }">{{ line.name }}</span></div>
@@ -652,9 +683,10 @@ const detailExtraBenchmarks = computed(() => {
         <p v-else class="simulation-empty">{{ items.length ? '等待下一交易日行情与信号齐备后生成净值。' : '还没有模拟盘，创建后可在这里对比收益。' }}</p>
         <div v-if="items.length" class="table-wrap">
           <table data-testid="simulation-comparison-table">
-            <thead><tr><th>模拟盘</th><th>榜单</th><th>持仓</th><th><button class="simulation-sort" type="button" data-testid="simulation-sort-total-return" :title="sortHint('total_return', '累计收益')" @click="setSort('total_return')">累计收益{{ sortGlyph('total_return') }}</button></th><th><button class="simulation-sort" type="button" data-testid="simulation-sort-day-return" :title="sortHint('day_return', '最新交易日收益')" @click="setSort('day_return')">最新交易日收益{{ sortGlyph('day_return') }}</button></th><th>沪深300同期</th><th>中证2000同期</th><th>纳斯达克同期</th><th>持仓等权同期</th><th><button class="simulation-sort" type="button" data-testid="simulation-sort-max-drawdown" :title="sortHint('max_drawdown', '最大回撤')" @click="setSort('max_drawdown')">最大回撤{{ sortGlyph('max_drawdown') }}</button></th><th>换手倍数</th><th>状态</th></tr></thead>
+            <thead><tr><th>勾选</th><th>模拟盘</th><th>榜单</th><th>持仓</th><th><button class="simulation-sort" type="button" data-testid="simulation-sort-total-return" :title="sortHint('total_return', '累计收益')" @click="setSort('total_return')">累计收益{{ sortGlyph('total_return') }}</button></th><th><button class="simulation-sort" type="button" data-testid="simulation-sort-day-return" :title="sortHint('day_return', '最新交易日收益')" @click="setSort('day_return')">最新交易日收益{{ sortGlyph('day_return') }}</button></th><th>沪深300同期</th><th>中证2000同期</th><th>纳斯达克同期</th><th>持仓等权同期</th><th><button class="simulation-sort" type="button" data-testid="simulation-sort-max-drawdown" :title="sortHint('max_drawdown', '最大回撤')" @click="setSort('max_drawdown')">最大回撤{{ sortGlyph('max_drawdown') }}</button></th><th>换手倍数</th><th>状态</th></tr></thead>
             <tbody>
               <tr v-for="item in sortedItems" :key="item.id">
+                <td><input type="checkbox" :checked="selectedIds.includes(item.id)" :aria-label="`选择 ${item.name} 参与对比`" :data-testid="`simulation-pick-${item.id}`" @change="toggleSelection(item.id, $event)"></td>
                 <td><button class="text-button simulation-name" type="button" :aria-pressed="detail?.id === item.id" @click="select(item.id)">{{ item.name }}</button><button class="text-button simulation-rename" type="button" :disabled="busy" @click="rename(item)">改名</button></td>
                 <td>{{ labels[item.objective] }} · {{ rankLabels[item.ranking as Rank] }}</td>
                 <td>{{ item.holding_count }}/{{ item.max_positions ?? 5 }}</td>
@@ -916,6 +948,7 @@ const detailExtraBenchmarks = computed(() => {
       </section>
       <ResultDisclaimer />
     </main>
+    <SimulationCompareDialog v-if="compareOpen" :ids="selectedIds" @close="compareOpen = false" />
   </div>
 </template>
 
@@ -928,6 +961,7 @@ const detailExtraBenchmarks = computed(() => {
 .simulation-copy, .simulation-section-heading small { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.6; }
 .panel-card { min-width: 0; padding: clamp(14px, 2vw, 22px); border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
 .simulation-section-heading { margin-bottom: 14px; }
+.simulation-compare-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
 .panel-card h2 { margin: 0; font-size: 17px; color: var(--text); }
 .panel-card h3 { font-size: 13px; color: var(--muted); }
 .simulation-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 14px; }

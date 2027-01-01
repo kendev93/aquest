@@ -12,6 +12,10 @@ from ._errors import store_guard
 
 router = APIRouter(prefix="/strategy-pool/simulations", tags=["strategy-pool"])
 
+#: 一次对比允许的最少与最多模拟盘数量；与前端 6 色曲线配色一致。
+COMPARE_MIN = 2
+COMPARE_MAX = 6
+
 
 class SimulationCreate(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
@@ -90,6 +94,26 @@ def list_simulation_signal_days(
 ) -> dict[str, object]:
     with store_guard("暂时无法读取模拟盘信号日期"):
         return {"data": _service(request).signal_days(objective, ranking)}
+
+
+@router.get("/compare")
+def compare_simulations(
+    request: Request,
+    ids: list[str] = Query(default_factory=list),
+) -> dict[str, object]:
+    """批量读取选中模拟盘的列表字段与完整指标，供对比弹窗一次取齐。"""
+
+    keys = list(
+        dict.fromkeys(part.strip() for value in ids for part in value.split(",") if part.strip())
+    )
+    if not COMPARE_MIN <= len(keys) <= COMPARE_MAX:
+        raise HTTPException(422, f"请选择 {COMPARE_MIN}–{COMPARE_MAX} 个模拟盘进行对比")
+    with store_guard("暂时无法读取模拟盘对比数据"):
+        try:
+            rows = _service(request).compare(keys)
+        except KeyError as exc:
+            raise HTTPException(404, "模拟盘不存在") from exc
+        return {"data": rows}
 
 
 @router.post("", status_code=201)

@@ -96,6 +96,133 @@ def test_simulation_list_reads_benchmark_once_and_respects_each_account_window(
     }
 
 
+def test_simulation_compare_reads_benchmark_once_and_preserves_order(tmp_path, monkeypatch) -> None:
+    store = MarketDataStore(tmp_path / "market-db")
+    pool = PoolSimulations(store)
+    for symbol, closes in (
+        (BENCHMARK_SYMBOL, [4.0, 4.2, 4.4]),
+        (SMALLCAP_BENCHMARK_SYMBOL, [2.0, 2.1, 2.2]),
+        (NASDAQ_BENCHMARK_SYMBOL, [1.0, 1.1, 1.2]),
+    ):
+        store.replace_benchmark_bars(
+            symbol,
+            [
+                (date(2026, 11, 24), closes[0]),
+                (date(2026, 11, 25), closes[1]),
+                (date(2026, 11, 26), closes[2]),
+            ],
+        )
+
+    def account(key: str, name: str, values: list[float]):
+        return (
+            key,
+            {
+                "name": name,
+                "objective": "annual_return",
+                "initial_cash": 100.0,
+                "start_date": "2026-11-25",
+            },
+            {
+                "paused": False,
+                "warning": None,
+                "cash": 100.0,
+                "positions": {},
+                "trades": [],
+                "equity": [
+                    {"date": "2026-11-25", "value": values[0]},
+                    {"date": "2026-11-26", "value": values[1]},
+                ],
+            },
+        )
+
+    accounts = [
+        account("first", "甲盘", [100.0, 110.0]),
+        account("second", "乙盘", [100.0, 95.0]),
+    ]
+    monkeypatch.setattr(pool, "_read", lambda _key=None: accounts)
+    read = store.read_benchmark_bars
+    calls: list[str] = []
+
+    def benchmark(symbol, *, start_date, end_date):
+        calls.append(symbol)
+        return read(symbol, start_date=start_date, end_date=end_date)
+
+    monkeypatch.setattr(store, "read_benchmark_bars", benchmark)
+    rows = pool.compare(["second", "first"])
+    assert [row["name"] for row in rows] == ["乙盘", "甲盘"]
+    assert len(calls) == 3
+    assert all(row["metrics"]["risk"]["sample_days"] == 2 for row in rows)
+    assert set(rows[0]["metrics"]) == {
+        "trading",
+        "risk",
+        "relative",
+        "concentration",
+        "ranges",
+        "stages",
+    }
+    assert rows[0]["total_return"] == pytest.approx(-0.05)
+    assert rows[1]["total_return"] == pytest.approx(0.10)
+    with pytest.raises(KeyError):
+        pool.compare(["first", "missing"])
+
+
+def test_simulation_compare_http_validates_ids_and_returns_metrics(tmp_path) -> None:
+    store = MarketDataStore(tmp_path / "market-db")
+    app = create_app(market_data_store=store, auto_sync_enabled=False)
+    with TestClient(app) as client:
+        url = "/api/v1/strategy-pool/simulations"
+        for key, name, values in (
+            ("alpha", "甲盘", [100_000.0, 105_000.0]),
+            ("beta", "乙盘", [100_000.0, 98_000.0]),
+        ):
+            config = {
+                "name": name,
+                "objective": "annual_return",
+                "ranking": "default",
+                "direction": "desc",
+                "min_days": 0,
+                "start_date": "2026-11-25",
+                "max_positions": 5,
+                "initial_cash": 100_000.0,
+            }
+            state = {
+                "cash": 100_000.0,
+                "positions": {},
+                "pending": {},
+                "cooldown": {},
+                "trades": [],
+                "equity": [
+                    {"date": "2026-11-25", "value": values[0]},
+                    {"date": "2026-11-26", "value": values[1]},
+                ],
+                "started": True,
+                "paused": True,
+                "cursor": None,
+                "minimum_signal_date": "2026-11-25",
+                "warning": None,
+            }
+            with store.state_write_transaction() as con:
+                con.execute(
+                    "INSERT INTO pool_simulations VALUES (?, ?, ?)",
+                    [key, dumps(config), dumps(state)],
+                )
+        response = client.get(f"{url}/compare", params={"ids": "beta,alpha"})
+        assert response.status_code == 200
+        rows = response.json()["data"]
+        assert [row["id"] for row in rows] == ["beta", "alpha"]
+        assert rows[0]["total_return"] == pytest.approx(-0.02)
+        assert rows[1]["metrics"]["trading"]["closed"] == 0
+        assert rows[1]["metrics"]["risk"]["sample_days"] == 2
+        repeated = client.get(f"{url}/compare", params=[("ids", "alpha"), ("ids", "beta")])
+        assert repeated.status_code == 200
+        assert [row["id"] for row in repeated.json()["data"]] == ["alpha", "beta"]
+        assert client.get(f"{url}/compare").status_code == 422
+        assert client.get(f"{url}/compare", params={"ids": "alpha,alpha"}).status_code == 422
+        too_many = client.get(f"{url}/compare", params={"ids": "a,b,c,d,e,f,g"})
+        assert too_many.status_code == 422
+        assert client.get(f"{url}/compare", params={"ids": "alpha,missing"}).status_code == 404
+
+
 def test_simulation_replays_signal_only_rank_and_replaces_only_after_filled_sale(
     tmp_path, monkeypatch
 ):

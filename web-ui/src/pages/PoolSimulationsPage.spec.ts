@@ -624,3 +624,71 @@ it('submits month risk rules and shows market cap style distribution', async () 
     window.history.replaceState({}, '', original)
   }
 })
+
+it('compares selected accounts in a dialog and caps the selection at six', async () => {
+  const original = window.location.href
+  window.history.replaceState({}, '', '/strategy-pool/simulations')
+  const account = (id: string, name: string, total: number) => ({
+    id, name, objective: 'annual_return', ranking: 'default', min_days: 0,
+    direction: 'desc', start_date: '2026-11-25', initial_cash: 1000000, paused: false,
+    cash: 1000000, value: 1000000 * (1 + total), total_return: total, max_drawdown: 0.1,
+    turnover: 1, holding_count: 0, max_positions: 5,
+    equity: [
+      { date: '2026-11-25', value: 1000000 },
+      { date: '2026-11-26', value: 1000000 * (1 + total) },
+    ],
+    positions: [], trades: [], trades_total: 0,
+  })
+  const accounts = [
+    account('a', '甲盘', 0.1), account('b', '乙盘', 0.2), account('c', '丙盘', 0.05),
+    account('d', '丁盘', 0.03), account('e', '戊盘', 0.01), account('f', '己盘', 0.02), account('g', '庚盘', 0.04),
+  ]
+  const api = vi.fn(async (url: string) => {
+    const data = url.includes('/signal-days') ? []
+      : url.includes('/compare?') ? (() => {
+          const ids = new URL(url, 'http://localhost').searchParams.getAll('ids')
+          return accounts.filter(item => ids.includes(item.id))
+        })()
+      : accounts
+    return { ok: true, text: async () => JSON.stringify({ data }) }
+  })
+  vi.stubGlobal('fetch', api)
+  const wrapper = mount(defineComponent({
+    setup: () => () => h(KeepAlive, null, { default: () => h(PoolSimulationsPage) }),
+  }))
+  try {
+    await flushPromises()
+    const compareButton = () => wrapper.get('[data-testid="simulation-compare-open"]')
+    expect(compareButton().attributes('disabled')).toBeDefined()
+    await wrapper.get('[data-testid="simulation-pick-a"]').setValue(true)
+    expect(compareButton().attributes('disabled')).toBeDefined()
+    for (const id of ['b', 'c', 'd', 'e', 'f']) {
+      await wrapper.get(`[data-testid="simulation-pick-${id}"]`).setValue(true)
+    }
+    expect(compareButton().attributes('disabled')).toBeUndefined()
+    expect(compareButton().text()).toContain('对比这 6 个')
+    const seventh = wrapper.get<HTMLInputElement>('[data-testid="simulation-pick-g"]')
+    await seventh.setValue(true)
+    expect(seventh.element.checked).toBe(false)
+    expect(wrapper.get('[data-testid="simulation-compare-hint"]').text()).toBe('一次最多对比 6 个模拟盘')
+    await compareButton().trigger('click')
+    await flushPromises()
+    const dialog = wrapper.get('[role="dialog"]')
+    expect(dialog.attributes('aria-modal')).toBe('true')
+    expect(dialog.text()).toContain('模拟盘对比')
+    expect(dialog.text()).toContain('夏普比率')
+    expect(dialog.text()).toContain('再平衡阈值')
+    expect(dialog.text()).toContain('甲盘')
+    expect(dialog.text()).toContain('己盘')
+    expect(dialog.text()).not.toContain('庚盘')
+    expect(dialog.findAll('polyline')).toHaveLength(6)
+    const compareCall = api.mock.calls.find(([url]) => url.includes('/compare?'))
+    expect(String(compareCall?.[0])).toContain('ids=a&ids=b&ids=c&ids=d&ids=e&ids=f')
+    await wrapper.get('[data-testid="simulation-compare-close"]').trigger('click')
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+  } finally {
+    wrapper.unmount()
+    vi.unstubAllGlobals()
+    window.history.replaceState({}, '', original)
+  }
+})

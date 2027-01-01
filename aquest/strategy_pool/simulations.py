@@ -7,7 +7,7 @@ import json
 import logging
 import math
 from bisect import bisect_left, bisect_right
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import date, datetime, time
 from itertools import islice
@@ -320,6 +320,42 @@ class PoolSimulations(_SimulationPlanningMixin):
             for ident, config, state in accounts
         ]
 
+    def compare(self, keys: Sequence[str]) -> list[dict[str, Any]]:
+        """读取选中模拟盘的列表字段与完整指标，口径与详情页一致。
+
+        账本与基准只加载一次，避免前端逐个请求详情时反复读行情；
+        返回顺序与传入 ``keys`` 一致，缺失的 id 抛出 ``KeyError``。
+        """
+
+        accounts = self._read()
+        by_key = {ident: (ident, config, state) for ident, config, state in accounts}
+        missing = [key for key in keys if key not in by_key]
+        if missing:
+            raise KeyError(missing[0])
+        selected = [by_key[key] for key in keys]
+        latest = self._latest_equity_date(selected)
+        benchmark_rows, benchmark_days = self._load_benchmark(BENCHMARK_SYMBOL, latest)
+        smallcap_rows, smallcap_days = self._load_benchmark(SMALLCAP_BENCHMARK_SYMBOL, latest)
+        nasdaq_rows, nasdaq_days = self._load_benchmark(NASDAQ_BENCHMARK_SYMBOL, latest)
+        return [
+            self._account_output(
+                ident,
+                config,
+                state,
+                key=None,
+                offset=0,
+                limit=0,
+                benchmark_rows=benchmark_rows,
+                benchmark_days=benchmark_days,
+                smallcap_rows=smallcap_rows,
+                smallcap_days=smallcap_days,
+                nasdaq_rows=nasdaq_rows,
+                nasdaq_days=nasdaq_days,
+                include_metrics=True,
+            )
+            for ident, config, state in selected
+        ]
+
     def _load_benchmark(
         self,
         symbol: str,
@@ -376,6 +412,7 @@ class PoolSimulations(_SimulationPlanningMixin):
         smallcap_days: list[date],
         nasdaq_rows: list[tuple[date, float]],
         nasdaq_days: list[date],
+        include_metrics: bool = False,
     ) -> dict[str, Any]:
         """组装单个模拟盘的列表项与（带 key 时的）详情字段。"""
 
@@ -427,13 +464,24 @@ class PoolSimulations(_SimulationPlanningMixin):
             if holdings_return is not None
             else None,
         }
+        if key is not None or include_metrics:
+            output["metrics"] = detail_metrics(
+                equity=equity,
+                initial_cash=initial,
+                cash=float(state["cash"]),
+                trades=state["trades"],
+                positions=positions,
+                benchmark=benchmark,
+                smallcap=smallcap,
+                nasdaq=nasdaq,
+                holdings=holdings,
+                start_date=str(config.get("start_date") or "") or None,
+            )
         if key is not None:
             output.update(
                 self._account_detail(
                     config,
                     state,
-                    equity=equity,
-                    initial=initial,
                     positions=positions,
                     benchmark=benchmark,
                     smallcap=smallcap,
@@ -450,8 +498,6 @@ class PoolSimulations(_SimulationPlanningMixin):
         config: dict[str, Any],
         state: dict[str, Any],
         *,
-        equity: list[dict[str, Any]],
-        initial: float,
         positions: list[dict[str, Any]],
         benchmark: dict[str, Any] | None,
         smallcap: dict[str, Any] | None,
@@ -479,18 +525,6 @@ class PoolSimulations(_SimulationPlanningMixin):
                 positions, read_market_cap_snapshot(self.store, symbols)
             ),
             "next_actions": self._next_actions_safe(config, state),
-            "metrics": detail_metrics(
-                equity=equity,
-                initial_cash=initial,
-                cash=float(state["cash"]),
-                trades=state["trades"],
-                positions=positions,
-                benchmark=benchmark,
-                smallcap=smallcap,
-                nasdaq=nasdaq,
-                holdings=holdings,
-                start_date=str(config.get("start_date") or "") or None,
-            ),
         }
 
     @staticmethod
