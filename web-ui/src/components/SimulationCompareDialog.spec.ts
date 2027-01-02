@@ -103,3 +103,75 @@ it('closes on Escape', async () => {
     vi.unstubAllGlobals()
   }
 })
+
+it('shows aligned hover values and marks missing net values with a dash', async () => {
+  const api = vi.fn(async () => ({
+    ok: true,
+    text: async () => JSON.stringify({
+      data: [
+        account('a', '甲盘', [1000000, 1050000, 1100000]),
+        account('b', '乙盘', [1000000, 980000]),
+      ],
+    }),
+  }))
+  vi.stubGlobal('fetch', api)
+  const wrapper = mount(SimulationCompareDialog, { props: { ids: ['a', 'b'] } })
+  try {
+    await flushPromises()
+    const chart = wrapper.get('[data-testid="simulation-compare-chart"]')
+    const svg = chart.element as SVGSVGElement
+    const identity = { a: 1, d: 1 } as DOMMatrix
+    Object.assign(svg, {
+      getScreenCTM: () => ({ inverse: () => identity }),
+      createSVGPoint: () => {
+        const point = {
+          x: 0,
+          y: 0,
+          matrixTransform: () => ({ x: point.x, y: point.y }),
+        }
+        return point
+      },
+    })
+
+    const movePointer = async (clientX: number, clientY: number) => {
+      const event = new Event('pointermove', { bubbles: true })
+      Object.defineProperty(event, 'clientX', { value: clientX })
+      Object.defineProperty(event, 'clientY', { value: clientY })
+      svg.dispatchEvent(event)
+      await flushPromises()
+    }
+
+    await movePointer(800, 100)
+    const tooltip = wrapper.get('[data-testid="simulation-compare-tooltip"]')
+    expect(tooltip.text()).toContain('2026-11-27')
+    expect(tooltip.text()).toContain('—')
+    expect(tooltip.classes()).toContain('simulation-compare-tooltip-left')
+    expect(wrapper.find('.curve-hover-guide').exists()).toBe(true)
+
+    await movePointer(400, 100)
+    expect(wrapper.get('[data-testid="simulation-compare-tooltip"]').text()).toContain('5.00%')
+    expect(wrapper.get('[data-testid="simulation-compare-tooltip"]').text()).toContain('-2.00%')
+
+    await chart.trigger('pointerleave')
+    expect(wrapper.find('[data-testid="simulation-compare-tooltip"]').exists()).toBe(false)
+  } finally {
+    wrapper.unmount()
+    vi.unstubAllGlobals()
+  }
+})
+
+it('explains when the selected accounts have fewer than two trading days', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => ({
+    ok: true,
+    text: async () => JSON.stringify({ data: [account('a', '甲盘', [1000000])] }),
+  })))
+  const wrapper = mount(SimulationCompareDialog, { props: { ids: ['a', 'b'] } })
+  try {
+    await flushPromises()
+    expect(wrapper.get('[data-testid="simulation-compare-empty-chart"]').text()).toContain('至少需要两个交易日')
+    expect(wrapper.find('[data-testid="simulation-compare-chart"]').exists()).toBe(false)
+  } finally {
+    wrapper.unmount()
+    vi.unstubAllGlobals()
+  }
+})

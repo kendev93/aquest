@@ -130,4 +130,65 @@ describe('analyzePortfolioPnl', () => {
     expect(analysis.unrealized.rows).toEqual([])
     expect(analysis.drawdowns).toEqual([])
   })
+
+  it('annotates drawdown episodes with benchmark change and ATR risk settings', () => {
+    const base = resultWith([...buys, ...sells])
+    const result = {
+      ...base,
+      equity_curve: [
+        { date: '2024-01-02', total: 10000 },
+        { date: '2024-01-03', total: 9000 },
+        { date: '2024-01-04', total: 9500 },
+        { date: '2024-01-05', total: 10000 },
+      ],
+      benchmark: {
+        dates: [20240102, 20240103, 20240104, 20240105],
+        totals: [1, 0.95, 0.98, 1.02],
+      },
+      risk_controls: {
+        take_profit_pct: 0,
+        stop_loss_atr_multiplier: 2.5,
+        trailing_stop_pct: null,
+      },
+      states: [{
+        holdings: [{ market: 'SZ', code: '000001', name: '平安银行', size: 200, entry_price: 0, close: 10, unrealized_pnl: 5 }],
+      }],
+    } as unknown as PortfolioBacktestResult
+
+    const analysis = analyzePortfolioPnl(result)
+
+    expect(analysis.drawdowns).toHaveLength(1)
+    expect(analysis.drawdowns[0]).toMatchObject({ start: '2024-01-02', end: '2024-01-03' })
+    expect(analysis.drawdowns[0].benchmarkChange).toBeCloseTo(-0.05, 6)
+    expect(analysis.riskControls.map((item) => item.setting)).toEqual([
+      '未启用', '2.5 × ATR', '未启用',
+    ])
+    expect(analysis.noStopLoss).toBe(false)
+    expect(analysis.unrealized.rows[0].pct).toBeNull()
+  })
+
+  it('returns null benchmark change when benchmark series are missing or unusable', () => {
+    const base = resultWith([...buys, ...sells])
+    const equity = [
+      { date: '2024-01-02', total: 10000 },
+      { date: '2024-01-03', total: 9000 },
+      { date: '2024-01-04', total: 10000 },
+    ]
+    const benchmarks = [
+      null,
+      { dates: [20240102], totals: [1, 2] },
+      { dates: [20240102, 20240103, 20240104], totals: [0, 1, 1] },
+      { dates: [20240105, 20240106], totals: [1, 2] },
+      { dates: [20231201, 20231202], totals: [1, 2] },
+    ]
+    for (const benchmark of benchmarks) {
+      const analysis = analyzePortfolioPnl({
+        ...base,
+        equity_curve: equity,
+        benchmark,
+      } as unknown as PortfolioBacktestResult)
+      expect(analysis.drawdowns).toHaveLength(1)
+      expect(analysis.drawdowns[0].benchmarkChange).toBeNull()
+    }
+  })
 })

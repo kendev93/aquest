@@ -17,7 +17,8 @@ export default defineConfig({
       provider: 'v8',
       reporter: ['text', 'html'],
       include: ['src/**/*.{ts,vue}'],
-      thresholds: { lines: 85, functions: 85, statements: 85, branches: 75 },
+      // 分阶段收紧：语句/函数/行先提到 88%，分支仍保持 75%；后续再向全项 90% 推进。
+      thresholds: { lines: 88, functions: 88, statements: 88, branches: 75 },
       // 纯类型声明（2842 行 import type / export interface）没有一行可执行语句，
       // 计入分母只会把指标拉低：vitest 5 修好 v8 的 sourcemap 映射后不再自动忽略
       // 它们（vitest 3 下这些文件不参与统计），statements/functions 因此掉了 2~3 个

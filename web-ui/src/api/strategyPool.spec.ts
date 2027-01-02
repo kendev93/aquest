@@ -1,15 +1,27 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
+  addStrategyPoolFocus,
   cancelStrategyPoolJob,
   clearStrategyPoolOverride,
+  createFocusGroup,
   createStrategyPoolJob,
+  deleteFocusGroup,
+  fetchFocusGroups,
+  fetchPoolSignalDays,
+  fetchResearchSettings,
   fetchStrategyPoolEntries,
+  fetchStrategyPoolFocus,
   fetchStrategyPoolJobStats,
   fetchStrategyPoolJobs,
   fetchStrategyPoolResearchEstimate,
+  fetchStrategyPoolSignalGap,
   getStrategyPoolJob,
+  removeStrategyPoolFocus,
+  renameFocusGroup,
+  saveResearchSettings,
   saveStrategyPoolOverride,
+  setFocusMembership,
 } from './strategyPool'
 import type { StrategyPoolCandidate } from '../types'
 
@@ -120,4 +132,97 @@ describe('strategy pool API', () => {
       rebuild: false,
       risk_trials: 3000,
     })
+  })
+
+  it('loads the signal gap with and without an objective filter', async () => {
+    const gap = { days: ['2027-01-02'], latest: '2027-01-05' }
+    const fetch = vi.fn().mockImplementation(async () => new Response(JSON.stringify({ data: gap }), { status: 200 }))
+    vi.stubGlobal('fetch', fetch)
+
+    await expect(fetchStrategyPoolSignalGap()).resolves.toEqual(gap)
+    await expect(fetchStrategyPoolSignalGap('sharpe')).resolves.toEqual(gap)
+
+    expect(fetch.mock.calls[0]?.[0]).toBe('/api/v1/strategy-pool/signals/gap')
+    expect(fetch.mock.calls[1]?.[0]).toBe('/api/v1/strategy-pool/signals/gap?objective=sharpe')
+  })
+
+  it('falls back to an empty list when signal days or focus items are missing', async () => {
+    const focusItem = { market: 'SH', code: '600000', name: '浦发银行', groups: [] }
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ data: {} }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ data: { items: [{ as_of_date: '2027-01-02', job_id: 'j1' }] } }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ data: {} }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ data: { items: [focusItem] } }), { status: 200 }))
+    vi.stubGlobal('fetch', fetch)
+
+    await expect(fetchPoolSignalDays()).resolves.toEqual([])
+    await expect(fetchPoolSignalDays()).resolves.toEqual([{ as_of_date: '2027-01-02', job_id: 'j1' }])
+    await expect(fetchStrategyPoolFocus()).resolves.toEqual([])
+    await expect(fetchStrategyPoolFocus()).resolves.toEqual([focusItem])
+    expect(fetch.mock.calls[0]?.[0]).toBe('/api/v1/strategy-pool/signal-days')
+    expect(fetch.mock.calls[2]?.[0]).toBe('/api/v1/strategy-pool/focus')
+  })
+
+  it('reads and saves research settings', async () => {
+    const settings = { boards: ['main', 'chinext'], exclude_st: true }
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ data: settings }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ data: settings }), { status: 200 }))
+    vi.stubGlobal('fetch', fetch)
+
+    await expect(fetchResearchSettings()).resolves.toEqual(settings)
+    await expect(saveResearchSettings({ boards: ['main', 'chinext'], exclude_st: true })).resolves.toEqual(settings)
+
+    expect(fetch.mock.calls[0]?.[0]).toBe('/api/v1/strategy-pool/research-settings')
+    expect(fetch.mock.calls[1]?.[0]).toBe('/api/v1/strategy-pool/research-settings')
+    expect(fetch.mock.calls[1]?.[1]?.method).toBe('PUT')
+    expect(JSON.parse(String(fetch.mock.calls[1]?.[1]?.body))).toEqual(settings)
+  })
+
+  it('adds and removes focus items, tolerating missing items in the response', async () => {
+    const focusItem = { market: 'SH', code: '600000', name: '浦发银行', groups: [] }
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ data: { items: [focusItem] } }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ data: {} }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ data: { items: [] } }), { status: 200 }))
+    vi.stubGlobal('fetch', fetch)
+
+    await expect(addStrategyPoolFocus('SH', '600000', '浦发银行')).resolves.toEqual([focusItem])
+    await expect(removeStrategyPoolFocus('SH', '600000')).resolves.toEqual([])
+    await expect(removeStrategyPoolFocus('SH', '600000')).resolves.toEqual([])
+
+    expect(fetch.mock.calls[0]?.[0]).toBe('/api/v1/strategy-pool/focus')
+    expect(fetch.mock.calls[0]?.[1]?.method).toBe('POST')
+    expect(JSON.parse(String(fetch.mock.calls[0]?.[1]?.body))).toEqual({ market: 'SH', code: '600000', name: '浦发银行' })
+    expect(fetch.mock.calls[1]?.[0]).toBe('/api/v1/strategy-pool/focus/SH/600000')
+    expect(fetch.mock.calls[1]?.[1]?.method).toBe('DELETE')
+  })
+
+  it('manages focus groups with the expected methods, bodies and empty fallback', async () => {
+    const groups = [{ id: 'g1', name: '核心', items: [] }]
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ data: {} }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ data: { groups } }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ data: { groups } }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ data: { groups } }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ data: { groups } }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ data: { groups } }), { status: 200 }))
+    vi.stubGlobal('fetch', fetch)
+
+    await expect(fetchFocusGroups()).resolves.toEqual([])
+    await expect(createFocusGroup('核心')).resolves.toEqual(groups)
+    await expect(renameFocusGroup('g/1', '新名字')).resolves.toEqual(groups)
+    await expect(deleteFocusGroup('g/1')).resolves.toEqual(groups)
+    const item = { market: 'SH' as const, code: '600000', name: '浦发银行' }
+    await expect(setFocusMembership(item, ['g1'])).resolves.toEqual(groups)
+
+    expect(fetch.mock.calls[0]?.[1]?.method).toBe('GET')
+    expect(fetch.mock.calls[1]?.[0]).toBe('/api/v1/strategy-pool/focus-groups')
+    expect(fetch.mock.calls[1]?.[1]?.method).toBe('POST')
+    expect(JSON.parse(String(fetch.mock.calls[1]?.[1]?.body))).toEqual({ name: '核心' })
+    expect(fetch.mock.calls[2]?.[0]).toBe('/api/v1/strategy-pool/focus-groups/g%2F1')
+    expect(fetch.mock.calls[2]?.[1]?.method).toBe('PUT')
+    expect(fetch.mock.calls[3]?.[1]?.method).toBe('DELETE')
+    expect(fetch.mock.calls[4]?.[0]).toBe('/api/v1/strategy-pool/focus-groups/membership')
+    expect(JSON.parse(String(fetch.mock.calls[4]?.[1]?.body))).toEqual({ ...item, group_ids: ['g1'] })
   })

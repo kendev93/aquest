@@ -14,11 +14,15 @@ import {
   DEFAULT_PRESET_SIGNALS,
   buildScanPayload,
   combineModeLabel,
+  conditionOperatorLabel,
   createSavedConditionSet,
   deleteConditionSet,
+  describeScreenForm,
   filterKnownSignals,
   loadSavedConditionSets,
   loadSavedForm,
+  normalizeConditionsToAvailableValues,
+  normalizeRankingToAvailableValues,
   numericRuleForSignal,
   parseStoredRuleGroup,
   resultsToCsv,
@@ -500,5 +504,134 @@ describe('formula screen defensive parsing and fallbacks', () => {
     })
     expect(restored?.combine_mode).toBe('all')
     expect(restored?.minimum_matches).toBeNull()
+  })
+})
+
+describe('formula screen summaries and normalization', () => {
+  const values: ValueDefinition[] = [
+    { id: 'indicator.one', display_name: '指标一' },
+    { id: 'indicator.two', display_name: '指标二' },
+  ] as ValueDefinition[]
+
+  it('filters stored formula parameters and malformed saved condition sets', () => {
+    window.localStorage.setItem('aquest.form.v2', JSON.stringify({
+      mode: 'custom',
+      formulaParameters: { keep: 2, droppedString: 'x', droppedNull: null, keepHalf: 1.5 },
+    }))
+    expect(loadSavedForm().formulaParameters).toEqual({ keep: 2, keepHalf: 1.5 })
+
+    window.localStorage.setItem('aquest.condition-sets.v1', JSON.stringify([
+      {
+        id: 'ok',
+        name: '方案',
+        ruleMode: 'conditions',
+        selectedSignals: ['a'],
+        conditions: [{ left_value: ' indicator.one ', operator: 'gt', right_value: null, right_constant: 3 }],
+        combineMode: 'all',
+        mode: 'custom',
+        formulaText: 'CLOSE > OPEN',
+        formulaParameters: { keep: 1, drop: 'x' },
+      },
+      { id: 'bad', selectedSignals: ['a'], conditions: [], ruleMode: 'conditions', combineMode: 'all', mode: 'preset' },
+    ]))
+    const sets = loadSavedConditionSets()
+    expect(sets).toHaveLength(1)
+    expect(sets[0].conditions).toEqual([
+      { left_value: 'indicator.one', operator: 'gt', right_value: null, right_constant: 3 },
+    ])
+    expect(sets[0].formulaParameters).toEqual({ keep: 1 })
+    expect(sets[0].formulaText).toBe('CLOSE > OPEN')
+
+    window.localStorage.setItem('aquest.condition-sets.v1', '{"not":"array"}')
+    expect(loadSavedConditionSets()).toEqual([])
+  })
+
+  it('describes custom formulas, condition rules, signals and scopes', () => {
+    expect(conditionOperatorLabel('gt')).toBe('大于')
+    expect(conditionOperatorLabel('unknown' as never)).toBe('unknown')
+
+    const custom = {
+      ...baseForm(),
+      mode: 'custom' as const,
+      formulaText: '  CLOSE   >  OPEN ',
+      formulaParameters: { N: 5 },
+      universe: 'custom' as const,
+      boards: ['main', 'star', 'chinext'] as InstrumentBoard[],
+      rankingValue: 'indicator.unknown',
+      rankingOrder: 'asc' as const,
+    }
+    expect(describeScreenForm(custom, values)).toContain('自定义公式：CLOSE > OPEN')
+    expect(describeScreenForm(custom, values)).toContain('参数 N=5')
+    expect(describeScreenForm(custom, values)).toContain('范围 自定义范围 · 主板/科创板/创业板')
+    expect(describeScreenForm(custom, values)).toContain('排序 indicator.unknown · 从小到大')
+    expect(describeScreenForm({ ...custom, formulaText: '  ', formulaParameters: {} }, values))
+      .toContain('自定义公式：（未填写）')
+
+    const conditions = {
+      ...baseForm(),
+      ruleMode: 'conditions' as const,
+      conditions: [
+        { left_value: 'indicator.one', operator: 'gt', right_value: 'indicator.two', right_constant: null },
+        { left_value: 'missing', operator: 'lt', right_value: null, right_constant: 10 },
+        { left_value: 'indicator.one', operator: 'weird' as never, right_value: null, right_constant: 0 },
+      ],
+      combineMode: 'any' as const,
+      universe: 'sh' as const,
+      rankingValue: 'indicator.one',
+      rankingOrder: 'desc' as const,
+    } as unknown as ScreenFormState
+    const text = describeScreenForm(conditions, values, null, null, 400)
+    expect(text).toContain('指标一 大于 指标二')
+    expect(text).toContain('missing 小于 10')
+    expect(text).toContain('指标一 weird 0')
+    expect(text).toContain('任一满足 OR')
+    expect(text).toContain('范围 sh')
+    expect(text).toContain('排序 指标一 · 从大到小')
+    expect(describeScreenForm({ ...conditions, conditions: [] }, values)).toContain('（未设置）')
+    expect(describeScreenForm(conditions, values, null, null, 10).endsWith('…')).toBe(true)
+
+    const signals = {
+      ...baseForm(),
+      selectedSignals: ['indicator.one', 'indicator.two'],
+      combineMode: 'at_least' as const,
+      minimumMatches: 1,
+      universe: 'sz' as const,
+    }
+    expect(describeScreenForm(signals, values)).toContain('至少满足 1 个')
+    expect(describeScreenForm({ ...signals, combineMode: 'all' }, values)).toContain('全部满足 AND')
+    expect(describeScreenForm({ ...signals, selectedSignals: ['indicator.one'] }, values)).not.toContain('至少满足')
+    expect(describeScreenForm({ ...signals, selectedSignals: [] }, values)).toContain('（未选）')
+  })
+
+  it('normalizes missing condition operands and clears removed rankings', () => {
+    const form = {
+      ...baseForm(),
+      conditions: [
+        { left_value: 'indicator.one', operator: 'gt', right_value: null, right_constant: 1 },
+        { left_value: 'gone', operator: 'gt', right_value: null, right_constant: 2 },
+        { left_value: 'indicator.one', operator: 'gt', right_value: 'gone', right_constant: null },
+        { left_value: 'indicator.one', operator: 'gt', right_value: 'gone', right_constant: 4 },
+      ],
+    } as unknown as ScreenFormState
+    normalizeConditionsToAvailableValues(form, [])
+    expect(form.conditions).toHaveLength(4)
+
+    normalizeConditionsToAvailableValues(form, values)
+    expect(form.conditions[0]).toMatchObject({ left_value: 'indicator.one', right_constant: 1 })
+    expect(form.conditions[1]).toMatchObject({ left_value: 'indicator.one', right_constant: 2 })
+    expect(form.conditions[2]).toMatchObject({ left_value: 'indicator.one', right_value: 'indicator.two', right_constant: null })
+    expect(form.conditions[3]).toMatchObject({ left_value: 'indicator.one', right_value: 'indicator.two' })
+  })
+
+  it('normalizes ranking selections only when metadata proves they are gone', () => {
+    const form = { ...baseForm(), rankingValue: 'removed' }
+    expect(normalizeRankingToAvailableValues({ ...form, rankingValue: '' }, values, null, null)).toBe(false)
+    expect(normalizeRankingToAvailableValues(form, values, null, null)).toBe(false)
+    expect(normalizeRankingToAvailableValues({ ...form, mode: 'custom' }, values, null, null)).toBe(false)
+    expect(normalizeRankingToAvailableValues({ ...form, rankingValue: 'indicator.one' }, values, {} as never, null)).toBe(false)
+
+    const normalized = { ...form }
+    expect(normalizeRankingToAvailableValues(normalized, values, {} as never, null)).toBe(true)
+    expect(normalized.rankingValue).toBe('')
   })
 })

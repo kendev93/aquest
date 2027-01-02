@@ -364,3 +364,32 @@ describe('usePortfolioHandoff：带到公式选股', () => {
     expect(deps.message.value).toContain('不是可跨标的比较的 rankable 输出')
   })
 })
+
+describe('usePortfolioHandoff：维度过滤', () => {
+  it('filters unsupported instrument types, boards and non-string codes', async () => {
+    const form = makeForm()
+    const deps = makeDeps(form)
+    const api = usePortfolioHandoff(deps)
+
+    api.applyStoredCandidate({
+      instrument_types: ['stock', 'etf'],
+      boards: ['main', 'unknown'],
+      codes: ['600000', 123],
+    })
+    expect(form.instrumentTypes).toEqual(['stock'])
+    expect(form.boards).toEqual(['main'])
+    expect(form.codesText).toBe('600000')
+
+    await api.applyStoredResearch({
+      instrument_types: ['stock', 'bad'],
+      boards: ['chinext', 'bad'],
+      codes: ['000001', null],
+      buy_rule: null,
+      sell_rule: null,
+    })
+    expect(form.instrumentTypes).toEqual(['stock'])
+    expect(form.boards).toEqual(['chinext'])
+    expect(form.codesText).toBe('000001')
+    expect(deps.message.value).toContain('研究未设买入、卖出条件')
+  })
+})
