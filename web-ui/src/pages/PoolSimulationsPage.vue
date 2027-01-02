@@ -412,7 +412,26 @@ function strategyDetailHref(market: string, code: string): string {
   return `/strategy-pool/${market}/${code}?${params.toString()}`
 }
 
+type PnlSortKey = 'net' | 'holdingDays' | 'tradeCount'
+const pnlSortKey = ref<PnlSortKey>('net')
 const pnlDescending = ref(true)
+const pnlPage = ref(0)
+const pnlPageSize = 10
+
+function sortPnl(key: PnlSortKey): void {
+  pnlDescending.value = pnlSortKey.value === key ? !pnlDescending.value : true
+  pnlSortKey.value = key
+  pnlPage.value = 0
+}
+
+function pnlSortDirection(key: PnlSortKey): 'descending' | 'ascending' | undefined {
+  return pnlSortKey.value === key ? (pnlDescending.value ? 'descending' : 'ascending') : undefined
+}
+
+function pnlSortArrow(key: PnlSortKey): string {
+  return pnlSortKey.value === key ? (pnlDescending.value ? ' ↓' : ' ↑') : ''
+}
+
 const pnlBySymbol = computed(() => {
   const grouped = new Map<string, {
     symbol: string; name?: string | null; buys: number; sells: number; profit: number; loss: number
@@ -448,10 +467,25 @@ const pnlBySymbol = computed(() => {
     .map(row => ({
       ...row,
       net: row.profit + row.loss,
+      tradeCount: row.buys + row.sells,
       holdingDays: row.buys ? row.holdingDays + (row.shares > 0 ? holdingSpan(row.opened, end) : 0) : null,
     }))
-    .sort((a, b) => (pnlDescending.value ? b.net - a.net : a.net - b.net) || a.symbol.localeCompare(b.symbol))
 })
+
+const sortedPnl = computed(() => [...pnlBySymbol.value].sort((a, b) => {
+  const left = a[pnlSortKey.value]
+  const right = b[pnlSortKey.value]
+  if (left === null && right !== null) return 1
+  if (right === null && left !== null) return -1
+  return ((left ?? 0) - (right ?? 0)) * (pnlDescending.value ? -1 : 1) || a.symbol.localeCompare(b.symbol)
+}))
+const pnlPages = computed(() => Math.max(1, Math.ceil(sortedPnl.value.length / pnlPageSize)))
+const visiblePnlPage = computed(() => Math.min(pnlPage.value, pnlPages.value - 1))
+const pnlRows = computed(() => {
+  const start = visiblePnlPage.value * pnlPageSize
+  return sortedPnl.value.slice(start, start + pnlPageSize)
+})
+watch(() => detail.value?.id, () => { pnlPage.value = 0 })
 
 function holdingSpan(start: number, end: number): number {
   return Number.isFinite(start) && Number.isFinite(end)
@@ -947,14 +981,21 @@ const detailExtraBenchmarks = computed(() => {
               <table data-testid="simulation-pnl-by-symbol">
                 <thead>
                   <tr>
-                    <th scope="col">标的</th><th scope="col">持仓天数</th><th scope="col">累计买 / 卖</th><th scope="col">盈利合计</th><th scope="col">亏损合计</th>
-                    <th scope="col" :aria-sort="pnlDescending ? 'descending' : 'ascending'">
-                      <button class="simulation-sort" type="button" @click="pnlDescending = !pnlDescending">净盈亏 {{ pnlDescending ? '↓' : '↑' }}</button>
+                    <th scope="col">标的</th>
+                    <th scope="col" :aria-sort="pnlSortDirection('holdingDays')">
+                      <button class="simulation-sort" type="button" @click="sortPnl('holdingDays')">持仓天数{{ pnlSortArrow('holdingDays') }}</button>
+                    </th>
+                    <th scope="col" :aria-sort="pnlSortDirection('tradeCount')">
+                      <button class="simulation-sort" type="button" title="按买入与卖出笔数之和排序" @click="sortPnl('tradeCount')">累计买 / 卖{{ pnlSortArrow('tradeCount') }}</button>
+                    </th>
+                    <th scope="col">盈利合计</th><th scope="col">亏损合计</th>
+                    <th scope="col" :aria-sort="pnlSortDirection('net')">
+                      <button class="simulation-sort" type="button" @click="sortPnl('net')">净盈亏{{ pnlSortArrow('net') }}</button>
                     </th>
                   </tr>
                 </thead>
                 <tbody>
-                  <tr v-for="row in pnlBySymbol" :key="row.symbol">
+                  <tr v-for="row in pnlRows" :key="row.symbol">
                     <td><a class="simulation-symbol" :href="strategyDetailHref(row.symbol.slice(0, 2), row.symbol.slice(2))">{{ row.symbol }} {{ row.name }}</a></td>
                     <td>{{ row.holdingDays ?? '—' }}</td><td>{{ row.buys }} / {{ row.sells }}</td><td>{{ formatNumber(row.profit) }}</td><td>{{ formatNumber(row.loss) }}</td>
                     <td :class="{ 'simulation-positive': row.net > 0, 'simulation-negative': row.net < 0 }">{{ formatNumber(row.net) }}</td>
@@ -963,6 +1004,11 @@ const detailExtraBenchmarks = computed(() => {
               </table>
             </div>
             <p v-else class="simulation-empty">暂无历史成交。</p>
+            <nav v-if="pnlPages > 1" class="simulation-daily-pagination" aria-label="盈亏分析分页">
+              <button class="button-secondary" type="button" :disabled="visiblePnlPage === 0" @click="pnlPage = visiblePnlPage - 1">上一页</button>
+              <span>{{ visiblePnlPage + 1 }} / {{ pnlPages }} · {{ sortedPnl.length }} 只</span>
+              <button class="button-secondary" type="button" :disabled="visiblePnlPage + 1 >= pnlPages" @click="pnlPage = visiblePnlPage + 1">下一页</button>
+            </nav>
           </section>
           <section class="simulation-analysis-card" aria-labelledby="simulation-cap-title">
             <h3 id="simulation-cap-title">持仓市值分布</h3>

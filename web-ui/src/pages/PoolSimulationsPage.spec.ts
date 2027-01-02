@@ -438,7 +438,12 @@ it('shows the detail return curve with range shortcuts and buy/sell markers', as
       ['SH600000 浦发银行', '150', '1 / 2', '90.00', '-20.00', '70.00'],
       ['SZ000001', '—', '0 / 1', '0.00', '-30.00', '-30.00'],
     ])
-    await pnl.get('button').trigger('click')
+    await pnl.get('th:last-child button').trigger('click')
+    expect(pnl.get('tbody tr').text()).toContain('SZ000001')
+    await pnl.get('th:nth-child(2) button').trigger('click')
+    expect(pnl.get('tbody tr').text()).toContain('SH600000')
+    await pnl.get('th:nth-child(3) button').trigger('click')
+    await pnl.get('th:nth-child(3) button').trigger('click')
     expect(pnl.get('tbody tr').text()).toContain('SZ000001')
     expect(wrapper.text()).toContain('2026-06-30 → 2026-11-27 · 3 个交易日 · 4 笔交易')
     expect(wrapper.findAll('.segmented-tabs button').map(button => button.text()))
