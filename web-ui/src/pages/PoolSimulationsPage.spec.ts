@@ -408,9 +408,9 @@ it('shows the detail return curve with range shortcuts and buy/sell markers', as
       totals: [1.0, 1.03, 1.05],
     },
     all_trades: [
-      { date: '2026-06-30', signal_date: '2026-06-27', symbol: 'SH600000', direction: 'BUY', price: 10, size: 100, reason: '成立建仓' },
+      { date: '2026-06-30', signal_date: '2026-06-27', symbol: 'SH600000', direction: 'BUY', price: 10, size: 150, reason: '成立建仓' },
       { date: '2026-11-27', signal_date: '2026-11-26', symbol: 'SH600000', direction: 'SELL', price: 11, size: 100, reason: '卖出条件', pnl: 90 },
-      { date: '2026-06-30', signal_date: '2026-11-26', symbol: 'SH600000', direction: 'SELL', price: 9, size: 100, reason: '减仓', pnl: -20 },
+      { date: '2026-06-30', signal_date: '2026-11-26', symbol: 'SH600000', name: '浦发银行', direction: 'SELL', price: 9, size: 50, reason: '减仓', pnl: -20 },
       { date: '2026-06-30', signal_date: '2026-11-26', symbol: 'SZ000001', direction: 'SELL', price: 9, size: 100, reason: '卖出条件', pnl: -30 },
     ],
   }
@@ -435,8 +435,8 @@ it('shows the detail return curve with range shortcuts and buy/sell markers', as
     await flushPromises()
     const pnl = wrapper.get('[data-testid="simulation-pnl-by-symbol"]')
     expect(pnl.findAll('tbody tr').map(row => row.findAll('td').map(cell => cell.text()))).toEqual([
-      ['SH600000', '2', '90.00', '-20.00', '70.00'],
-      ['SZ000001', '1', '0.00', '-30.00', '-30.00'],
+      ['SH600000 浦发银行', '150', '1 / 2', '90.00', '-20.00', '70.00'],
+      ['SZ000001', '—', '0 / 1', '0.00', '-30.00', '-30.00'],
     ])
     await pnl.get('button').trigger('click')
     expect(pnl.get('tbody tr').text()).toContain('SZ000001')
@@ -622,11 +622,11 @@ it('submits month risk rules and shows market cap style distribution', async () 
       empty_months: [4, 12], reduced_months: [7], reduced_position_pct: 40,
     })
     expect(wrapper.text()).toContain('月份规则：空仓 4、12 月 · 降仓 7 月（仓位 40%）')
-    expect(wrapper.text()).toContain('持仓市值分布（流通市值，2026-12-30）')
+    expect(wrapper.text()).toContain('流通市值 · 2026-12-30')
     expect(wrapper.text()).toContain('中位 75.0 亿')
     const styleTable = wrapper.get('[data-testid="simulation-market-cap-style"]')
-    expect(styleTable.text()).toContain('<20亿')
-    expect(styleTable.text()).toContain('50.00%')
+    expect(styleTable.text()).toContain('SH600000 浦发银行')
+    expect(styleTable.text()).toContain('10.5')
   } finally {
     wrapper.unmount()
     vi.unstubAllGlobals()

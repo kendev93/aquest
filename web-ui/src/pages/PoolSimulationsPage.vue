@@ -414,20 +414,50 @@ function strategyDetailHref(market: string, code: string): string {
 
 const pnlDescending = ref(true)
 const pnlBySymbol = computed(() => {
-  const grouped = new Map<string, { symbol: string; name?: string | null; sells: number; profit: number; loss: number }>()
-  for (const trade of detail.value?.all_trades ?? []) {
-    if (trade.direction !== 'SELL' || typeof trade.pnl !== 'number' || !Number.isFinite(trade.pnl)) continue
-    const row = grouped.get(trade.symbol) ?? { symbol: trade.symbol, sells: 0, profit: 0, loss: 0 }
+  const grouped = new Map<string, {
+    symbol: string; name?: string | null; buys: number; sells: number; profit: number; loss: number
+    shares: number; opened: number; holdingDays: number
+  }>()
+  const end = Date.parse(detail.value?.equity.at(-1)?.date ?? '')
+  const trades = [...(detail.value?.all_trades ?? [])].sort((a, b) => a.date.localeCompare(b.date))
+  for (const trade of trades) {
+    if (trade.direction !== 'BUY' && trade.direction !== 'SELL') continue
+    const row = grouped.get(trade.symbol) ?? {
+      symbol: trade.symbol, buys: 0, sells: 0, profit: 0, loss: 0, shares: 0, opened: 0, holdingDays: 0,
+    }
+    const day = Date.parse(trade.date)
     if (trade.name) row.name = trade.name
-    row.sells += 1
-    row.profit += Math.max(0, trade.pnl)
-    row.loss += Math.min(0, trade.pnl)
+    if (trade.direction === 'BUY') {
+      row.buys += 1
+      if (row.shares === 0) row.opened = day
+      row.shares += trade.size
+    } else {
+      row.sells += 1
+      if (typeof trade.pnl === 'number' && Number.isFinite(trade.pnl)) {
+        row.profit += Math.max(0, trade.pnl)
+        row.loss += Math.min(0, trade.pnl)
+      }
+      if (row.shares > 0) {
+        row.shares = Math.max(0, row.shares - trade.size)
+        if (row.shares === 0) row.holdingDays += holdingSpan(row.opened, day)
+      }
+    }
     grouped.set(trade.symbol, row)
   }
   return [...grouped.values()]
-    .map(row => ({ ...row, net: row.profit + row.loss }))
+    .map(row => ({
+      ...row,
+      net: row.profit + row.loss,
+      holdingDays: row.buys ? row.holdingDays + (row.shares > 0 ? holdingSpan(row.opened, end) : 0) : null,
+    }))
     .sort((a, b) => (pnlDescending.value ? b.net - a.net : a.net - b.net) || a.symbol.localeCompare(b.symbol))
 })
+
+function holdingSpan(start: number, end: number): number {
+  return Number.isFinite(start) && Number.isFinite(end)
+    ? Math.max(0, Math.round((end - start) / 86_400_000))
+    : 0
+}
 
 function positionValue(position: Position): number {
   return position.size * position.mark
@@ -909,45 +939,49 @@ const detailExtraBenchmarks = computed(() => {
             </tr></tbody>
           </table>
         </div>
-        <template v-if="detail.market_cap_style">
-          <h3>持仓市值分布（流通市值，{{ detail.market_cap_style.as_of ?? '—' }}）</h3>
-          <p class="simulation-copy">中位 {{ formatNumber(detail.market_cap_style.median_mv, 1) }} 亿 · 均值 {{ formatNumber(detail.market_cap_style.mean_mv, 1) }} 亿 · 覆盖 {{ detail.market_cap_style.covered }} / {{ detail.market_cap_style.total_positions }} 只持仓</p>
-          <div class="table-wrap">
-            <table data-testid="simulation-market-cap-style">
-              <thead><tr><th>市值区间</th><th>数量</th><th>占比</th></tr></thead>
-              <tbody>
-                <tr v-for="bucket in detail.market_cap_style.buckets" :key="bucket.key">
-                  <td>{{ bucket.label }}</td><td>{{ bucket.count }}</td><td>{{ formatPercent(bucket.ratio) }}</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-          <p class="simulation-copy">逐仓：<span v-for="pos in detail.market_cap_style.positions" :key="pos.symbol">{{ pos.name ?? pos.symbol }} {{ formatNumber(pos.float_mv, 1) }} 亿；</span></p>
-        </template>
-        <section aria-labelledby="simulation-pnl-title">
-          <h3 id="simulation-pnl-title">盈亏分析</h3>
-          <p class="simulation-copy">按标的汇总成立以来每笔卖出成交的已实现盈亏（元），包含减仓，不含当前持仓浮盈亏。</p>
-          <div v-if="pnlBySymbol.length" class="table-wrap">
-            <table data-testid="simulation-pnl-by-symbol">
-              <thead>
-                <tr>
-                  <th scope="col">标的</th><th scope="col">卖出笔数</th><th scope="col">盈利合计</th><th scope="col">亏损合计</th>
-                  <th scope="col" :aria-sort="pnlDescending ? 'descending' : 'ascending'">
-                    <button class="simulation-sort" type="button" @click="pnlDescending = !pnlDescending">净盈亏 {{ pnlDescending ? '↓' : '↑' }}</button>
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="row in pnlBySymbol" :key="row.symbol">
-                  <td><a class="simulation-symbol" :href="strategyDetailHref(row.symbol.slice(0, 2), row.symbol.slice(2))">{{ row.symbol }} {{ row.name }}</a></td>
-                  <td>{{ row.sells }}</td><td>{{ formatNumber(row.profit) }}</td><td>{{ formatNumber(row.loss) }}</td>
-                  <td :class="{ 'simulation-positive': row.net > 0, 'simulation-negative': row.net < 0 }">{{ formatNumber(row.net) }}</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-          <p v-else class="simulation-empty">暂无可统计已实现盈亏的卖出成交。</p>
-        </section>
+        <div class="simulation-analysis-grid">
+          <section class="simulation-analysis-card" aria-labelledby="simulation-pnl-title">
+            <h3 id="simulation-pnl-title">盈亏分析</h3>
+            <p class="simulation-copy">按标的汇总成立以来已实现盈亏（元）。持仓按累计自然日统计，未平仓部分计至最新净值日。</p>
+            <div v-if="pnlBySymbol.length" class="table-wrap">
+              <table data-testid="simulation-pnl-by-symbol">
+                <thead>
+                  <tr>
+                    <th scope="col">标的</th><th scope="col">持仓天数</th><th scope="col">累计买 / 卖</th><th scope="col">盈利合计</th><th scope="col">亏损合计</th>
+                    <th scope="col" :aria-sort="pnlDescending ? 'descending' : 'ascending'">
+                      <button class="simulation-sort" type="button" @click="pnlDescending = !pnlDescending">净盈亏 {{ pnlDescending ? '↓' : '↑' }}</button>
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="row in pnlBySymbol" :key="row.symbol">
+                    <td><a class="simulation-symbol" :href="strategyDetailHref(row.symbol.slice(0, 2), row.symbol.slice(2))">{{ row.symbol }} {{ row.name }}</a></td>
+                    <td>{{ row.holdingDays ?? '—' }}</td><td>{{ row.buys }} / {{ row.sells }}</td><td>{{ formatNumber(row.profit) }}</td><td>{{ formatNumber(row.loss) }}</td>
+                    <td :class="{ 'simulation-positive': row.net > 0, 'simulation-negative': row.net < 0 }">{{ formatNumber(row.net) }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <p v-else class="simulation-empty">暂无历史成交。</p>
+          </section>
+          <section class="simulation-analysis-card" aria-labelledby="simulation-cap-title">
+            <h3 id="simulation-cap-title">持仓市值分布</h3>
+            <template v-if="detail.market_cap_style">
+              <p class="simulation-copy">流通市值 · {{ detail.market_cap_style.as_of ?? '—' }} · 中位 {{ formatNumber(detail.market_cap_style.median_mv, 1) }} 亿</p>
+              <div class="table-wrap">
+                <table data-testid="simulation-market-cap-style">
+                  <thead><tr><th scope="col">标的</th><th scope="col">流通市值（亿）</th></tr></thead>
+                  <tbody>
+                    <tr v-for="pos in detail.market_cap_style.positions" :key="pos.symbol">
+                      <td>{{ pos.symbol }} {{ pos.name }}</td><td>{{ formatNumber(pos.float_mv, 1) }}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </template>
+            <p v-else class="simulation-empty">暂无持仓市值数据。</p>
+          </section>
+        </div>
         <h3>下个交易日操作</h3>
         <template v-if="detail.next_actions">
           <p class="simulation-copy">基于 {{ detail.next_actions.signal_date }} 收盘信号，下一交易日开盘执行；按开盘价成交、不计费用。</p>
@@ -1046,7 +1080,11 @@ td small { display: block; margin-top: 5px; color: var(--warning); white-space: 
 .simulation-daily table { min-width: 0; }
 .simulation-daily-pagination { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: auto; padding-top: 4px; font-size: 12px; color: var(--muted); }
 .simulation-daily-pagination button { min-height: 26px; padding: 3px 8px; }
+.simulation-analysis-grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 12px; margin: 16px 0; }
+.simulation-analysis-card { min-width: 0; padding: 12px; border: 1px solid var(--border); border-radius: 8px; }
+.simulation-analysis-card .table-wrap { max-height: 320px; overflow: auto; }
 @media (max-width: 860px) {
+  .simulation-analysis-grid { grid-template-columns: minmax(0, 1fr); }
   .simulation-period-grid { grid-template-columns: minmax(0, 1fr); gap: 8px; }
 }
 @media (max-width: 640px) {
