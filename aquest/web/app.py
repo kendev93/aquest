@@ -641,7 +641,7 @@ def _create_app(overrides: _AppOverrides) -> FastAPI:
     app = FastAPI(
         title="AQuest",
         description="基于项目自有 PostgreSQL 行情仓库的指标筛选、组合与回测 API",
-        version="0.6.7",
+        version="0.6.8",
         lifespan=lifespan,
     )
     _install_app_state(app, data, research, overrides)
